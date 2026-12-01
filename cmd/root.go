@@ -155,7 +155,7 @@ func resolveSnapshotSize(flagWidth, flagHeight, detectedWidth, detectedHeight in
 	}
 }
 
-func renderSnapshotView(renderRoot interface{}, root interface{}, appName, helpTitle, helpText string, startKeys []string, initialExpr string, noColor bool, sizing snapshotSize, configure func(*ui.Model)) string {
+func renderSnapshotView(renderRoot interface{}, root interface{}, appName, helpTitle, helpText string, startKeys []string, initialExpr string, noColor bool, sizing snapshotSize, columnHints map[string]formatter.ColumnHint, configure func(*ui.Model)) string {
 	helpVisible := snapshotHelpVisible(startKeys)
 	return ui.RenderModelSnapshot(renderRoot, ui.ModelSnapshotConfig{
 		Width:       sizing.Width,
@@ -169,6 +169,7 @@ func renderSnapshotView(renderRoot interface{}, root interface{}, appName, helpT
 		AppName:     appName,
 		HelpTitle:   helpTitle,
 		HelpText:    helpText,
+		ColumnHints: columnHints,
 	})
 }
 
@@ -208,8 +209,9 @@ var (
 	schemaFile      string
 	keyMode         string // empty = use config, "vim"/"emacs"/"function" = override
 
-	// Parsed display schema (extracted from --schema JSON Schema x-kvx-* extensions)
+	// Parsed display schema and column hints (extracted from --schema JSON Schema)
 	parsedDisplaySchema *tui.DisplaySchema
+	parsedColumnHints   map[string]formatter.ColumnHint
 
 	// Tree output options
 	treeNoValues     bool
@@ -512,6 +514,10 @@ func renderBorderedTable(node interface{}, noColor bool, keyColWidth, valueColWi
 
 // renderBorderedTableWithOptions renders a KEY/VALUE table with array style and columnar options.
 func renderBorderedTableWithOptions(node interface{}, noColor bool, keyColWidth, valueColWidth int, widthHint int, appName string, path string, tableOpts formatter.TableFormatOptions) string {
+	node = formatter.ProjectObjectMap(node, tableOpts.HiddenColumns, tableOpts.SelectColumns, tableOpts.ColumnHints)
+	if len(tableOpts.SelectColumns) > 0 && len(tableOpts.ColumnOrder) == 0 {
+		tableOpts.ColumnOrder = tableOpts.SelectColumns
+	}
 	termWidth := widthHint
 	if termWidth <= 0 {
 		w, _ := detectTerminalSize()
@@ -529,8 +535,16 @@ func renderBorderedTableWithOptions(node interface{}, noColor bool, keyColWidth,
 	}
 	rows := navigator.NodeToRowsWithOptions(node, rowOpts)
 
+	th := ui.CurrentTheme()
+	tc := ui.TableColorsFromTheme(th)
+	formatter.SetTableTheme(tc)
+	styles := formatter.StylesFromColors(tc)
+	if len(tableOpts.ColumnHints) > 0 {
+		styles.ColumnHints = tableOpts.ColumnHints
+	}
+
 	// Calculate natural content width (key + sep + value)
-	naturalContentWidth := formatter.CalculateNaturalTableWidth(rows)
+	naturalContentWidth := formatter.CalculateNaturalTableWidthWith(rows, styles)
 	// Add 2 for side borders
 	naturalTableWidth := naturalContentWidth + 2
 
@@ -567,16 +581,7 @@ func renderBorderedTableWithOptions(node interface{}, noColor bool, keyColWidth,
 	// Render table content with the fitted width
 	var tableView string
 	if fitContent {
-		// Use fit-to-content rendering for narrow data
-		th := ui.CurrentTheme()
-		formatter.SetTableTheme(formatter.TableColors{
-			HeaderFG:       th.HeaderFG,
-			HeaderBG:       th.HeaderBG,
-			KeyColor:       th.KeyColor,
-			ValueColor:     th.ValueColor,
-			SeparatorColor: th.SeparatorColor,
-		})
-		tableView = formatter.RenderTableFitContent(rows, noColor, tableWidth-2, tableOpts.ColumnOrder)
+		tableView = formatter.RenderTableFitContentWith(rows, noColor, tableWidth-2, tableOpts.ColumnOrder, styles)
 	} else {
 		// Use standard layout-based rendering for wide data
 		tableView = renderTableFromNode(node, noColor, keyColWidth, valueColWidth, tableWidth, tableOpts)
@@ -723,13 +728,7 @@ func renderTableFromRows(rows [][]string, noColor bool, keyColWidth, valueColWid
 		valueW--
 	}
 	th := ui.CurrentTheme()
-	formatter.SetTableTheme(formatter.TableColors{
-		HeaderFG:       th.HeaderFG,
-		HeaderBG:       th.HeaderBG,
-		KeyColor:       th.KeyColor,
-		ValueColor:     th.ValueColor,
-		SeparatorColor: th.SeparatorColor,
-	})
+	formatter.SetTableTheme(ui.TableColorsFromTheme(th))
 	output := formatter.RenderRows(rows, noColor, keyW, valueW)
 	if !strings.HasSuffix(output, "\n") {
 		output += "\n"
@@ -899,10 +898,15 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 	}
 
 	// Extract columnar data
-	columns, rows := navigator.ExtractColumnarData(node, tableOpts.EffectiveColumnOrder())
+	allowDisjoint := tableOpts.ColumnarMode == "always" ||
+		len(tableOpts.SelectColumns) > 0 ||
+		len(tableOpts.ColumnOrder) > 0 ||
+		len(tableOpts.ColumnHints) > 0 ||
+		parsedDisplaySchema != nil
+	columns, rows := navigator.ExtractColumnarDataWithOptions(node, allowDisjoint, tableOpts.EffectiveColumnOrder(), tableOpts.ColumnHints)
 	if columns == nil {
 		// Fall back to regular table rendering
-		return renderBorderedTable(node, noColor, 0, 0, termWidth, appName, path)
+		return renderBorderedTableWithOptions(node, noColor, 0, 0, termWidth, appName, path, tableOpts)
 	}
 
 	// When SelectColumns is set, hide any column not in the selected set.
@@ -936,13 +940,7 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 
 	// Set theme colors
 	th := ui.CurrentTheme()
-	formatter.SetTableTheme(formatter.TableColors{
-		HeaderFG:       th.HeaderFG,
-		HeaderBG:       th.HeaderBG,
-		KeyColor:       th.KeyColor,
-		ValueColor:     th.ValueColor,
-		SeparatorColor: th.SeparatorColor,
-	})
+	formatter.SetTableTheme(ui.TableColorsFromTheme(th))
 
 	// Render columnar table (content only, we add borders)
 	tableView := formatter.RenderColumnarTable(columns, rows, formatter.ColumnarOptions{
@@ -1038,6 +1036,10 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 // This ensures CLI table output uses the same rendering code as snapshot mode, honoring themes.
 // widthHint allows callers to respect --width flags when stdout size is not the desired width.
 func renderTableFromNode(node interface{}, noColor bool, keyColWidth, valueColWidth int, widthHint int, tableOpts formatter.TableFormatOptions) string {
+	node = formatter.ProjectObjectMap(node, tableOpts.HiddenColumns, tableOpts.SelectColumns, tableOpts.ColumnHints)
+	if len(tableOpts.SelectColumns) > 0 && len(tableOpts.ColumnOrder) == 0 {
+		tableOpts.ColumnOrder = tableOpts.SelectColumns
+	}
 	// Create a minimal model for table rendering
 	m := ui.InitialModel(node)
 	m.NoColor = noColor
@@ -1089,6 +1091,23 @@ func renderTableFromNode(node interface{}, noColor bool, keyColWidth, valueColWi
 		// Shrink value width by 1 to keep bordered CLI output aligned.
 		valueW--
 	}
+	var tuiHints map[string]tui.ColumnHint
+	if len(tableOpts.ColumnHints) > 0 {
+		tuiHints = make(map[string]tui.ColumnHint, len(tableOpts.ColumnHints))
+		for k, h := range tableOpts.ColumnHints {
+			tuiHints[k] = tui.ColumnHint{
+				MaxWidth:    h.MaxWidth,
+				Priority:    h.Priority,
+				Align:       h.Align,
+				DisplayName: h.DisplayName,
+				Hidden:      h.Hidden,
+				Flex:        h.Flex,
+				Format:      h.Format,
+				Min:         h.Min,
+				Max:         h.Max,
+			}
+		}
+	}
 	output := tui.RenderTable(node, tui.TableOptions{
 		NoColor:       noColor,
 		KeyColWidth:   keyW,
@@ -1098,6 +1117,7 @@ func renderTableFromNode(node interface{}, noColor bool, keyColWidth, valueColWi
 		ArrayStyle:    tableOpts.ArrayStyle,
 		ColumnarMode:  tableOpts.ColumnarMode,
 		ColumnOrder:   tableOpts.ColumnOrder,
+		ColumnHints:   tuiHints,
 	})
 	if !strings.HasSuffix(output, "\n") {
 		output += "\n"
@@ -1175,15 +1195,29 @@ func applySnapshotConfigToModel(m *ui.Model, cfg ui.ThemeConfigFile) {
 }
 
 func printEvalResult(node interface{}, output string, noColor bool, keyColWidth, valueColWidth int, _ int, width int, appName string, path string, yamlOpts formatter.YAMLFormatOptions, tableOpts formatter.TableFormatOptions, treeOpts formatter.TreeOptions, mermaidOpts formatter.MermaidOptions, displaySchema *tui.DisplaySchema) {
+	hasSchemaGuidance := displaySchema != nil ||
+		len(tableOpts.SelectColumns) > 0 ||
+		len(tableOpts.ColumnOrder) > 0 ||
+		len(tableOpts.ColumnHints) > 0
+
 	switch output {
-	case "table":
-		// Schema-aware rendering for single objects with a detail schema.
-		if displaySchema != nil && displaySchema.Detail != nil {
-			if _, ok := node.(map[string]interface{}); ok {
-				fmt.Print(tui.RenderSchemaView(node, displaySchema, width, noColor)) //nolint:forbidigo
-				return
-			}
+	case "card":
+		if text, ok := renderCardCLI(node, displaySchema, tableOpts, width, noColor, appName); ok {
+			fmt.Print(text) //nolint:forbidigo
+			return
 		}
+		isCollection, isSimpleArray := classifyNode(node)
+		switch {
+		case isSimpleArray:
+			for _, elem := range node.([]interface{}) { //nolint:forcetypeassert
+				fmt.Println(formatter.StringifyPreserveNewlines(elem)) //nolint:forbidigo
+			}
+		case !isCollection:
+			fmt.Println(formatter.StringifyPreserveNewlines(node)) //nolint:forbidigo
+		default:
+			fmt.Print(renderBorderedTableWithOptions(node, noColor, keyColWidth, valueColWidth, width, appName, path, tableOpts)) //nolint:forbidigo
+		}
+	case "table":
 		// For scalar values, print the raw value instead of a table
 		isCollection, isSimpleArray := classifyNode(node)
 
@@ -1196,8 +1230,8 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 		case !isCollection:
 			fmt.Println(formatter.StringifyPreserveNewlines(node)) //nolint:forbidigo
 		default:
-			// Check if we should use columnar rendering for homogeneous arrays
-			if shouldUseColumnar(node, tableOpts.ColumnarMode) {
+			// Check if we should use columnar rendering for object arrays
+			if shouldUseColumnarWithExplicit(node, tableOpts.ColumnarMode, tableOpts.ColumnarMode == "always" || hasSchemaGuidance) {
 				fmt.Print(renderColumnarBorderedTable(node, noColor, width, appName, path, tableOpts)) //nolint:forbidigo
 			} else {
 				// Non-interactive mode: render bordered table with header and footer
@@ -1228,10 +1262,10 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 			os.Exit(1)
 		}
 	case "auto":
-		// Schema-aware rendering for single objects with a detail schema.
-		if displaySchema != nil && displaySchema.Detail != nil {
-			if _, ok := node.(map[string]interface{}); ok {
-				fmt.Print(tui.RenderSchemaView(node, displaySchema, width, noColor)) //nolint:forbidigo
+		// Schema-aware unclipped card rendering for single objects with a detail schema.
+		if displaySchema != nil && displaySchema.Detail != nil && isStringKeyMapCLI(node) {
+			if text, cardOK := renderCardCLI(node, displaySchema, tableOpts, width, noColor, appName); cardOK {
+				fmt.Print(text) //nolint:forbidigo
 				return
 			}
 		}
@@ -1246,7 +1280,8 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 		case !isCollection:
 			fmt.Println(formatter.StringifyPreserveNewlines(node)) //nolint:forbidigo
 		default:
-			if shouldUseColumnar(node, tableOpts.ColumnarMode) {
+			allowDisjoint := tableOpts.ColumnarMode == "always" || hasSchemaGuidance
+			if shouldUseColumnarWithExplicit(node, tableOpts.ColumnarMode, allowDisjoint) {
 				// When the display schema projects specific columns, skip the
 				// readability check — the schema author explicitly chose them.
 				if len(tableOpts.SelectColumns) > 0 {
@@ -1263,7 +1298,7 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 						}
 					}
 
-					columns, rows := navigator.ExtractColumnarData(node, tableOpts.EffectiveColumnOrder())
+					columns, rows := navigator.ExtractColumnarDataWithOptions(node, allowDisjoint, tableOpts.EffectiveColumnOrder(), tableOpts.ColumnHints)
 					tableOpts.ApplySelectColumns(columns)
 					readableOpts := formatter.IsColumnarReadableOpts{
 						HiddenColumns:  tableOpts.HiddenColumns,
@@ -1280,10 +1315,12 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 							listOpts := formatter.ListOptions{
 								NoColor:       noColor,
 								ArrayStyle:    arrayStyle,
-								ColumnOrder:   tableOpts.ColumnOrder,
+								ColumnOrder:   tableOpts.EffectiveColumnOrder(),
 								HiddenColumns: tableOpts.HiddenColumns,
+								ColumnHints:   tableOpts.ColumnHints,
 							}
-							fmt.Print(formatter.FormatAsList(node, listOpts)) //nolint:forbidigo
+							listStyles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
+							fmt.Print(formatter.FormatAsListWith(node, listOpts, listStyles)) //nolint:forbidigo
 						}
 					} else {
 						fmt.Print(renderColumnarBorderedTable(node, noColor, termWidth, appName, path, tableOpts)) //nolint:forbidigo
@@ -1298,9 +1335,12 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 			NoColor:       noColor,
 			ArrayStyle:    arrayStyle,
 			ColumnOrder:   tableOpts.ColumnOrder,
+			SelectColumns: tableOpts.SelectColumns,
 			HiddenColumns: tableOpts.HiddenColumns,
+			ColumnHints:   tableOpts.ColumnHints,
 		}
-		fmt.Print(formatter.FormatAsList(node, listOpts)) //nolint:forbidigo
+		listStyles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
+		fmt.Print(formatter.FormatAsListWith(node, listOpts, listStyles)) //nolint:forbidigo
 	case "tree":
 		fmt.Print(formatter.FormatAsTree(node, treeOpts)) //nolint:forbidigo
 	case "mermaid":
@@ -1311,21 +1351,37 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 	}
 }
 
+func isStringKeyMapCLI(node any) bool {
+	if node == nil {
+		return false
+	}
+	if _, ok := node.(map[string]any); ok {
+		return true
+	}
+	rv := reflect.ValueOf(node)
+	return rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String
+}
+
 // shouldUseColumnar determines if columnar rendering should be used for the node.
 func shouldUseColumnar(node interface{}, mode string) bool {
+	return shouldUseColumnarWithExplicit(node, mode, mode == "always")
+}
+
+func shouldUseColumnarWithExplicit(node interface{}, mode string, allowDisjoint bool) bool {
 	switch mode {
 	case "never":
 		return false
 	case "always":
-		// Only for arrays
-		switch node.(type) {
-		case []interface{}:
-			return true
-		default:
+		if node == nil {
 			return false
 		}
+		rv := reflect.ValueOf(node)
+		return rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array
 	default: // "auto"
-		// Use columnar only for homogeneous arrays of objects
+		if allowDisjoint {
+			ok, _ := navigator.IsObjectArray(node)
+			return ok
+		}
 		isHomogeneous, _ := navigator.IsHomogeneousArray(node)
 		return isHomogeneous
 	}
@@ -1352,9 +1408,10 @@ func yamlFormatOptionsFromConfig(cfg ui.ThemeConfigFile) formatter.YAMLFormatOpt
 }
 
 func tableFormatOptionsFromConfig(cfg ui.ThemeConfigFile) formatter.TableFormatOptions {
-	// Reset any previously cached display schema so stale state from an
-	// earlier call does not leak into runs that do not specify a schema.
+	// Reset any previously cached display schema and hints so stale state from
+	// an earlier call does not leak into runs that do not specify a schema.
 	parsedDisplaySchema = nil
+	parsedColumnHints = nil
 
 	opts := formatter.DefaultTableFormatOptions()
 	if cfg.Formatting.Table.ArrayStyle != nil {
@@ -1441,11 +1498,15 @@ func tableFormatOptionsFromConfig(cfg ui.ThemeConfigFile) formatter.TableFormatO
 				DisplayName: h.DisplayName,
 				Hidden:      h.Hidden,
 				Flex:        h.Flex,
+				Format:      h.Format,
+				Min:         h.Min,
+				Max:         h.Max,
 			}
 			if h.Hidden {
 				opts.HiddenColumns = append(opts.HiddenColumns, k)
 			}
 		}
+		parsedColumnHints = opts.ColumnHints
 	}
 
 	// Derive column order and hidden columns from the display schema.
@@ -2330,8 +2391,11 @@ func runConfigGetInteractive(_ *cobra.Command) error {
 
 	if err := ui.RunModel(appName, root, helpTitle, helpText, false, sink, "", runW, runH, nil, false, "", nil, func(m *ui.Model) {
 		applySnapshotConfigToModel(m, mergedCfg)
+		if len(parsedColumnHints) > 0 {
+			m.ColumnHints = parsedColumnHints
+		}
 		if parsedDisplaySchema != nil {
-			m.DisplaySchema = parsedDisplaySchema
+			m.DisplaySchema = ui.MergeDisplaySchemaColumnHints(parsedDisplaySchema, parsedColumnHints)
 		}
 	}, opts...); err != nil {
 		return err
@@ -2768,8 +2832,11 @@ var rootCmd = &cobra.Command{
 			defer cleanup()
 			if err := ui.RunModel(appName, rootData, helpTitle, helpText, debugLog, sink, expression, runW, runH, startKeys, noColor, "", nil, func(m *ui.Model) {
 				applySnapshotConfigToModel(m, cfg)
+				if len(parsedColumnHints) > 0 {
+					m.ColumnHints = parsedColumnHints
+				}
 				if parsedDisplaySchema != nil {
-					m.DisplaySchema = parsedDisplaySchema
+					m.DisplaySchema = ui.MergeDisplaySchemaColumnHints(parsedDisplaySchema, parsedColumnHints)
 				}
 			}, opts...); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -2878,8 +2945,11 @@ var rootCmd = &cobra.Command{
 				defer cleanup()
 				if err := ui.RunModel(appName, root, helpTitle, helpText, debugLog, sink, expression, runW, runH, startKeys, noColor, "", nil, func(m *ui.Model) {
 					applySnapshotConfigToModel(m, mergedCfg)
+					if len(parsedColumnHints) > 0 {
+						m.ColumnHints = parsedColumnHints
+					}
 					if parsedDisplaySchema != nil {
-						m.DisplaySchema = parsedDisplaySchema
+						m.DisplaySchema = ui.MergeDisplaySchemaColumnHints(parsedDisplaySchema, parsedColumnHints)
 					}
 				}, opts...); err != nil {
 					fmt.Fprintln(os.Stderr, err)
@@ -3133,7 +3203,7 @@ var rootCmd = &cobra.Command{
 
 func init() { //nolint:gochecknoinits
 	rootCmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "start interactive TUI")
-	rootCmd.Flags().StringVarP(&output, "output", "o", "auto", "output format: auto|table|list|tree|mermaid|yaml|json|toml|csv|raw")
+	rootCmd.Flags().StringVarP(&output, "output", "o", "auto", "output format: auto|table|card|list|tree|mermaid|yaml|json|toml|csv|raw")
 	rootCmd.Flags().StringVarP(&expression, "expression", "e", "", "CEL expression using '_' as root. Examples: '_.items[0].name', 'type(_)'. For special keys use bracket notation: '_.metadata[\"bad-key\"]'.")
 	rootCmd.Flags().StringVarP(&whereExpr, "where", "w", "", "Per-item CEL boolean filter for list data. '_' refers to the current item. Example: '_.type == \"oci\"'")
 	rootCmd.Flags().StringVar(&searchTerm, "search", "", "Search keys and values (case-insensitive) and display matches")

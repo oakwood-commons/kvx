@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 
 	"charm.land/lipgloss/v2"
@@ -47,6 +48,18 @@ type ColumnHint struct {
 	// Derived from JSON Schema when a property has no maxLength, enum,
 	// or format constraint (i.e. MaxWidth == 0). Can also be set manually.
 	Flex bool
+
+	// Format selects semantic cell formatting ("status", "bar", "duration",
+	// or "relative-time"). Derived from JSON Schema x-kvx-format.
+	Format string
+
+	// Min is the optional numeric lower bound (derived from JSON Schema minimum),
+	// used by bounded semantic formats such as "bar".
+	Min *float64
+
+	// Max is the optional numeric upper bound (derived from JSON Schema maximum),
+	// used by bounded semantic formats such as "bar".
+	Max *float64
 }
 
 // HasFlexColumn reports whether any visible (non-hidden) hint has Flex set.
@@ -103,6 +116,9 @@ func ParseSchemaWithDisplay(schemaJSON []byte) (map[string]ColumnHint, *DisplayS
 	if ds != nil {
 		if err := validateDisplaySchema(ds); err != nil {
 			return hints, nil, err
+		}
+		if len(hints) > 0 {
+			ds.ColumnHints = toFormatterHints(hints)
 		}
 	}
 	return hints, ds, nil
@@ -187,6 +203,19 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 			hint.Hidden = true
 		}
 
+		// x-kvx-format → Format; minimum/maximum → Min/Max
+		if xf, ok := propMap["x-kvx-format"].(string); ok && xf != "" {
+			hint.Format = xf
+		}
+		if minVal, ok := toFloat64(propMap["minimum"]); ok {
+			v := minVal
+			hint.Min = &v
+		}
+		if maxVal, ok := toFloat64(propMap["maximum"]); ok {
+			v := maxVal
+			hint.Max = &v
+		}
+
 		// Ensure MaxWidth is at least as wide as the display header so the
 		// column title is not truncated by a width cap derived from data
 		// (e.g. enum values shorter than the header text).
@@ -209,11 +238,12 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 		hint.Priority = basePriority
 
 		// Columns without a MaxWidth constraint (no maxLength, enum, or
-		// format cap) are natural flex candidates — they have unbounded
-		// content that should absorb remaining terminal width.
+		// format cap) and without a compact semantic format are natural flex
+		// candidates — they have unbounded content that should absorb
+		// remaining terminal width.
 		// Hidden columns are excluded — they are never rendered and should
 		// not influence table width decisions.
-		if hint.MaxWidth == 0 && !hint.Hidden {
+		if hint.MaxWidth == 0 && !hint.Hidden && hint.Format == "" {
 			hint.Flex = true
 		}
 
@@ -310,6 +340,26 @@ func toInt(v any) (int, bool) {
 	case json.Number:
 		if i, err := n.Int64(); err == nil {
 			return int(i), true
+		}
+	}
+	return 0, false
+}
+
+// toFloat64 converts a JSON number to a finite float64.
+func toFloat64(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return 0, false
+		}
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		if f, err := n.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f, true
 		}
 	}
 	return 0, false

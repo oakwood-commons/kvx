@@ -2,11 +2,53 @@ package cmd
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/oakwood-commons/kvx/internal/formatter"
 	ui "github.com/oakwood-commons/kvx/internal/ui"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 )
+
+func isSupportedCardNodeCLI(node any) bool {
+	if node == nil {
+		return false
+	}
+	if isStringKeyMapCLI(node) {
+		return true
+	}
+	rv := reflect.ValueOf(node)
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return false
+	}
+	for i := range rv.Len() {
+		if !isStringKeyMapCLI(rv.Index(i).Interface()) {
+			return false
+		}
+	}
+	return true
+}
+
+// renderCardCLI renders node as an unclipped, bordered x-kvx-detail card using tui.RenderCard.
+// Returns ("", false) when no detail schema is present or node is not an object/object-slice.
+func renderCardCLI(node any, ds *tui.DisplaySchema, tableOpts formatter.TableFormatOptions, width int, noColor bool, appName string) (string, bool) {
+	if ds == nil || ds.Detail == nil || !isSupportedCardNodeCLI(node) {
+		return "", false
+	}
+	dsMerged := ui.MergeDisplaySchemaColumnHints(ds, tableOpts.ColumnHints)
+	out := tui.RenderCard(node, tui.TableOptions{
+		Width:      width,
+		NoColor:    noColor,
+		Borderless: false,
+		AppName:    appName,
+		Schema:     dsMerged,
+	})
+	if out != "" && !strings.HasSuffix(out, "\n") {
+		out += "\n"
+	}
+	return out, true
+}
 
 // renderPlainTextStatus renders the status screen data as formatted plain text
 // for non-interactive CLI output. Returns the rendered text and true if a status
@@ -93,10 +135,13 @@ func renderSnapshotOutput(cfg ui.ThemeConfigFile, renderRoot interface{}, root i
 	}
 
 	helpTitle, helpText := loadHelp(configPath, keyMode)
-	return renderSnapshotView(renderRoot, root, appName, helpTitle, helpText, startKeys, expr, noColor, sizing, func(m *ui.Model) {
+	return renderSnapshotView(renderRoot, root, appName, helpTitle, helpText, startKeys, expr, noColor, sizing, parsedColumnHints, func(m *ui.Model) {
 		applySnapshotConfigToModel(m, cfg)
+		if len(parsedColumnHints) > 0 {
+			m.ColumnHints = parsedColumnHints
+		}
 		if parsedDisplaySchema != nil {
-			m.DisplaySchema = parsedDisplaySchema
+			m.DisplaySchema = ui.MergeDisplaySchemaColumnHints(parsedDisplaySchema, parsedColumnHints)
 		}
 	})
 }

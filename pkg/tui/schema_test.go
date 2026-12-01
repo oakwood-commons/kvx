@@ -254,3 +254,47 @@ func TestParseSchema_HiddenColumnNotFlex(t *testing.T) {
 	assert.True(t, hints["internal_code"].Hidden, "deprecated column should be hidden")
 	assert.False(t, hints["internal_code"].Flex, "hidden column should not be flex")
 }
+
+func TestParseSchema_SemanticFormatAndBounds(t *testing.T) {
+	schema := `{
+		"type": "array",
+		"x-kvx-detail": {
+			"titleField": "name",
+			"sections": [
+				{"fields": ["status", "cpu", "duration", "updatedAt"], "layout": "table"}
+			]
+		},
+		"items": {
+			"type": "object",
+			"required": ["name"],
+			"properties": {
+				"name": {"type": "string"},
+				"status": {"type": "string", "x-kvx-format": "status"},
+				"cpu": {"type": "number", "minimum": 0, "maximum": 100, "x-kvx-format": "bar"},
+				"duration": {"type": "string", "x-kvx-format": "duration"},
+				"updatedAt": {"type": "string", "x-kvx-format": "relative-time"}
+			}
+		}
+	}`
+
+	hints, ds, err := ParseSchemaWithDisplay([]byte(schema))
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+
+	assert.Equal(t, "status", hints["status"].Format)
+	assert.False(t, hints["status"].Flex)
+
+	assert.Equal(t, "bar", hints["cpu"].Format)
+	require.NotNil(t, hints["cpu"].Min)
+	require.NotNil(t, hints["cpu"].Max)
+	assert.InDelta(t, 0.0, *hints["cpu"].Min, 1e-9)
+	assert.InDelta(t, 100.0, *hints["cpu"].Max, 1e-9)
+	assert.False(t, hints["cpu"].Flex)
+
+	assert.Equal(t, "duration", hints["duration"].Format)
+	assert.Equal(t, "relative-time", hints["updatedAt"].Format)
+
+	// DisplaySchema should also carry bridged ColumnHints for detail/list views
+	require.NotEmpty(t, ds.ColumnHints)
+	assert.Equal(t, "bar", ds.ColumnHints["cpu"].Format)
+}

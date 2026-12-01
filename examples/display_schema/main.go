@@ -85,6 +85,17 @@ func main() {
 	})
 	fmt.Println(tableOut) //nolint:forbidigo
 
+	// Render the first item as an unclipped static detail card
+	if items, ok := root.([]any); ok && len(items) > 0 {
+		fmt.Println("=== Static Detail Card Output ===")     //nolint:forbidigo
+		fmt.Print(tui.RenderCard(items[0], tui.TableOptions{ //nolint:forbidigo
+			NoColor:     true,
+			Schema:      displaySchema,
+			ColumnHints: hints,
+		}))
+		fmt.Println() //nolint:forbidigo
+	}
+
 	// 5. Launch TUI with display schema (interactive)
 	//
 	// To run interactively:

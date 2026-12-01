@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -489,4 +491,93 @@ func TestListViewKey_FunctionMode_LettersFilter(t *testing.T) {
 	handled, _, _ = m.handleListViewKey("down")
 	assert.True(t, handled)
 	assert.Equal(t, 1, m.ListViewState.Selected)
+}
+
+func TestRenderListView_SecondaryFieldsStylePerCell(t *testing.T) {
+	minZero, maxHundred := 0.0, 100.0
+	schema := &DisplaySchema{
+		List: &ListDisplayConfig{
+			TitleField:      "name",
+			BadgeFields:     []string{"status", "load"},
+			SecondaryFields: []string{"status", "load", "owner"},
+		},
+		ColumnHints: map[string]formatter.ColumnHint{
+			"status": {Format: formatter.SemanticFormatStatus},
+			"load":   {Format: formatter.SemanticFormatBar, Min: &minZero, Max: &maxHundred},
+		},
+	}
+	data := []any{
+		map[string]any{"name": "svc-a", "status": "healthy", "load": 60, "owner": "core"},
+	}
+
+	th := DefaultTheme()
+	th.StatusSuccess = lipgloss.Color("42")
+	th.DebugColor = lipgloss.Color("240")
+	th.ValueColor = lipgloss.Color("248")
+	th.HeaderBG = lipgloss.Color("236")
+	prev := CurrentTheme()
+	SetTheme(th)
+	t.Cleanup(func() { SetTheme(prev) })
+
+	lv := buildListViewModel(data, schema, 100, 24)
+	colored := renderListView(lv, schema, false)
+	plain := renderListView(lv, schema, true)
+
+	plainLines := strings.Split(plain, "\n")
+	require.Len(t, plainLines, 2)
+	assert.Contains(t, plainLines[0], "######---- 60%")
+	assert.NotContains(t, plainLines[1], "\x1b")
+	assert.Equal(t, "    healthy · ######---- 60% · core", plainLines[1])
+
+	tc := TableColorsFromTheme(th)
+	expectedBadgeFill := lipgloss.NewStyle().Foreground(tc.StatusSuccess).Background(th.HeaderBG).Render(strings.Repeat("\u2588", 6))
+	expectedBadgeEmpty := lipgloss.NewStyle().Foreground(tc.SeparatorColor).Background(th.HeaderBG).Render(strings.Repeat("\u2591", 4))
+	expectedStatus := lipgloss.NewStyle().Foreground(tc.StatusSuccess).Render("healthy")
+	expectedFill := lipgloss.NewStyle().Foreground(tc.StatusSuccess).Render(strings.Repeat("\u2588", 6))
+	expectedEmpty := lipgloss.NewStyle().Foreground(tc.SeparatorColor).Render(strings.Repeat("\u2591", 4))
+	expectedSep := lipgloss.NewStyle().Foreground(th.ValueColor).Render(" · ")
+	expectedOwner := lipgloss.NewStyle().Foreground(th.ValueColor).Render("core")
+	assert.Contains(t, colored, expectedBadgeFill)
+	assert.Contains(t, colored, expectedBadgeEmpty)
+	assert.Contains(t, colored, expectedStatus)
+	assert.Contains(t, colored, expectedFill)
+	assert.Contains(t, colored, expectedEmpty)
+	assert.Contains(t, colored, expectedSep)
+	assert.Contains(t, colored, expectedOwner)
+}
+
+func TestPanelLayoutStateFromModel_RetainsModelColumnHintsWithoutDisplaySchema(t *testing.T) {
+	data := map[string]any{
+		"name":    "alpha",
+		"latency": "90s",
+		"nested":  map[string]any{"latency": "90s"},
+	}
+	m := InitialModel(data)
+	m.Root = data
+	m.Node = data
+	m.WinWidth = 80
+	m.WinHeight = 24
+	m.NoColor = true
+	m.ColumnHints = map[string]formatter.ColumnHint{
+		"latency": {Format: formatter.SemanticFormatDuration},
+	}
+
+	state := panelLayoutStateFromModel(&m, PanelLayoutModelOptions{})
+	assert.Nil(t, m.DisplaySchema)
+	assert.Equal(t, formatter.SemanticFormatDuration, state.ColumnHints["latency"].Format)
+
+	rendered := RenderPanelLayout(state)
+	assert.Contains(t, rendered, "1m 30s")
+
+	// Submitting "_" or a sub-path in expression mode preserves ColumnHints on the replacement model.
+	for _, expr := range []string{"_", "_.nested", "nested"} {
+		m.InputFocused = true
+		m.PathInput.SetValue(expr)
+		updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		next, ok := updated.(*Model)
+		require.True(t, ok)
+		assert.Equal(t, formatter.SemanticFormatDuration, next.ColumnHints["latency"].Format, "expr=%q", expr)
+		afterState := panelLayoutStateFromModel(next, PanelLayoutModelOptions{})
+		assert.Contains(t, RenderPanelLayout(afterState), "1m 30s", "expr=%q", expr)
+	}
 }

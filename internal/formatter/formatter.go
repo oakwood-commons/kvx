@@ -14,23 +14,30 @@ import (
 )
 
 var (
-	defaultHeaderFG   = lipgloss.Color("12")
-	defaultHeaderBG   = lipgloss.Color("236")
-	defaultKeyColor   = lipgloss.Color("14")
-	defaultValueColor = lipgloss.Color("248")
-	defaultSeparator  = lipgloss.Color("240")
+	defaultHeaderFG      = lipgloss.Color("12")
+	defaultHeaderBG      = lipgloss.Color("236")
+	defaultKeyColor      = lipgloss.Color("14")
+	defaultValueColor    = lipgloss.Color("248")
+	defaultSeparator     = lipgloss.Color("240")
+	defaultStatusColor   = lipgloss.Color("81")
+	defaultStatusError   = lipgloss.Color("203")
+	defaultStatusSuccess = lipgloss.Color("114")
+	defaultDebugColor    = lipgloss.Color("244")
 
-	// styleMu guards headerStyle/keyStyle/valueStyle/separatorStyle/maxValueLines,
+	// styleMu guards headerStyle/keyStyle/valueStyle/separatorStyle/status*/maxValueLines,
 	// which are process-global defaults mutated at runtime via SetTableTheme and
 	// SetMaxValueLines. Concurrent renders should prefer the *With functions
 	// below, which take an explicit RenderStyles snapshot and touch no globals.
-	// See issue #83.
 	styleMu sync.RWMutex
 
-	headerStyle    lipgloss.Style
-	keyStyle       lipgloss.Style
-	valueStyle     lipgloss.Style
-	separatorStyle lipgloss.Style
+	headerStyle        lipgloss.Style
+	keyStyle           lipgloss.Style
+	valueStyle         lipgloss.Style
+	separatorStyle     lipgloss.Style
+	statusColorStyle   lipgloss.Style
+	statusErrorStyle   lipgloss.Style
+	statusSuccessStyle lipgloss.Style
+	debugColorStyle    lipgloss.Style
 
 	// maxValueLines caps how many lines a multi-line value renders in
 	// the key-value table view. 0 disables multi-line (escapes newlines).
@@ -49,8 +56,10 @@ var (
 // snapshot of the package defaults) or StylesFromColors, and override fields
 // as needed (e.g. MaxValueLines) before passing to a *With render function.
 type RenderStyles struct {
-	Header, Key, Value, Separator lipgloss.Style
-	MaxValueLines                 int
+	Header, Key, Value, Separator                       lipgloss.Style
+	StatusColor, StatusError, StatusSuccess, DebugColor lipgloss.Style
+	MaxValueLines                                       int
+	ColumnHints                                         map[string]ColumnHint
 }
 
 // CurrentRenderStyles returns a snapshot of the current package-level default
@@ -64,6 +73,10 @@ func CurrentRenderStyles() RenderStyles {
 		Key:           keyStyle,
 		Value:         valueStyle,
 		Separator:     separatorStyle,
+		StatusColor:   statusColorStyle,
+		StatusError:   statusErrorStyle,
+		StatusSuccess: statusSuccessStyle,
+		DebugColor:    debugColorStyle,
 		MaxValueLines: maxValueLines,
 	}
 }
@@ -85,6 +98,10 @@ func stylesFromColors(tc TableColors) RenderStyles {
 	kc := tc.KeyColor
 	vc := tc.ValueColor
 	sep := tc.SeparatorColor
+	sc := tc.StatusColor
+	se := tc.StatusError
+	ss := tc.StatusSuccess
+	dc := tc.DebugColor
 	if hfg == nil {
 		hfg = defaultHeaderFG
 	}
@@ -100,11 +117,27 @@ func stylesFromColors(tc TableColors) RenderStyles {
 	if sep == nil {
 		sep = defaultSeparator
 	}
+	if sc == nil {
+		sc = defaultStatusColor
+	}
+	if se == nil {
+		se = defaultStatusError
+	}
+	if ss == nil {
+		ss = defaultStatusSuccess
+	}
+	if dc == nil {
+		dc = defaultDebugColor
+	}
 	return RenderStyles{
-		Header:    lipgloss.NewStyle().Bold(true).Foreground(hfg).Background(hbg),
-		Key:       lipgloss.NewStyle().Foreground(kc),
-		Value:     lipgloss.NewStyle().Foreground(vc),
-		Separator: lipgloss.NewStyle().Foreground(sep),
+		Header:        lipgloss.NewStyle().Bold(true).Foreground(hfg).Background(hbg),
+		Key:           lipgloss.NewStyle().Foreground(kc),
+		Value:         lipgloss.NewStyle().Foreground(vc),
+		Separator:     lipgloss.NewStyle().Foreground(sep),
+		StatusColor:   lipgloss.NewStyle().Foreground(sc),
+		StatusError:   lipgloss.NewStyle().Foreground(se),
+		StatusSuccess: lipgloss.NewStyle().Foreground(ss),
+		DebugColor:    lipgloss.NewStyle().Foreground(dc),
 	}
 }
 
@@ -116,6 +149,10 @@ type TableColors struct {
 	KeyColor       color.Color
 	ValueColor     color.Color
 	SeparatorColor color.Color
+	StatusColor    color.Color
+	StatusError    color.Color
+	StatusSuccess  color.Color
+	DebugColor     color.Color
 }
 
 func applyTableTheme(tc TableColors) {
@@ -126,6 +163,10 @@ func applyTableTheme(tc TableColors) {
 	keyStyle = s.Key
 	valueStyle = s.Value
 	separatorStyle = s.Separator
+	statusColorStyle = s.StatusColor
+	statusErrorStyle = s.StatusError
+	statusSuccessStyle = s.StatusSuccess
+	debugColorStyle = s.DebugColor
 	styleMu.Unlock()
 }
 
@@ -336,7 +377,13 @@ func CalculateNaturalTableWidthWith(rows [][]string, styles RenderStyles) int {
 			}
 		}
 		if len(row) > 1 {
-			w := naturalValueWidthWith(row[1], styles)
+			val := row[1]
+			if len(styles.ColumnHints) > 0 && len(row) > 0 {
+				if h, ok := styles.ColumnHints[row[0]]; ok && h.Format != "" {
+					val = FormatSemanticValue(val, h, false)
+				}
+			}
+			w := naturalValueWidthWith(val, styles)
 			if w > maxValWidth {
 				maxValWidth = w
 			}
@@ -406,7 +453,13 @@ func RenderTableFitContentWith(rows [][]string, noColor bool, maxWidth int, colu
 			}
 		}
 		if len(row) > 1 {
-			w := naturalValueWidthWith(row[1], styles)
+			val := row[1]
+			if len(styles.ColumnHints) > 0 && len(row) > 0 {
+				if h, ok := styles.ColumnHints[row[0]]; ok && h.Format != "" {
+					val = FormatSemanticValue(val, h, noColor)
+				}
+			}
+			w := naturalValueWidthWith(val, styles)
 			if w > maxValWidth {
 				maxValWidth = w
 			}
@@ -467,8 +520,12 @@ func RenderTableFitContentWith(rows [][]string, noColor bool, maxWidth int, colu
 		if len(row) > 1 {
 			val = row[1]
 		}
+		var hint ColumnHint
+		if len(styles.ColumnHints) > 0 {
+			hint = styles.ColumnHints[key]
+		}
 		keyStr := padRight(truncate(key, keyWidth), keyWidth)
-		renderMultilineRowWith(&b, keyStr, val, keyWidth, valueWidth, noColor, sep, styles)
+		renderMultilineRowWithHint(&b, keyStr, val, hint, keyWidth, valueWidth, noColor, sep, styles)
 	}
 
 	return b.String()
@@ -533,9 +590,13 @@ func RenderTableWith(node any, noColor bool, keyColWidth, valueColWidth int, col
 		keys := orderedMapKeys(t, columnOrder)
 		for _, k := range keys {
 			v := t[k]
+			var hint ColumnHint
+			if len(styles.ColumnHints) > 0 {
+				hint = styles.ColumnHints[k]
+			}
 			keyStr := padRight(truncate(k, keyWidth), keyWidth)
 			valRaw := StringifyPreserveNewlines(v)
-			renderMultilineRowWith(&b, keyStr, valRaw, keyWidth, valueWidth, noColor, sep, styles)
+			renderMultilineRowWithHint(&b, keyStr, valRaw, hint, keyWidth, valueWidth, noColor, sep, styles)
 		}
 	case []any:
 		for i, v := range t {
@@ -652,12 +713,33 @@ func naturalValueWidthWith(val string, styles RenderStyles) int {
 	return best
 }
 
-// padRight pads a string to the specified width, right-aligned
+// padRight pads a string on the right with spaces to the target display width,
+// or clips by rune display width when s exceeds width.
 func padRight(s string, width int) string {
-	if len(s) >= width {
-		return s[:width]
+	if width <= 0 {
+		return ""
 	}
-	return s + strings.Repeat(" ", width-len(s))
+	w := lipgloss.Width(s)
+	if w == width {
+		return s
+	}
+	if w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	var b strings.Builder
+	cur := 0
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if cur+rw > width {
+			break
+		}
+		b.WriteRune(r)
+		cur += rw
+	}
+	if cur < width {
+		b.WriteString(strings.Repeat(" ", width-cur))
+	}
+	return b.String()
 }
 
 // renderMultilineRowWith writes a key-value row to b, splitting multi-line
@@ -665,6 +747,22 @@ func padRight(s string, width int) string {
 // key; continuation lines are indented to align under the value column with
 // an empty key column. Takes styles explicitly and reads no global state.
 func renderMultilineRowWith(b *strings.Builder, keyStr, valRaw string, keyWidth, valueWidth int, noColor bool, sep string, styles RenderStyles) {
+	renderMultilineRowWithHint(b, keyStr, valRaw, ColumnHint{}, keyWidth, valueWidth, noColor, sep, styles)
+}
+
+func renderMultilineRowWithHint(b *strings.Builder, keyStr, valRaw string, hint ColumnHint, keyWidth, valueWidth int, noColor bool, sep string, styles RenderStyles) {
+	if hint.Format != "" {
+		formatted := FormatSemanticValue(escapeScalarString(valRaw), hint, noColor)
+		valFlat := padRight(truncate(formatted, valueWidth), valueWidth)
+		k := keyStr
+		if !noColor {
+			k = styles.Key.Render(k)
+			valFlat = StyleSemanticCell(valFlat, valRaw, hint, noColor, styles)
+		}
+		b.WriteString(k + sep + valFlat + "\n")
+		return
+	}
+
 	// When multi-line rendering is disabled (maxValueLines == 0), flatten to single line.
 	if styles.MaxValueLines == 0 {
 		valFlat := padRight(truncate(escapeScalarString(valRaw), valueWidth), valueWidth)

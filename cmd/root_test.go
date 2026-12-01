@@ -11,12 +11,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
-
-	"sync/atomic"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	runewidth "github.com/mattn/go-runewidth"
@@ -2536,4 +2535,149 @@ func TestCLI_ColumnOrderFlag_List(t *testing.T) {
 	assert.True(t, strings.HasPrefix(lines[0], "name:"))
 	assert.True(t, strings.HasPrefix(lines[1], "price:"))
 	assert.True(t, strings.HasPrefix(lines[2], "stock:"))
+}
+
+func TestCLI_CardOutputAutoAndSparseSemanticTable(t *testing.T) {
+	dir := t.TempDir()
+	schemaPath := filepath.Join(dir, "catalog_schema.json")
+	dataPath := filepath.Join(dir, "catalog.json")
+
+	schemaJSON := `{
+  "type": "array",
+  "x-kvx-collectionTitle": "Catalog",
+  "x-kvx-detail": {
+    "titleField": "displayName",
+    "hiddenFields": ["internalToken"],
+    "sections": [
+      {"fields": ["name", "status"], "layout": "inline"},
+      {"title": "Summary", "fields": ["summary"], "layout": "paragraph"},
+      {"title": "Examples", "fields": ["examples"], "layout": "code"},
+      {"title": "Metrics", "fields": ["usage", "duration"], "layout": "table"}
+    ]
+  },
+  "items": {
+    "type": "object",
+    "required": ["name"],
+    "properties": {
+      "name": {"type": "string", "title": "Name"},
+      "displayName": {"type": "string", "title": "Display Name"},
+      "status": {"type": "string", "title": "Status", "x-kvx-format": "status"},
+      "usage": {"type": "number", "title": "Usage", "minimum": 0, "maximum": 100, "x-kvx-format": "bar"},
+      "duration": {"type": "string", "title": "Duration", "x-kvx-format": "duration"}
+    }
+  }
+}`
+	dataJSON := `[
+  {},
+  {
+    "name": "http",
+    "displayName": "HTTP Provider",
+    "status": "healthy",
+    "summary": "Run HTTP actions via ` + "`kvx -o card`" + `.",
+    "examples": "# Execute provider\n$ demo run http --check",
+    "usage": 70,
+    "duration": "90s",
+    "internalToken": "secret-value"
+  },
+  {
+    "name": "exec",
+    "status": "running",
+    "usage": 30,
+    "duration": "250ms"
+  }
+]`
+	if err := os.WriteFile(schemaPath, []byte(schemaJSON), 0o600); err != nil {
+		t.Fatalf("write schema: %v", err)
+	}
+	if err := os.WriteFile(dataPath, []byte(dataJSON), 0o600); err != nil {
+		t.Fatalf("write data: %v", err)
+	}
+
+	t.Run("sparse array renders as columnar table with semantic cells", func(t *testing.T) {
+		out := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "160", "-o", "table"})
+		assert.NotContains(t, out, "\x1b")
+		assert.Contains(t, out, "HTTP Provider")
+		assert.Contains(t, out, "#######--- 70%")
+		assert.Contains(t, out, "1m 30s")
+		assert.NotContains(t, out, `{"name"`)
+	})
+
+	t.Run("card output and auto output render unclipped bordered detail card for single object", func(t *testing.T) {
+		cardOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "80", "-e", "_[1]", "-o", "card"})
+		assert.NotContains(t, cardOut, "\x1b")
+		assert.Contains(t, cardOut, "╭")
+		assert.Contains(t, cardOut, "│ ")
+		assert.Contains(t, cardOut, "╰")
+		assert.Contains(t, cardOut, "HTTP Provider")
+		assert.Contains(t, cardOut, "kvx -o card")
+		assert.Contains(t, cardOut, "# Execute provider")
+		assert.Contains(t, cardOut, "$ demo run http --check")
+		assert.Contains(t, cardOut, "#######--- 70%")
+		assert.NotContains(t, cardOut, "secret-value")
+
+		autoOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "80", "-e", "_[1]", "-o", "auto"})
+		assert.Equal(t, cardOut, autoOut)
+
+		// Explicit -o table still renders bordered KEY/VALUE table for single object without leaking hiddenFields
+		tableOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "80", "-e", "_[1]", "-o", "table"})
+		assert.Contains(t, tableOut, "KEY")
+		assert.Contains(t, tableOut, "VALUE")
+		assert.NotContains(t, tableOut, "secret-value")
+		assert.NotContains(t, tableOut, "internalToken")
+
+		// Narrow single-object -o table (wide-data renderTableFromNode path) also omits hiddenFields
+		narrowTableOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "24", "-e", "_[1]", "-o", "table"})
+		assert.NotContains(t, narrowTableOut, "secret-value")
+		assert.NotContains(t, narrowTableOut, "internalToken")
+	})
+
+	t.Run("list output and narrow auto fallback apply schema semantic hints and hide hiddenFields", func(t *testing.T) {
+		listOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "-o", "list"})
+		assert.Contains(t, listOut, "#######--- 70%")
+		assert.Contains(t, listOut, "1m 30s")
+		assert.NotContains(t, listOut, "secret-value")
+
+		// Schema with items.properties hints (no x-kvx-list SelectColumns) triggers narrow auto -> list fallback.
+		hintsOnlySchemaPath := filepath.Join(dir, "hints_only_schema.json")
+		hintsOnlySchema := `{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["name", "status", "usage", "duration"],
+    "properties": {
+      "name": {"type": "string"},
+      "status": {"type": "string", "x-kvx-format": "status"},
+      "usage": {"type": "number", "minimum": 0, "maximum": 100, "x-kvx-format": "bar"},
+      "duration": {"type": "string", "x-kvx-format": "duration"},
+      "internalToken": {"type": "string", "deprecated": true}
+    }
+  }
+}`
+		assert.NoError(t, os.WriteFile(hintsOnlySchemaPath, []byte(hintsOnlySchema), 0o600))
+		autoFallbackOut := runCLI(t, []string{"kvx", dataPath, "--schema", hintsOnlySchemaPath, "--no-color", "--width", "18", "-o", "auto"})
+		assert.Contains(t, autoFallbackOut, "#######--- 70%")
+		assert.Contains(t, autoFallbackOut, "1m 30s")
+		assert.NotContains(t, autoFallbackOut, "secret-value")
+	})
+
+	t.Run("all-hidden empty card does not fall back to table exposing hidden fields", func(t *testing.T) {
+		emptySchemaPath := filepath.Join(dir, "empty_card_schema.json")
+		emptyDataPath := filepath.Join(dir, "empty_card_data.json")
+		emptySchema := `{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "x-kvx-detail": {
+    "hiddenFields": ["secret"]
+  }
+}`
+		requireNoErr := os.WriteFile(emptySchemaPath, []byte(emptySchema), 0o600)
+		assert.NoError(t, requireNoErr)
+		assert.NoError(t, os.WriteFile(emptyDataPath, []byte(`{"secret":"classified-token"}`), 0o600))
+
+		emptyCardOut := runCLI(t, []string{"kvx", emptyDataPath, "--schema", emptySchemaPath, "--no-color", "-o", "card"})
+		assert.Equal(t, "", emptyCardOut)
+		emptyAutoOut := runCLI(t, []string{"kvx", emptyDataPath, "--schema", emptySchemaPath, "--no-color", "-o", "auto"})
+		assert.Equal(t, "", emptyAutoOut)
+	})
 }

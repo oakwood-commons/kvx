@@ -73,6 +73,149 @@ func (opts *TableFormatOptions) EffectiveColumnOrder() []string {
 	return opts.ColumnOrder
 }
 
+// OrderColumns orders a set of unique field names deterministically:
+//  1. Fields listed in preferredOrder (such as SelectColumns or ColumnOrder) that exist in fields.
+//  2. Remaining fields ordered by ColumnHint.Priority descending (default 0),
+//     with ties broken alphabetically.
+func OrderColumns(fields []string, preferredOrder []string, hints map[string]ColumnHint) []string {
+	if len(fields) == 0 {
+		return nil
+	}
+
+	fieldSet := make(map[string]bool, len(fields))
+	for _, f := range fields {
+		fieldSet[f] = true
+	}
+
+	columns := make([]string, 0, len(fields))
+	seen := make(map[string]bool, len(fields))
+	for _, f := range preferredOrder {
+		if fieldSet[f] && !seen[f] {
+			columns = append(columns, f)
+			seen[f] = true
+		}
+	}
+
+	remaining := make([]string, 0, len(fields)-len(columns))
+	for _, f := range fields {
+		if !seen[f] {
+			remaining = append(remaining, f)
+			seen[f] = true
+		}
+	}
+
+	sort.Slice(remaining, func(i, j int) bool {
+		pi, pj := 0, 0
+		if len(hints) > 0 {
+			if h, ok := hints[remaining[i]]; ok {
+				pi = h.Priority
+			}
+			if h, ok := hints[remaining[j]]; ok {
+				pj = h.Priority
+			}
+		}
+		if pi != pj {
+			return pi > pj
+		}
+		return remaining[i] < remaining[j]
+	})
+
+	columns = append(columns, remaining...)
+	return columns
+}
+
+// ExtractColumns inspects all object rows to compute the deterministic union of
+// keys, honoring SelectColumns / ColumnOrder first, then ColumnHint.Priority
+// descending, then sorted remaining keys.
+func ExtractColumns(rows []map[string]any, opts TableFormatOptions) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	keySet := make(map[string]struct{})
+	for _, row := range rows {
+		for k := range row {
+			keySet[k] = struct{}{}
+		}
+	}
+	if len(keySet) == 0 {
+		return nil
+	}
+	fields := make([]string, 0, len(keySet))
+	for k := range keySet {
+		fields = append(fields, k)
+	}
+	return OrderColumns(fields, opts.EffectiveColumnOrder(), opts.ColumnHints)
+}
+
+func formatRowsWithHints(columns []string, rows [][]string, hints map[string]ColumnHint, noColor bool) [][]string {
+	if len(hints) == 0 || len(columns) == 0 || len(rows) == 0 {
+		return rows
+	}
+	hasFormat := false
+	for _, col := range columns {
+		if h, ok := hints[col]; ok && h.Format != "" {
+			hasFormat = true
+			break
+		}
+	}
+	if !hasFormat {
+		return rows
+	}
+
+	formatted := make([][]string, len(rows))
+	for r, row := range rows {
+		newRow := make([]string, len(row))
+		for c, val := range row {
+			if c < len(columns) {
+				if h, ok := hints[columns[c]]; ok && h.Format != "" {
+					val = FormatSemanticValue(val, h, noColor)
+				}
+			}
+			newRow[c] = val
+		}
+		formatted[r] = newRow
+	}
+	return formatted
+}
+
+func reorderColumnarData(columns []string, rows [][]string, order []string) ([]string, [][]string) {
+	if len(order) == 0 || len(columns) == 0 {
+		return columns, rows
+	}
+	idxByName := make(map[string]int, len(columns))
+	for i, c := range columns {
+		idxByName[c] = i
+	}
+	perm := make([]int, 0, len(columns))
+	used := make([]bool, len(columns))
+	for _, name := range order {
+		if idx, ok := idxByName[name]; ok && !used[idx] {
+			perm = append(perm, idx)
+			used[idx] = true
+		}
+	}
+	for i := range columns {
+		if !used[i] {
+			perm = append(perm, i)
+		}
+	}
+	newCols := make([]string, len(columns))
+	for i, idx := range perm {
+		newCols[i] = columns[idx]
+	}
+	newRows := make([][]string, len(rows))
+	for r, row := range rows {
+		nr := make([]string, len(perm))
+		for i, idx := range perm {
+			if idx < len(row) {
+				nr[i] = row[idx]
+			}
+		}
+		newRows[r] = nr
+	}
+	return newCols, newRows
+}
+
 // CalculateNaturalColumnarWidth calculates the natural width needed for a columnar table
 // without truncation. Returns the width needed for all columns including separators.
 func CalculateNaturalColumnarWidth(columns []string, rows [][]string, showRowNum bool, numRows int) int {
@@ -91,6 +234,7 @@ func CalculateNaturalColumnarWidthWithHints(columns []string, rows [][]string, s
 	if len(visCols) == 0 {
 		return 0
 	}
+	visRows = formatRowsWithHints(visCols, visRows, hints, false)
 
 	sepWidth := 2
 
@@ -186,11 +330,16 @@ func RenderColumnarTableWith(columns []string, rows [][]string, opts ColumnarOpt
 		return ""
 	}
 
+	if len(opts.ColumnOrder) > 0 {
+		columns, rows = reorderColumnarData(columns, rows, opts.ColumnOrder)
+	}
+
 	// Filter hidden columns
-	visibleCols, visibleRows := filterColumns(columns, rows, opts.HiddenColumns)
+	visibleCols, rawVisibleRows := filterColumns(columns, rows, opts.HiddenColumns)
 	if len(visibleCols) == 0 {
 		return ""
 	}
+	visibleRows := formatRowsWithHints(visibleCols, rawVisibleRows, opts.ColumnHints, opts.NoColor)
 
 	// Apply DisplayName overrides to visible columns for headers.
 	// Keep track of original names for hint lookup.
@@ -237,7 +386,8 @@ func RenderColumnarTableWith(columns []string, rows [][]string, opts ColumnarOpt
 	if showRowNum {
 		availableWidth -= sepWidth
 	}
-	colWidths := calculateColumnWidths(displayCols, visibleRows, availableWidth, resolveHints(visibleCols, opts))
+	resolvedHints := resolveHints(visibleCols, opts)
+	colWidths := calculateColumnWidths(displayCols, visibleRows, availableWidth, resolvedHints)
 
 	var b strings.Builder
 
@@ -264,7 +414,11 @@ func RenderColumnarTableWith(columns []string, rows [][]string, opts ColumnarOpt
 
 	// Render data rows
 	for i, row := range visibleRows {
-		rowStr := renderDataRow(i, row, colWidths, sepWidth, rowNumWidth, opts.RowNumberStyle, opts.NoColor, colAligns, styles)
+		var rawRow []string
+		if i < len(rawVisibleRows) {
+			rawRow = rawVisibleRows[i]
+		}
+		rowStr := renderDataRow(i, row, rawRow, colWidths, sepWidth, rowNumWidth, opts.RowNumberStyle, opts.NoColor, colAligns, resolvedHints, styles)
 		b.WriteString(rowStr + "\n")
 	}
 
@@ -485,7 +639,7 @@ func renderHeader(columns []string, widths []int, sepWidth, rowNumWidth int, sho
 	return strings.Join(parts, sep)
 }
 
-func renderDataRow(rowIndex int, values []string, widths []int, sepWidth, rowNumWidth int, rowNumStyle string, noColor bool, colAligns []string, styles RenderStyles) string {
+func renderDataRow(rowIndex int, values []string, rawValues []string, widths []int, sepWidth, rowNumWidth int, rowNumStyle string, noColor bool, colAligns []string, hints []ColumnHint, styles RenderStyles) string {
 	sep := strings.Repeat(" ", sepWidth)
 	sliceCap := len(values)
 	if rowNumStyle != "none" {
@@ -527,7 +681,15 @@ func renderDataRow(rowIndex int, values []string, widths []int, sepWidth, rowNum
 			valStr = padRight(truncate(val, w), w)
 		}
 		if !noColor {
-			valStr = styles.Value.Render(valStr)
+			rawVal := val
+			if i < len(rawValues) {
+				rawVal = rawValues[i]
+			}
+			var hint ColumnHint
+			if i < len(hints) {
+				hint = hints[i]
+			}
+			valStr = StyleSemanticCell(valStr, rawVal, hint, noColor, styles)
 		}
 		parts = append(parts, valStr)
 	}
@@ -762,6 +924,7 @@ func IsColumnarReadable(columns []string, rows [][]string, availableWidth int, h
 	if len(visibleCols) == 0 {
 		return true
 	}
+	visibleRows = formatRowsWithHints(visibleCols, visibleRows, hints, false)
 
 	// Account for row number column (same calculation as RenderColumnarTable)
 	showRowNum := opts.RowNumberStyle != "none" && opts.RowNumberStyle != ""

@@ -3,6 +3,8 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -47,7 +49,10 @@ const (
 	FormatTree OutputFormat = "tree"
 	// FormatMermaid renders data as a Mermaid flowchart diagram.
 	FormatMermaid OutputFormat = "mermaid"
-	// FormatAuto renders as a table when readable, falling back to list view.
+	// FormatCard renders a single object (or object slice) as an unclipped x-kvx-detail card.
+	FormatCard OutputFormat = "card"
+	// FormatAuto renders an x-kvx-detail card for single objects when Schema.Detail is set,
+	// or a table when readable, falling back to list view.
 	FormatAuto OutputFormat = "auto"
 )
 
@@ -123,6 +128,10 @@ type TableOptions struct {
 	// When false, renders just the KEY/VALUE table content.
 	Bordered bool
 
+	// Borderless omits the outer card border in FormatCard / RenderCard,
+	// which render bordered by default.
+	Borderless bool
+
 	// AppName is shown in the top border when Bordered is true.
 	// Defaults to "kvx" if empty.
 	AppName string
@@ -163,6 +172,10 @@ type TableOptions struct {
 	// HiddenColumns specifies field names to omit from columnar rendering.
 	HiddenColumns []string
 
+	// SelectColumns, when non-empty, projects only these columns in order
+	// and hides all other columns during columnar rendering.
+	SelectColumns []string
+
 	// ColumnHints provides per-column display hints (max width, priority, alignment, etc.).
 	// Keys are the original field names in the data. Use [ParseSchema] to derive hints
 	// from a JSON Schema, or construct directly for programmatic control.
@@ -178,6 +191,10 @@ type TableOptions struct {
 	// schema-aware rendering. When set and ColumnOrder/HiddenColumns are
 	// empty, DeriveTableOptionsFromSchema is called to populate them.
 	Schema *DisplaySchema
+
+	// FooterHint is an optional static footer hint rendered beneath static
+	// card output (FormatCard / RenderCard). Ignored when empty.
+	FooterHint string
 }
 
 // RenderTable renders a two-column key/value table for the given node.
@@ -230,12 +247,53 @@ func DeriveTableOptionsFromSchema(ds *DisplaySchema) (columnOrder, hiddenColumns
 	return columnOrder, hiddenColumns
 }
 
+func toFormatterHints(hints map[string]ColumnHint) map[string]formatter.ColumnHint {
+	if len(hints) == 0 {
+		return nil
+	}
+	out := make(map[string]formatter.ColumnHint, len(hints))
+	for name, h := range hints {
+		out[name] = formatter.ColumnHint{
+			MaxWidth:    h.MaxWidth,
+			Priority:    h.Priority,
+			Align:       h.Align,
+			DisplayName: h.DisplayName,
+			Hidden:      h.Hidden,
+			Flex:        h.Flex,
+			Format:      h.Format,
+			Min:         h.Min,
+			Max:         h.Max,
+		}
+	}
+	return out
+}
+
+func mergedFormatterHints(opts TableOptions) map[string]formatter.ColumnHint {
+	var schemaHints map[string]formatter.ColumnHint
+	if opts.Schema != nil {
+		schemaHints = opts.Schema.ColumnHints
+	}
+	optHints := toFormatterHints(opts.ColumnHints)
+	if len(schemaHints) == 0 {
+		return optHints
+	}
+	if len(optHints) == 0 {
+		return schemaHints
+	}
+	merged := make(map[string]formatter.ColumnHint, len(schemaHints)+len(optHints))
+	maps.Copy(merged, schemaHints)
+	maps.Copy(merged, optHints)
+	return merged
+}
+
 func RenderTable(node any, opts TableOptions) string {
+	hadExplicitGuidance := len(opts.SelectColumns) > 0 || len(opts.ColumnOrder) > 0 || len(opts.ColumnHints) > 0 || opts.Schema != nil
+
 	// Auto-apply schema-derived column options when Schema is set and the
 	// caller has not provided explicit overrides.
 	if opts.Schema != nil {
 		order, hidden := DeriveTableOptionsFromSchema(opts.Schema)
-		if len(opts.ColumnOrder) == 0 && len(order) > 0 {
+		if len(opts.ColumnOrder) == 0 && len(opts.SelectColumns) == 0 && len(order) > 0 {
 			opts.ColumnOrder = order
 		}
 		if len(opts.HiddenColumns) == 0 && len(hidden) > 0 {
@@ -244,35 +302,16 @@ func RenderTable(node any, opts TableOptions) string {
 	}
 
 	th := ui.CurrentTheme()
-	// Keep the global table theme in sync too. As of the columnar/list
-	// styles-threading fix, nothing downstream of this function actually
-	// reads it anymore -- every renderer here takes an explicit RenderStyles
-	// -- but formatter.MaxValueLines()/tui.MaxValueLines() are public API and
-	// cmd/root.go shares these same globals, so an external caller could
-	// still observe them. Keeping this mutation (mutex-guarded, so it no
-	// longer races) preserves that external contract; it's not a
-	// still-needed input to any renderer here.
-	formatter.SetTableTheme(formatter.TableColors{
-		HeaderFG:       th.HeaderFG,
-		HeaderBG:       th.HeaderBG,
-		KeyColor:       th.KeyColor,
-		ValueColor:     th.ValueColor,
-		SeparatorColor: th.SeparatorColor,
-	})
+	tc := ui.TableColorsFromTheme(th)
+	formatter.SetTableTheme(tc)
 
-	// Build per-call render styles explicitly instead of mutating the
-	// formatter's global MaxValueLines: the previous set-global/defer-restore
-	// pattern let one goroutine's MaxValueLines leak into another goroutine's
-	// concurrent render mid-flight, silently corrupting output (see issue #83).
-	styles := formatter.StylesFromColors(formatter.TableColors{
-		HeaderFG:       th.HeaderFG,
-		HeaderBG:       th.HeaderBG,
-		KeyColor:       th.KeyColor,
-		ValueColor:     th.ValueColor,
-		SeparatorColor: th.SeparatorColor,
-	})
+	styles := formatter.StylesFromColors(tc)
 	if opts.MaxValueLines != nil {
 		styles.MaxValueLines = *opts.MaxValueLines
+	}
+	fmtHints := mergedFormatterHints(opts)
+	if len(fmtHints) > 0 {
+		styles.ColumnHints = fmtHints
 	}
 
 	// Auto-detect terminal width if not specified
@@ -287,8 +326,14 @@ func RenderTable(node any, opts TableOptions) string {
 		columnarMode = ColumnarModeAuto
 	}
 
-	if shouldUseColumnarRendering(node, columnarMode) {
-		return renderColumnarTable(node, opts, termWidth, styles)
+	allowDisjoint := columnarMode == ColumnarModeAlways || hadExplicitGuidance
+	if shouldUseColumnarRenderingWith(node, columnarMode, allowDisjoint) {
+		return renderColumnarTable(node, opts, termWidth, styles, fmtHints, allowDisjoint)
+	}
+
+	node = formatter.ProjectObjectMap(node, opts.HiddenColumns, opts.SelectColumns, fmtHints)
+	if len(opts.SelectColumns) > 0 && len(opts.ColumnOrder) == 0 {
+		opts.ColumnOrder = opts.SelectColumns
 	}
 
 	// Standard KEY/VALUE table rendering
@@ -504,27 +549,39 @@ func RenderTable(node any, opts TableOptions) string {
 	return topBorderLine + "\n" + strings.Join(paddedLines, "\n") + "\n" + bottomBorderLine + "\n"
 }
 
-// shouldUseColumnarRendering determines if columnar rendering should be used.
-func shouldUseColumnarRendering(node any, mode string) bool {
+// shouldUseColumnarRenderingWith determines if columnar rendering should be used.
+func shouldUseColumnarRenderingWith(node any, mode string, allowDisjoint bool) bool {
 	switch mode {
 	case ColumnarModeNever:
 		return false
 	case ColumnarModeAlways:
-		switch node.(type) {
-		case []interface{}:
-			return true
-		default:
+		if node == nil {
 			return false
 		}
+		rv := reflect.ValueOf(node)
+		return rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array
 	default: // ColumnarModeAuto
+		if allowDisjoint {
+			ok, _ := navigator.IsObjectArray(node)
+			return ok
+		}
 		isHomogeneous, _ := navigator.IsHomogeneousArray(node)
 		return isHomogeneous
 	}
 }
 
-// renderColumnarTable renders a homogeneous array as a multi-column table.
-func renderColumnarTable(node any, opts TableOptions, termWidth int, styles formatter.RenderStyles) string {
-	columns, rows := navigator.ExtractColumnarData(node, opts.ColumnOrder)
+func hasVisibleFlexHint(hints map[string]formatter.ColumnHint) bool {
+	return formatter.HasFlexColumn(hints)
+}
+
+// renderColumnarTable renders an object array as a multi-column table.
+func renderColumnarTable(node any, opts TableOptions, termWidth int, styles formatter.RenderStyles, fmtHints map[string]formatter.ColumnHint, allowDisjoint bool) string {
+	effectiveOrder := opts.ColumnOrder
+	if len(opts.SelectColumns) > 0 {
+		effectiveOrder = opts.SelectColumns
+	}
+
+	columns, rows := navigator.ExtractColumnarDataWithOptions(node, allowDisjoint, effectiveOrder, fmtHints)
 	if columns == nil {
 		// Fall back to standard rendering
 		return renderStandardTable(node, opts, termWidth, styles)
@@ -538,31 +595,41 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 		rowNumStyle = ArrayStyleNumbered
 	}
 
+	// Merge hidden columns from options, SelectColumns, and ColumnHints.
+	hiddenCols := make([]string, 0, len(opts.HiddenColumns)+len(opts.ColumnHints))
+	hiddenSet := make(map[string]bool, len(opts.HiddenColumns))
+	for _, col := range opts.HiddenColumns {
+		if !hiddenSet[col] {
+			hiddenCols = append(hiddenCols, col)
+			hiddenSet[col] = true
+		}
+	}
+	for name, hint := range fmtHints {
+		if hint.Hidden && !hiddenSet[name] {
+			hiddenCols = append(hiddenCols, name)
+			hiddenSet[name] = true
+		}
+	}
+	if len(opts.SelectColumns) > 0 {
+		selectedSet := make(map[string]bool, len(opts.SelectColumns))
+		for _, col := range opts.SelectColumns {
+			selectedSet[col] = true
+		}
+		for _, col := range columns {
+			if !selectedSet[col] && !hiddenSet[col] {
+				hiddenCols = append(hiddenCols, col)
+				hiddenSet[col] = true
+			}
+		}
+	}
+
 	// When bordered, shrink to fit content width if it's narrower than the terminal.
 	tableWidth := termWidth
 	if opts.Bordered {
 		showRowNum := rowNumStyle != ArrayStyleNone
-		// Build formatter-level hints for width calculation
-		var fmtHintsForWidth map[string]formatter.ColumnHint
-		if len(opts.ColumnHints) > 0 {
-			fmtHintsForWidth = make(map[string]formatter.ColumnHint, len(opts.ColumnHints))
-			for name, h := range opts.ColumnHints {
-				fmtHintsForWidth[name] = formatter.ColumnHint{
-					MaxWidth:    h.MaxWidth,
-					DisplayName: h.DisplayName,
-				}
-			}
-		}
-		// Merge hidden columns from hints early so the width calculation excludes them
-		allHidden := opts.HiddenColumns
-		for name, hint := range opts.ColumnHints {
-			if hint.Hidden {
-				allHidden = append(allHidden, name)
-			}
-		}
-		naturalContentWidth := formatter.CalculateNaturalColumnarWidthWithHints(columns, rows, showRowNum, len(rows), fmtHintsForWidth, allHidden)
+		naturalContentWidth := formatter.CalculateNaturalColumnarWidthWithHints(columns, rows, showRowNum, len(rows), fmtHints, hiddenCols)
 		naturalTableWidth := naturalContentWidth + 2 // +2 for side borders
-		if naturalTableWidth < termWidth && !HasFlexColumn(opts.ColumnHints) {
+		if naturalTableWidth < termWidth && !hasVisibleFlexHint(fmtHints) {
 			tableWidth = naturalTableWidth
 		}
 
@@ -594,31 +661,6 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 		contentWidth = tableWidth - 2
 	}
 
-	// Merge hidden columns from hints
-	hiddenCols := opts.HiddenColumns
-	for name, hint := range opts.ColumnHints {
-		if hint.Hidden {
-			hiddenCols = append(hiddenCols, name)
-		}
-	}
-
-	// Build formatter-level column hints keyed by original column name.
-	// The formatter owns display-name remapping via ColumnHint.DisplayName.
-	var fmtHints map[string]formatter.ColumnHint
-	if len(opts.ColumnHints) > 0 {
-		fmtHints = make(map[string]formatter.ColumnHint, len(opts.ColumnHints))
-		for name, h := range opts.ColumnHints {
-			fmtHints[name] = formatter.ColumnHint{
-				MaxWidth:    h.MaxWidth,
-				Priority:    h.Priority,
-				Align:       h.Align,
-				DisplayName: h.DisplayName,
-				Hidden:      h.Hidden,
-				Flex:        h.Flex,
-			}
-		}
-	}
-
 	// Fall back to list rendering when columns would be truncated to unreadable widths.
 	// This intentionally returns plain list output even when Bordered is true,
 	// because an unreadable truncated table inside a border is worse than a
@@ -631,6 +673,7 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 			NoColor:       opts.NoColor,
 			ArrayStyle:    rowNumStyle,
 			HiddenColumns: hiddenCols,
+			ColumnOrder:   effectiveOrder,
 		}, styles)
 	}
 
@@ -641,7 +684,7 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 		NoColor:        opts.NoColor,
 		TotalWidth:     contentWidth,
 		RowNumberStyle: rowNumStyle,
-		ColumnOrder:    opts.ColumnOrder,
+		ColumnOrder:    effectiveOrder,
 		HiddenColumns:  hiddenCols,
 		ColumnHints:    fmtHints,
 	}, styles)
@@ -734,6 +777,10 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 
 // renderStandardTable renders a standard KEY/VALUE table.
 func renderStandardTable(node any, opts TableOptions, termWidth int, styles formatter.RenderStyles) string {
+	node = formatter.ProjectObjectMap(node, opts.HiddenColumns, opts.SelectColumns, styles.ColumnHints)
+	if len(opts.SelectColumns) > 0 && len(opts.ColumnOrder) == 0 {
+		opts.ColumnOrder = opts.SelectColumns
+	}
 	m := ui.InitialModel(node)
 	m.NoColor = opts.NoColor
 	m.Root = node
@@ -783,11 +830,27 @@ func renderStandardTable(node any, opts TableOptions, termWidth int, styles form
 //
 //	fmt.Print(tui.RenderList(data, tui.ListOptions{}))
 func RenderList(node any, opts ListOptions) string {
-	return formatter.FormatAsList(node, opts)
+	th := ui.CurrentTheme()
+	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
+	return formatter.FormatAsListWith(node, formatter.ListOptions{
+		NoColor:       opts.NoColor,
+		ArrayStyle:    opts.ArrayStyle,
+		HiddenColumns: opts.HiddenColumns,
+		ColumnOrder:   opts.ColumnOrder,
+		SelectColumns: opts.SelectColumns,
+		ColumnHints:   toFormatterHints(opts.ColumnHints),
+	}, styles)
 }
 
 // ListOptions controls list output formatting.
-type ListOptions = formatter.ListOptions
+type ListOptions struct {
+	NoColor       bool                  // disable color output
+	ArrayStyle    string                // array index style: index, numbered, bullet, none
+	HiddenColumns []string              // columns to exclude from output
+	ColumnOrder   []string              // preferred key display order; unlisted keys appended alphabetically
+	SelectColumns []string              // when non-empty, project only these keys in order
+	ColumnHints   map[string]ColumnHint // optional per-field display/semantic formatting hints
+}
 
 // TreeOptions controls ASCII tree output formatting.
 type TreeOptions = formatter.TreeOptions
@@ -813,29 +876,125 @@ func RenderMermaid(node any, opts MermaidOptions) string {
 	return formatter.FormatAsMermaid(node, opts)
 }
 
+func isStringKeyMapNode(node any) bool {
+	if node == nil {
+		return false
+	}
+	if _, ok := node.(map[string]any); ok {
+		return true
+	}
+	rv := reflect.ValueOf(node)
+	return rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String
+}
+
+// RenderCard renders an object (or slice of objects) as an unclipped,
+// width-wrapped x-kvx-detail card reading opts.Schema directly without
+// touching CLI globals. Cards render with a rounded border by default; set
+// opts.Borderless to true to omit the outer border. Falls back to RenderTable
+// when opts.Schema or opts.Schema.Detail is nil or node is not an
+// object/object-slice.
+func RenderCard(node any, opts TableOptions) string {
+	if opts.Schema == nil || opts.Schema.Detail == nil || node == nil {
+		return RenderTable(node, opts)
+	}
+
+	termWidth := opts.Width
+	if termWidth <= 0 {
+		termWidth, _ = DetectTerminalSize()
+	}
+
+	th := ui.CurrentTheme()
+	fmtHints := mergedFormatterHints(opts)
+	bordered := !opts.Borderless
+
+	if isStringKeyMapNode(node) {
+		return ui.RenderDetailCard(node, opts.Schema, ui.StaticCardOptions{
+			Width:       termWidth,
+			NoColor:     opts.NoColor,
+			Bordered:    bordered,
+			AppName:     opts.AppName,
+			FooterHint:  opts.FooterHint,
+			Theme:       &th,
+			ColumnHints: fmtHints,
+		})
+	}
+
+	rv := reflect.ValueOf(node)
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		if rv.Len() == 0 {
+			return ""
+		}
+		cards := make([]string, 0, rv.Len())
+		for i := range rv.Len() {
+			elem := rv.Index(i).Interface()
+			if !isStringKeyMapNode(elem) {
+				return RenderTable(node, opts)
+			}
+			hint := ""
+			if bordered || i == rv.Len()-1 {
+				hint = opts.FooterHint
+			}
+			card := ui.RenderDetailCard(elem, opts.Schema, ui.StaticCardOptions{
+				Width:       termWidth,
+				NoColor:     opts.NoColor,
+				Bordered:    bordered,
+				AppName:     opts.AppName,
+				FooterHint:  hint,
+				Theme:       &th,
+				ColumnHints: fmtHints,
+			})
+			if card != "" {
+				cards = append(cards, strings.TrimRight(card, "\n"))
+			}
+		}
+		if len(cards) == 0 {
+			return ""
+		}
+		return strings.Join(cards, "\n\n") + "\n"
+	}
+
+	return RenderTable(node, opts)
+}
+
 // Render formats data according to the given OutputFormat.
 //
-// FormatTable, FormatList, and FormatAuto accept TableOptions for fine-tuning
-// (borders, columnar mode, column hints, etc.).
+// FormatTable, FormatCard, FormatList, and FormatAuto accept TableOptions for
+// fine-tuning (borders, columnar mode, column hints, display schema, etc.).
 // Serialization formats (FormatYAML, FormatJSON, FormatCSV, FormatTOML) ignore
 // opts and render plain serialized output.
 //
 // Example:
 //
 //	fmt.Print(tui.Render(data, tui.FormatTable, tui.TableOptions{Bordered: true}))
+//	fmt.Print(tui.Render(data, tui.FormatCard, tui.TableOptions{Schema: ds}))
 //	fmt.Print(tui.Render(data, tui.FormatJSON, tui.TableOptions{}))
 //	fmt.Print(tui.Render(data, tui.FormatCSV, tui.TableOptions{}))
 func Render(node any, format OutputFormat, opts TableOptions) string {
 	switch format {
 	case FormatTable:
 		return RenderTable(node, opts)
+	case FormatCard:
+		return RenderCard(node, opts)
 	case FormatList:
-		return RenderList(node, ListOptions{
+		if opts.Schema != nil {
+			order, hidden := DeriveTableOptionsFromSchema(opts.Schema)
+			if len(opts.ColumnOrder) == 0 && len(opts.SelectColumns) == 0 && len(order) > 0 {
+				opts.ColumnOrder = order
+			}
+			if len(opts.HiddenColumns) == 0 && len(hidden) > 0 {
+				opts.HiddenColumns = hidden
+			}
+		}
+		th := ui.CurrentTheme()
+		styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
+		return formatter.FormatAsListWith(node, formatter.ListOptions{
 			NoColor:       opts.NoColor,
 			ArrayStyle:    opts.ArrayStyle,
 			HiddenColumns: opts.HiddenColumns,
 			ColumnOrder:   opts.ColumnOrder,
-		})
+			SelectColumns: opts.SelectColumns,
+			ColumnHints:   mergedFormatterHints(opts),
+		}, styles)
 	case FormatYAML:
 		return renderYAML(node)
 	case FormatJSON:
@@ -849,6 +1008,9 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 	case FormatMermaid:
 		return RenderMermaid(node, MermaidOptions{})
 	case FormatAuto:
+		if opts.Schema != nil && opts.Schema.Detail != nil && isStringKeyMapNode(node) {
+			return RenderCard(node, opts)
+		}
 		return RenderTable(node, opts)
 	}
 

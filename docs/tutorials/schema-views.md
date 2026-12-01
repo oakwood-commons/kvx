@@ -20,7 +20,21 @@ Even without vendor extensions, `kvx` reads standard JSON Schema keywords from `
 | `type: "integer"` or `"number"` | Right-aligns numeric values (`Align: "right"`) |
 | `deprecated: true` | Hides the column (`Hidden: true`) |
 | `required` | Boosts column shrink-resistance priority (`+10`) when terminal space is tight |
-| Unconstrained width (`MaxWidth == 0`) | Marks visible unconstrained columns as `Flex: true` so bordered tables expand to fill available width |
+| Unconstrained width (`MaxWidth == 0`) | Marks visible unconstrained columns without `x-kvx-format` as `Flex: true` so bordered tables expand to fill available width |
+| `x-kvx-format` | Applies semantic cell formatting: `"status"` (theme status coloring), `"bar"` (bounded meter bar using `minimum` and `maximum`), `"duration"`, or `"relative-time"` |
+
+Sparse object arrays (including `omitempty` fields omitted on individual rows or `{}` at index `0`) automatically compute the deterministic union of keys (`SelectColumns` / `ColumnOrder` first, then schema priority, then alphabetical) and render empty cells for missing optional properties. In schemaless `auto` mode, completely disjoint map bags with zero shared keys still avoid runaway sparse columns.
+
+### Semantic Cell Formatting (`x-kvx-format`)
+
+Annotating a property in `properties` or `items.properties` with `x-kvx-format` formats and styles cells across CLI tables, static cards, and TUI views (degrading to clean plain text with zero ANSI escapes under `--no-color`):
+
+| `x-kvx-format` | Behavior |
+|----------------|----------|
+| `"status"` | Maps status tokens to theme colors (`StatusSuccess` for `succeeded`/`authenticated`/`clean`/`healthy`/`pass`/`ready`, `StatusColor` for `running`/`in_progress`/`pending`/`warning`, `StatusError` for `failed`/`error`/`unhealthy`/`expired`, `DebugColor` for `skipped`/`unknown`/`not authenticated`) |
+| `"bar"` | Renders an inline meter bar clamped to `[minimum, maximum]` (ASCII `#`/`-` percentage bar under `--no-color`; falls back to the plain formatted number when bounds are absent or `maximum <= minimum`) |
+| `"duration"` | Formats Go durations (`90s`, `250ms`), ISO-8601 durations (`PT1H30M`), or numeric seconds into compact human-readable durations, passing already-formatted text through unchanged |
+| `"relative-time"` | Formats RFC 3339 / ISO timestamps as relative strings (`5m ago`, `2d ago`, `in 10m`), passing unparseable or pre-formatted strings through unchanged |
 
 Run with a schema on the CLI:
 
@@ -57,16 +71,28 @@ Pressing `Enter` or `l` (`Right`) on a card drills into its **Sectioned Detail**
 
 {{< svg-card src="images/tui/schema-detail-view.svg" alt="kvx Sectioned Detail view configured via x-kvx-detail" >}}Sectioned Detail view combining inline metadata, a wrapped Summary paragraph, Capabilities tag pills, and a Runtime table.{{< /svg-card >}}
 
-Each entry in `x-kvx-detail.sections` groups one or more `fields` under an optional `title` using one of four layouts:
+Each entry in `x-kvx-detail.sections` groups one or more `fields` under an optional `title` using one of five layouts:
 
 | Section `layout` | Rendering Style |
 |------------------|-----------------|
 | `inline` | Compact single-line header values separated by middle dots (for example `api-gateway / 2.4.1 / us-east-1 / running`) |
-| `paragraph` | Full-width word-wrapped prose block that preserves embedded `\n` line and paragraph breaks instead of collapsing or escaping them |
+| `paragraph` | Full-width word-wrapped prose block that preserves embedded `\n` line and paragraph breaks and styles inline backtick spans |
 | `tags` | Individual colored pill badges for string slices (`[]string`, named Go slice types, and `[]any` all render element-by-element rather than as a raw JSON array string) |
+| `code` | Width-wrapped shell/YAML command examples with distinct styling for `# comment` and `$ command` lines |
 | `table` *(default)* | Two-column `KEY`/`VALUE` rows (or columnar sub-tables using optional `columnOrder` when a field holds an array of objects) |
 
 Any object properties not listed in `sections` (and not excluded via `hiddenFields`) are automatically collected into a trailing `Other` table section so no data is hidden accidentally.
+
+### Non-Interactive Static Card Output (`-o card` and `tui.RenderCard`)
+
+For CLI commands and scripts that want to emit a rich, width-wrapped `x-kvx-detail` document directly to terminal scrollback without viewport clipping or interactive footer hotkeys, use `-o card` (or `-o auto` when evaluating a single object with an `x-kvx-detail` schema). Static cards render with a rounded outer card border by default:
+
+~~~bash
+# Render a single catalog entry as an unclipped bordered detail card
+kvx examples/data/demo_services.json --schema examples/data/demo_services_schema.json -e "_[0]" -o card
+~~~
+
+Library callers can invoke `tui.RenderCard(node, tui.TableOptions{Schema: displaySchema, ColumnHints: hints, FooterHint: "..."})` or `tui.Render(node, tui.FormatCard, opts)` directly without touching CLI flags, and can set `Borderless: true` on `tui.TableOptions` to omit the outer card border while keeping `RenderTable` border defaults (`Bordered: false`) unchanged.
 
 ### Complete `x-kvx-list` + `x-kvx-detail` Schema Example
 
