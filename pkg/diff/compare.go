@@ -255,9 +255,6 @@ func (c *compareConfig) compareNodes(report *Report, currentPath string, left, r
 	if currentPath != "" && c.shouldIgnore(currentPath) {
 		return
 	}
-	if isRoot && c.shouldIgnore(rootScalarPath) {
-		return
-	}
 
 	leftMap, leftIsMap := left.(map[string]any)
 	rightMap, rightIsMap := right.(map[string]any)
@@ -270,6 +267,13 @@ func (c *compareConfig) compareNodes(report *Report, currentPath string, left, r
 	rightSlice, rightIsSlice := right.([]any)
 	if leftIsSlice && rightIsSlice {
 		c.compareSlices(report, currentPath, leftSlice, rightSlice)
+		return
+	}
+
+	// Only apply the synthetic "_" root ignore check when neither side is a
+	// container, so patterns like "_*" ignore underscore-prefixed fields without
+	// suppressing an entire container root comparison.
+	if isRoot && !leftIsMap && !rightIsMap && !leftIsSlice && !rightIsSlice && c.shouldIgnore(rootScalarPath) {
 		return
 	}
 
@@ -327,7 +331,7 @@ func (c *compareConfig) compareMaps(report *Report, currentPath string, leftMap,
 		return
 	}
 
-	keySet := make(map[string]struct{}, len(leftMap)+len(rightMap))
+	keySet := make(map[string]struct{}, len(leftMap))
 	for k := range leftMap {
 		keySet[k] = struct{}{}
 	}
@@ -445,7 +449,7 @@ func (c *compareConfig) arrayKeyForPath(currentPath string) string {
 func indexByKeyField(leftSlice, rightSlice []any, keyField string) (map[string]map[string]any, map[string]map[string]any, []string, bool) {
 	leftMap := make(map[string]map[string]any, len(leftSlice))
 	rightMap := make(map[string]map[string]any, len(rightSlice))
-	order := make([]string, 0, len(leftSlice)+len(rightSlice))
+	order := make([]string, 0, len(leftSlice))
 
 	for _, item := range leftSlice {
 		obj, id, ok := extractScalarIdentity(item, keyField)

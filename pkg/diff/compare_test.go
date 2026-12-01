@@ -530,3 +530,16 @@ func TestCompare_IgnorePaths_PrunesModifiedAndNestedContainers(t *testing.T) {
 		assert.Empty(t, globIgnored.Entries)
 	})
 }
+
+func TestCompare_IgnoreUnderscoreWildcardDoesNotSuppressContainerRoot(t *testing.T) {
+	left := map[string]any{"value": 1, "_meta": "old"}
+	right := map[string]any{"value": 2, "_meta": "new"}
+
+	rep := Compare(left, right, WithIgnorePaths("_*"))
+	require.Len(t, rep.Entries, 1)
+	assert.Equal(t, "value", rep.Entries[0].Path)
+	assert.Equal(t, ChangeModified, rep.Entries[0].Kind)
+
+	scalarRep := Compare("before", "after", WithIgnorePaths("_*"))
+	assert.Empty(t, scalarRep.Entries)
+}
