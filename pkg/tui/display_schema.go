@@ -46,6 +46,9 @@ type StatusInputConfig = ui.StatusInputConfig
 // StatusResult carries the outcome of an async operation for the status screen.
 type StatusResult = ui.StatusResult
 
+// DiffDisplayConfig controls how a diff report or entry array is rendered as an interactive diff screen.
+type DiffDisplayConfig = ui.DiffDisplayConfig
+
 // DoneBehavior constants for StatusDisplayConfig.
 const (
 	DoneBehaviorExitAfterDelay = ui.DoneBehaviorExitAfterDelay
@@ -100,6 +103,19 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 			return nil, err
 		}
 		ds.Status = sc
+	}
+
+	// Parse x-kvx-diff from the raw map when specified via vendor extension key
+	if diffRaw, ok := probe["x-kvx-diff"]; ok && diffRaw != nil {
+		diffMap, ok := diffRaw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-diff must be an object")
+		}
+		dc, err := parseDiffExtension(diffMap)
+		if err != nil {
+			return nil, err
+		}
+		ds.Diff = dc
 	}
 
 	if err := validateDisplaySchema(&ds); err != nil {
@@ -212,7 +228,57 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		ds.Detail = detail
 	}
 
+	// x-kvx-diff
+	if diffVal, exists := target["x-kvx-diff"]; exists && diffVal != nil {
+		diffRaw, ok := diffVal.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-diff must be an object")
+		}
+		dc, err := parseDiffExtension(diffRaw)
+		if err != nil {
+			return nil, err
+		}
+		ds.Diff = dc
+	}
+
 	return ds, nil
+}
+
+// parseDiffExtension parses a raw x-kvx-diff map into a DiffDisplayConfig.
+func parseDiffExtension(raw map[string]any) (*DiffDisplayConfig, error) {
+	dc := &DiffDisplayConfig{}
+	if v, ok := raw["title"].(string); ok {
+		dc.Title = v
+	}
+	if v, ok := raw["entriesField"].(string); ok {
+		dc.EntriesField = v
+	}
+	if v, ok := raw["pathField"].(string); ok {
+		dc.PathField = v
+	}
+	if v, ok := raw["kindField"].(string); ok {
+		dc.KindField = v
+	}
+	if v, ok := raw["beforeField"].(string); ok {
+		dc.BeforeField = v
+	}
+	if v, ok := raw["afterField"].(string); ok {
+		dc.AfterField = v
+	}
+	if v, ok := raw["groupField"].(string); ok {
+		dc.GroupField = v
+	}
+	if v, ok := raw["detailField"].(string); ok {
+		dc.DetailField = v
+	}
+	if v, exists := raw["splitWidthThreshold"]; exists && v != nil {
+		n, err := parseNonNegativeSchemaInt("diff.splitWidthThreshold", v)
+		if err != nil {
+			return nil, err
+		}
+		dc.SplitWidthThreshold = n
+	}
+	return dc, nil
 }
 
 // parseStatusExtension parses a raw x-kvx-status map into a StatusDisplayConfig.
@@ -335,7 +401,10 @@ func parseStatusExtension(raw map[string]any) (*StatusDisplayConfig, error) {
 // rejecting negative numbers, fractional floats (e.g. -0.5 or 12.5), NaN/Inf,
 // overflow, and non-numeric types.
 func parseStatusInputMaxLength(v any) (int, error) {
-	const field = "status.input.maxLength"
+	return parseNonNegativeSchemaInt("status.input.maxLength", v)
+}
+
+func parseNonNegativeSchemaInt(field string, v any) (int, error) {
 	switch n := v.(type) {
 	case int:
 		if n < 0 {
@@ -417,6 +486,9 @@ func validateDisplaySchema(ds *DisplaySchema) error {
 		if ds.Status.Input != nil && ds.Status.Input.MaxLength < 0 {
 			return fmt.Errorf("display schema: status.input.maxLength must be >= 0 (got %d)", ds.Status.Input.MaxLength)
 		}
+	}
+	if ds.Diff != nil && ds.Diff.SplitWidthThreshold < 0 {
+		return fmt.Errorf("display schema: diff.splitWidthThreshold must be >= 0 (got %d)", ds.Diff.SplitWidthThreshold)
 	}
 	return nil
 }

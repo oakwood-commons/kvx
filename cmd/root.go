@@ -3188,6 +3188,7 @@ func init() { //nolint:gochecknoinits
 	// Keep top-level themes for backward compatibility but hide it
 	themesCmd.Hidden = true
 	rootCmd.AddCommand(themesCmd)
+	rootCmd.AddCommand(newDiffCmd())
 }
 
 func Execute() error {

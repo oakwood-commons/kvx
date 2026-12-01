@@ -87,6 +87,18 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | `--mermaid-direction <dir>` | Set `-o mermaid` flow direction: `TD` (default), `LR`, `BT`, `RL` |
 | `--debug`, `--debug-max-events N` | Buffer and emit structured debug events on exit |
 
+### `kvx diff <left> <right>` Flags
+
+| Flag | Description |
+|------|-------------|
+| `--array-key <field>` | Match array-of-object elements by scalar field identity (e.g. `name` -> `items[name=auth].timeout`) |
+| `--path-array-key <path=field>` | Override the identity field for a specific path or glob (repeatable) |
+| `--auto-decode <mode>` | Decode nested JSON, YAML, TOML, NDJSON, and `Bearer` JWT strings before diffing (`eager`, `lazy`, `disabled`) |
+| `--ignore-path <glob>` | Skip paths matching glob patterns (`*`, `**`, `?`, `[*]`; repeatable) |
+| `--include-unchanged` | Include unchanged leaves (`ChangeUnchanged`) in the diff report |
+| `--exit-code` | Exit `1` when changes exist (`Added + Modified + Removed > 0`), `0` when identical, `2` on error |
+| `-i` / `--snapshot` / `--press` | Launch or snapshot the side-by-side `Before \| After` diff TUI (`c` / `Alt+c` / `F8` cycles change kinds) |
+
 ## Schema-Driven Column Hints & Extensions
 
 `--schema` derives table `ColumnHint` settings from standard JSON Schema keywords (`title`, `maxLength`, `enum`, `format`, `type`, `deprecated`, `required`, plus automatic `Flex` sizing for unconstrained columns) and activates rich TUI views when `x-kvx-*` vendor extensions are present:

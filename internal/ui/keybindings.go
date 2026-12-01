@@ -439,7 +439,7 @@ func (m *Model) navigateForwardFromSearch() (tea.Model, tea.Cmd) {
 	}
 
 	// Navigate to the combined path
-	newNode, err := navigator.Resolve(m.Root, fullPath)
+	newNode, err := navigator.Resolve(m.navRoot(), fullPath)
 	if err != nil {
 		m.ErrMsg = "Error: " + err.Error()
 		m.StatusType = "error"

@@ -135,6 +135,9 @@ type Model struct {
 	Layout                     *LayoutManager   // Layout manager for consistent spacing
 	Node                       interface{}
 	Root                       interface{}
+	ProjectionRoot             interface{} // Optional navigation base for projected CEL results while Root stays expression root
+	ProjectionExpr             string      // Source CEL expression that produced ProjectionRoot
+	PendingCLIUseProjection    bool        // Whether PendingCLIExpr came from generated projection navigation
 	Path                       string
 	PathKeys                   []string
 	CursorByPath               map[string]int // Remember cursor positions per path for back navigation
@@ -244,23 +247,30 @@ type Model struct {
 	VirtualScrolling     bool   // Whether virtual scrolling is enabled
 	ScrollBufferRows     int    // Extra rows to render above/below viewport
 
-	// Display schema for rich TUI rendering (list/detail views)
-	DisplaySchema    *DisplaySchema   // Optional schema for list/detail view modes
-	ViewMode         string           // Current view mode: "", "list", "detail", "status"
+	// Display schema for rich TUI rendering (list/detail/status/diff views)
+	DisplaySchema    *DisplaySchema   // Optional schema for list/detail/status/diff view modes
+	ViewMode         string           // Current view mode: "", "list", "detail", "status", "diff"
 	ListViewState    *ListViewModel   // State for list view rendering
 	DetailViewState  *DetailViewModel // State for detail view rendering
 	StatusViewState  *StatusViewModel // State for status view rendering
+	DiffViewState    *DiffViewModel   // State for side-by-side diff view rendering
 	DetailSourcePath string           // Path from which we drilled into detail view (to navigate back)
 	ListPanelMode    string           // ListPanelModeSearch or ListPanelModeFilter — determines search panel behaviour in list view
 	ShowRawView      bool             // Sticky override: force default table view instead of schema list/detail
 	PreRawViewMode   string           // ViewMode saved when entering raw view, used to restore list/detail on toggle-back
 
-	// Snapshot of list/detail state captured when entering raw view, restored on toggle-back.
-	preRawListSelected    int
-	preRawListScrollTop   int
-	preRawListFilter      string
-	preRawListSearchQuery string
-	preRawDetailScrollTop int
+	// Snapshot of list/detail/diff state captured when entering raw view, restored on toggle-back.
+	preRawListSelected     int
+	preRawListScrollTop    int
+	preRawListFilter       string
+	preRawListSearchQuery  string
+	preRawDetailScrollTop  int
+	preRawDiffSelected     int
+	preRawDiffScrollTop    int
+	preRawDiffDetailScroll int
+	preRawDiffKindFilter   string
+	preRawDiffFilter       string
+	preRawDiffSearchQuery  string
 
 	// Status screen async completion and callbacks (set by library consumers via tui.Config)
 	DoneChan           <-chan StatusResult    // Optional channel signaling async operation completion
@@ -411,12 +421,51 @@ func (m *Model) clearStickyErrorIfInputChanged() {
 	m.clearError()
 }
 
+func (m *Model) navRoot() interface{} {
+	if m.ProjectionRoot != nil {
+		return m.ProjectionRoot
+	}
+	return m.Root
+}
+
+func (m *Model) formatNavPathForDisplay(path string) string {
+	formatted := formatPathForDisplay(path)
+	if m == nil || m.ProjectionRoot == nil || strings.TrimSpace(m.ProjectionExpr) == "" {
+		return formatted
+	}
+	base := strings.TrimSpace(m.ProjectionExpr)
+	if formatted == "" || formatted == "_" {
+		return base
+	}
+	suffix := strings.TrimPrefix(formatted, "_")
+	return "(" + base + ")" + suffix
+}
+
+func (m *Model) evaluateForOutput(evalExpr string, preferProjection bool) (interface{}, error) {
+	if m != nil && preferProjection && m.ProjectionRoot != nil {
+		if base := strings.TrimSpace(m.ProjectionExpr); base != "" {
+			trimmed := strings.TrimSpace(evalExpr)
+			if trimmed == base {
+				return m.ProjectionRoot, nil
+			}
+			prefix := "(" + base + ")"
+			if strings.HasPrefix(trimmed, prefix) {
+				relPath := strings.TrimPrefix(trimmed, prefix)
+				if resolved, err := navigator.Resolve(m.ProjectionRoot, relPath); err == nil {
+					return resolved, nil
+				}
+			}
+		}
+	}
+	return m.evaluateExpression(evalExpr, m.Root)
+}
+
 // navigateBack handles back navigation (going to parent node).
 // This is used by vim 'h' key and left arrow.
 func (m *Model) navigateBack() (tea.Model, tea.Cmd) {
 	// For CEL expressions (containing filter, map, etc.), going back returns to root
 	if strings.Contains(m.Path, "filter(") || strings.Contains(m.Path, "map(") {
-		newModel := m.NavigateTo(m.Root, "")
+		newModel := m.NavigateTo(m.navRoot(), "")
 		newModel.applyLayout(true)
 		return newModel, nil
 	}
@@ -426,9 +475,9 @@ func (m *Model) navigateBack() (tea.Model, tea.Cmd) {
 		var newNode interface{}
 		var err error
 		if newPath == "" {
-			newNode = m.Root
+			newNode = m.navRoot()
 		} else {
-			newNode, err = navigator.Resolve(m.Root, newPath)
+			newNode, err = navigator.Resolve(m.navRoot(), newPath)
 			if err != nil {
 				m.ErrMsg = fmt.Sprintf("Error: %v", err)
 				return m, nil
@@ -461,7 +510,7 @@ func (m *Model) navigateForward() (tea.Model, tea.Cmd) {
 
 	// Navigate to the child node
 	newPath := buildPathWithKey(m.Path, selectedKey)
-	newNode, err := navigator.Resolve(m.Root, newPath)
+	newNode, err := navigator.Resolve(m.navRoot(), newPath)
 	if err != nil {
 		m.ErrMsg = fmt.Sprintf("Error: %v", err)
 		m.StatusType = "error"
@@ -562,8 +611,12 @@ func (m *Model) updateDecodedState() {
 // structure to persist in the session.
 func (m *Model) replaceNodeInParent(newNode any) {
 	if m.Path == "" {
-		// At root level — replace root directly
-		m.Root = newNode
+		// At root level — replace active navigation root directly
+		if m.ProjectionRoot != nil {
+			m.ProjectionRoot = newNode
+		} else {
+			m.Root = newNode
+		}
 		return
 	}
 
@@ -583,8 +636,12 @@ func (m *Model) replaceNodeInParent(newNode any) {
 		steps = keys[1:]
 	}
 	if len(steps) == 0 {
-		// Path was just "_" — replace root directly
-		m.Root = newNode
+		// Path was just "_" — replace active navigation root directly
+		if m.ProjectionRoot != nil {
+			m.ProjectionRoot = newNode
+		} else {
+			m.Root = newNode
+		}
 		return
 	}
 
@@ -597,7 +654,7 @@ func (m *Model) replaceNodeInParent(newNode any) {
 	// Unquote the last key (strip surrounding double quotes from bracket notation)
 	lastKey = unquoteSegment(lastKey)
 
-	cur := m.Root
+	cur := m.navRoot()
 	for _, step := range parentSteps {
 		step = unquoteSegment(step)
 		switch t := cur.(type) {
@@ -1616,7 +1673,7 @@ func (m *Model) NavigateTo(node interface{}, path string) *Model {
 
 	// Update path input: in table mode show `_` root, in expr mode show literal (original path)
 	if !m.InputFocused {
-		m.PathInput.SetValue(formatPathForDisplay(normalizedPath))
+		m.PathInput.SetValue(m.formatNavPathForDisplay(normalizedPath))
 	} else {
 		// In expr mode, preserve the original path format (user may have typed it without _ prefix)
 		m.PathInput.SetValue(path)
@@ -3033,12 +3090,12 @@ func (m *Model) syncPathInputWithCursor() {
 	}
 	path := strings.TrimSpace(m.selectedRowPath())
 	if path == "" {
-		m.PathInput.SetValue("_")
+		m.PathInput.SetValue(m.formatNavPathForDisplay(""))
 		return
 	}
 	// Update the path input to reflect the selected row
 	// In table mode, reflect the `_` root context in the synced input
-	m.PathInput.SetValue(formatPathForDisplay(path))
+	m.PathInput.SetValue(m.formatNavPathForDisplay(path))
 }
 
 // navigateExprForward drills into the currently selected table row while staying in expr mode.
@@ -3053,7 +3110,7 @@ func (m *Model) navigateExprForward() (tea.Model, tea.Cmd) {
 
 	if selectedKey == navigator.ScalarValueKey {
 		// Scalar: stay put but keep input focused
-		formattedPath := formatPathForDisplay(m.Path)
+		formattedPath := m.formatNavPathForDisplay(m.Path)
 		m.PathInput.SetValue(formattedPath)
 		m.PathInput.SetCursor(len(formattedPath))
 		return m, nil
@@ -3061,7 +3118,7 @@ func (m *Model) navigateExprForward() (tea.Model, tea.Cmd) {
 
 	navigatePath := buildPathWithKey(m.Path, selectedKey)
 
-	newNode, err := navigator.Resolve(m.Root, navigatePath)
+	newNode, err := navigator.Resolve(m.navRoot(), navigatePath)
 	if err != nil {
 		m.ErrMsg = fmt.Sprintf("Error: %v", err)
 		m.StatusType = "error"
@@ -3073,7 +3130,7 @@ func (m *Model) navigateExprForward() (tea.Model, tea.Cmd) {
 	newModel.LastKey = m.LastKey
 	// Stay in expr mode/input-focused
 	newModel.InputFocused = true
-	formatted := formatPathForDisplay(newModel.Path)
+	formatted := newModel.formatNavPathForDisplay(newModel.Path)
 	newModel.setExprResult(formatted, newModel.Node)
 	newModel.PathInput.SetValue(formatted)
 	newModel.PathInput.SetCursor(len(formatted))
@@ -3090,9 +3147,10 @@ func (m *Model) navigateExprBackward() (tea.Model, tea.Cmd) {
 	}
 	// For CEL expressions that include map/filter, bail out (cannot ascend cleanly)
 	if strings.Contains(m.Path, "filter(") || strings.Contains(m.Path, "map(") {
-		newModel := m.NavigateTo(m.Root, "")
+		newModel := m.NavigateTo(m.navRoot(), "")
 		newModel.InputFocused = true
-		newModel.PathInput.SetValue("_")
+		base := newModel.formatNavPathForDisplay("")
+		newModel.PathInput.SetValue(base)
 		newModel.PathInput.SetCursor(len(newModel.PathInput.Value()))
 		newModel.PathInput.Focus()
 		return newModel, nil
@@ -3102,9 +3160,9 @@ func (m *Model) navigateExprBackward() (tea.Model, tea.Cmd) {
 	var newNode interface{}
 	var err error
 	if newPath == "" {
-		newNode = m.Root
+		newNode = m.navRoot()
 	} else {
-		newNode, err = navigator.Resolve(m.Root, newPath)
+		newNode, err = navigator.Resolve(m.navRoot(), newPath)
 		if err != nil {
 			m.ErrMsg = fmt.Sprintf("Error: %v", err)
 			m.StatusType = "error"
@@ -3115,7 +3173,7 @@ func (m *Model) navigateExprBackward() (tea.Model, tea.Cmd) {
 	newModel := m.NavigateTo(newNode, normalizePathForModel(newPath))
 	newModel.updateDecodedState()
 	newModel.InputFocused = true
-	formatted := formatPathForDisplay(newModel.Path)
+	formatted := newModel.formatNavPathForDisplay(newModel.Path)
 	newModel.setExprResult(formatted, newModel.Node)
 	newModel.PathInput.SetValue(formatted)
 	newModel.PathInput.SetCursor(len(formatted))
@@ -3546,6 +3604,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// Route mode-safe diff kind-filter key before global menu handling so F8 in
+		// function mode cannot be shadowed by an optional F8 menu slot.
+		if m.ViewMode == "diff" && m.DiffViewState != nil && m.isDiffCycleKey(keyStr) {
+			if handled, result, viewCmd := m.handleDiffViewKey(keyStr); handled {
+				return result, viewCmd
+			}
+		}
+
 		if handled, cmd := m.handleMenuKey(keyStr); handled {
 			return m, cmd
 		}
@@ -3553,7 +3619,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// Handle custom view modes (list/detail) before standard navigation
+		// Handle custom view modes (list/detail/diff) before standard navigation
 		if m.ViewMode == "list" {
 			if handled, result, viewCmd := m.handleListViewKey(keyStr); handled {
 				return result, viewCmd
@@ -3561,6 +3627,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.ViewMode == "detail" {
 			if handled, result, viewCmd := m.handleDetailViewKey(keyStr); handled {
+				return result, viewCmd
+			}
+		}
+		if m.ViewMode == "diff" {
+			if handled, result, viewCmd := m.handleDiffViewKey(keyStr); handled {
 				return result, viewCmd
 			}
 		}
@@ -3676,9 +3747,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					var searchNode interface{}
 					var err error
 					if basePath == "" {
-						searchNode = m.Root
+						searchNode = m.navRoot()
 					} else {
-						searchNode, err = navigator.Resolve(m.Root, basePath)
+						searchNode, err = navigator.Resolve(m.navRoot(), basePath)
 						if err != nil {
 							// If we can't navigate to base path, just clear search context
 							m.SearchContextActive = false
@@ -3852,7 +3923,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// For CEL expressions (containing filter, map, etc.), going back returns to root
 			if strings.Contains(m.Path, "filter(") || strings.Contains(m.Path, "map(") {
-				newModel := m.NavigateTo(m.Root, "")
+				newModel := m.NavigateTo(m.navRoot(), "")
 				newModel.updateDecodedState()
 				newModel.applyLayout(true)
 				return newModel, nil
@@ -3862,9 +3933,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				var newNode interface{}
 				var err error
 				if newPath == "" {
-					newNode = m.Root
+					newNode = m.navRoot()
 				} else {
-					newNode, err = navigator.Resolve(m.Root, newPath)
+					newNode, err = navigator.Resolve(m.navRoot(), newPath)
 					if err != nil {
 						m.ErrMsg = fmt.Sprintf("Error: %v", err)
 						return m, nil
@@ -4878,16 +4949,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 				// Restore node/path from saved state; resolve from root to ensure a full set of rows.
 				restorePath := m.PreviousPath
-				restoreNode := m.Root
+				restoreNode := m.navRoot()
 				if restorePath != "" {
-					if n, err := navigator.Resolve(m.Root, restorePath); err == nil {
+					if n, err := navigator.Resolve(m.navRoot(), restorePath); err == nil {
 						restoreNode = n
 					}
 				}
 
 				m.Node = restoreNode
 				m.Path = restorePath
-				m.PathInput.SetValue(formatPathForDisplay(restorePath))
+				m.PathInput.SetValue(m.formatNavPathForDisplay(restorePath))
 
 				// Regenerate rows from the restored node to avoid stale/partial caches.
 				keyW := m.KeyColWidth
@@ -5023,7 +5094,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							}
 						}
 						// Navigate to the combined path
-						newNode, err := navigator.Resolve(m.Root, fullPath)
+						newNode, err := navigator.Resolve(m.navRoot(), fullPath)
 						if err != nil {
 							m.ErrMsg = fmt.Sprintf("Error: %v", err)
 							m.StatusType = "error"
@@ -5095,7 +5166,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.FilterBuffer = ""
 					// Use SyncTableState() to restore table state consistently
 					m.SyncTableState()
-					formattedPath := formatPathForDisplay(m.Path)
+					formattedPath := m.formatNavPathForDisplay(m.Path)
 					m.PathInput.SetValue(formattedPath)
 					m.PathInput.SetCursor(len(formattedPath))
 					return m, nil
@@ -5118,7 +5189,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.FilterBuffer = ""
 					m.SyncTableState()
 				}
-				formattedPath := formatPathForDisplay(m.Path)
+				formattedPath := m.formatNavPathForDisplay(m.Path)
 				m.PathInput.SetValue(formattedPath)
 				m.PathInput.SetCursor(len(formattedPath))
 				return m, nil
@@ -5130,7 +5201,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// This ensures correct cursor restoration when navigating back from a filtered view
 			m.storeCursorForPathByKey(m.Path, selectedKey)
 
-			newNode, err := navigator.Resolve(m.Root, navigatePath)
+			newNode, err := navigator.Resolve(m.navRoot(), navigatePath)
 			if err != nil {
 				m.ErrMsg = fmt.Sprintf("Error: %v", err)
 				m.StatusType = "error"
@@ -5330,6 +5401,7 @@ func (m *Model) applyAdvancedSearch() {
 	// list filtering), skip the standard deep-search logic entirely.
 	// The view reads AdvancedSearchQuery directly via its own filter field.
 	if cv := m.activeCustomView(); cv != nil && cv.HandlesSearch() {
+		m.syncCustomViewFilter()
 		return
 	}
 	if m.AdvancedSearchActive {
@@ -5361,12 +5433,12 @@ func (m *Model) applyAdvancedSearch() {
 	var searchNode interface{}
 	if m.AdvancedSearchBasePath == "" || m.AdvancedSearchBasePath == "_" {
 		// Search from root
-		searchNode = m.Root
+		searchNode = m.navRoot()
 	} else {
 		// Search from the node at AdvancedSearchBasePath
 		// This is the path where F3 was pressed, which should be the current subkey
 		var err error
-		searchNode, err = navigator.Resolve(m.Root, m.AdvancedSearchBasePath)
+		searchNode, err = navigator.Resolve(m.navRoot(), m.AdvancedSearchBasePath)
 		if err != nil {
 			// Fallback to m.Node if path lookup fails
 			searchNode = m.Node
@@ -6536,9 +6608,17 @@ func (m *Model) handleMenuKey(keyStr string) (bool, tea.Cmd) {
 	// Copy is swallowed because custom views manage their own copy via
 	// the action bar; search/filter are redirected or swallowed.
 	if cv := m.activeCustomView(); cv != nil &&
-		(item.Action == "search" || item.Action == "filter" || item.Action == "copy") {
+		(item.Action == "search" || item.Action == "filter" || item.Action == "copy" || item.Action == "copy_value") {
 		if item.Action == "copy" {
-			// Custom views handle copy through their own action bar.
+			if m.ViewMode == "diff" && m.DiffViewState != nil {
+				m.DiffViewState.copySelectedPath()
+			}
+			return true, nil
+		}
+		if item.Action == "copy_value" {
+			if m.ViewMode == "diff" && m.DiffViewState != nil {
+				m.DiffViewState.copySelectedEntry()
+			}
 			return true, nil
 		}
 		if cv.HandlesSearch() && m.ViewMode == "list" && m.ListViewState != nil {
@@ -6552,6 +6632,22 @@ func (m *Model) handleMenuKey(keyStr string) (bool, tea.Cmd) {
 				m.AdvancedSearchQuery = m.ListViewState.Filter
 				m.SearchInput.SetValue(m.ListViewState.Filter)
 				m.SearchInput.SetCursor(len(m.ListViewState.Filter))
+			}
+			m.AdvancedSearchActive = true
+			m.AdvancedSearchCommitted = false
+			return true, m.SearchInput.Focus()
+		}
+		if cv.HandlesSearch() && m.ViewMode == "diff" && m.DiffViewState != nil {
+			if item.Action == "search" {
+				m.ListPanelMode = ListPanelModeSearch
+				m.AdvancedSearchQuery = ""
+				m.SearchInput.SetValue("")
+				m.SearchInput.SetCursor(0)
+			} else {
+				m.ListPanelMode = ListPanelModeFilter
+				m.AdvancedSearchQuery = m.DiffViewState.Filter
+				m.SearchInput.SetValue(m.DiffViewState.Filter)
+				m.SearchInput.SetCursor(len(m.DiffViewState.Filter))
 			}
 			m.AdvancedSearchActive = true
 			m.AdvancedSearchCommitted = false
@@ -6669,6 +6765,14 @@ func (m *Model) captureSchemaViewState() {
 	if m.DetailViewState != nil {
 		m.preRawDetailScrollTop = m.DetailViewState.ScrollTop
 	}
+	if m.DiffViewState != nil {
+		m.preRawDiffSelected = m.DiffViewState.Selected
+		m.preRawDiffScrollTop = m.DiffViewState.ScrollTop
+		m.preRawDiffDetailScroll = m.DiffViewState.DetailScroll
+		m.preRawDiffKindFilter = m.DiffViewState.KindFilter
+		m.preRawDiffFilter = m.DiffViewState.Filter
+		m.preRawDiffSearchQuery = m.DiffViewState.SearchQuery
+	}
 }
 
 // restoreSchemaViewState reapplies the snapshot captured on the raw-view entry.
@@ -6686,11 +6790,30 @@ func (m *Model) restoreSchemaViewState() {
 	if m.DetailViewState != nil {
 		m.DetailViewState.ScrollTop = m.preRawDetailScrollTop
 	}
+	if m.DiffViewState != nil {
+		if m.preRawDiffKindFilter != "" {
+			m.DiffViewState.KindFilter = m.preRawDiffKindFilter
+		}
+		m.DiffViewState.Filter = m.preRawDiffFilter
+		m.DiffViewState.SearchQuery = m.preRawDiffSearchQuery
+		visible := len(filterDiffItems(m.DiffViewState))
+		if visible > 0 && m.preRawDiffSelected >= 0 && m.preRawDiffSelected < visible {
+			m.DiffViewState.Selected = m.preRawDiffSelected
+			m.DiffViewState.ScrollTop = m.preRawDiffScrollTop
+			m.DiffViewState.DetailScroll = m.preRawDiffDetailScroll
+		}
+	}
 	m.preRawListSelected = 0
 	m.preRawListScrollTop = 0
 	m.preRawListFilter = ""
 	m.preRawListSearchQuery = ""
 	m.preRawDetailScrollTop = 0
+	m.preRawDiffSelected = 0
+	m.preRawDiffScrollTop = 0
+	m.preRawDiffDetailScroll = 0
+	m.preRawDiffKindFilter = ""
+	m.preRawDiffFilter = ""
+	m.preRawDiffSearchQuery = ""
 }
 
 func menuActionExprToggle(m *Model) tea.Cmd {
@@ -6819,12 +6942,10 @@ func menuActionCopy(m *Model) tea.Cmd {
 		expr = strings.TrimSpace(m.PathInput.Value())
 	} else {
 		expr = strings.TrimSpace(m.selectedRowPath())
-		if expr != "" {
-			expr = formatPathForDisplay(expr)
-		}
+		expr = m.formatNavPathForDisplay(expr)
 	}
 	if expr == "" {
-		expr = "_"
+		expr = m.formatNavPathForDisplay("")
 	}
 	cliSafe := makePathCLISafe(expr)
 	if err := copyToClipboard(cliSafe); err != nil {
@@ -6876,9 +6997,9 @@ func (m *Model) resolveCopyValue() (interface{}, error) {
 	}
 	path := strings.TrimSpace(m.selectedRowPath())
 	if path == "" {
-		return m.Root, nil
+		return m.navRoot(), nil
 	}
-	return navigator.Resolve(m.Root, path)
+	return navigator.Resolve(m.navRoot(), path)
 }
 
 // formatCopyValue renders a value for the clipboard. Returns the payload to copy,
@@ -6925,11 +7046,13 @@ func menuActionQuit(m *Model) tea.Cmd {
 		evalExpr = "_"
 	}
 	// Expressions are already properly formatted - don't modify them
-	if _, err := m.evaluateExpression(evalExpr, m.Root); err != nil {
+	preferProjection := !m.InputFocused && m.ProjectionRoot != nil
+	if _, err := m.evaluateForOutput(evalExpr, preferProjection); err != nil {
 		m.ErrMsg = fmt.Sprintf("explore expression error: %v", err)
 		m.StatusType = "error"
 		return nil
 	}
+	m.PendingCLIUseProjection = preferProjection
 	return m.printCLIOutput(evalExpr)
 }
 

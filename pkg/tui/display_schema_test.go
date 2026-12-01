@@ -670,3 +670,57 @@ func TestDoneBehaviorConstants(t *testing.T) {
 	assert.Equal(t, "exit-after-delay", DoneBehaviorExitAfterDelay)
 	assert.Equal(t, "wait-for-key", DoneBehaviorWaitForKey)
 }
+
+func TestParseDisplaySchema_DiffExtensionAndStandalone(t *testing.T) {
+	standalone := `{
+		"displaySchema": "v1",
+		"diff": {
+			"title": "Service Diff",
+			"entriesField": "changes",
+			"pathField": "fieldPath",
+			"kindField": "changeType",
+			"beforeField": "oldValue",
+			"afterField": "newValue",
+			"groupField": "section",
+			"detailField": "note",
+			"splitWidthThreshold": 100
+		}
+	}`
+	ds, err := ParseDisplaySchema([]byte(standalone))
+	require.NoError(t, err)
+	require.NotNil(t, ds.Diff)
+	assert.Equal(t, "Service Diff", ds.Diff.Title)
+	assert.Equal(t, "changes", ds.Diff.EntriesField)
+	assert.Equal(t, "fieldPath", ds.Diff.PathField)
+	assert.Equal(t, "changeType", ds.Diff.KindField)
+	assert.Equal(t, "oldValue", ds.Diff.BeforeField)
+	assert.Equal(t, "newValue", ds.Diff.AfterField)
+	assert.Equal(t, "section", ds.Diff.GroupField)
+	assert.Equal(t, "note", ds.Diff.DetailField)
+	assert.Equal(t, 100, ds.Diff.SplitWidthThreshold)
+
+	jsonSchema := `{
+		"type": "object",
+		"x-kvx-diff": {
+			"title": "Manifest Diff",
+			"splitWidthThreshold": 88
+		},
+		"properties": {
+			"entries": {"type": "array"}
+		}
+	}`
+	_, extDS, err := ParseSchemaWithDisplay([]byte(jsonSchema))
+	require.NoError(t, err)
+	require.NotNil(t, extDS)
+	require.NotNil(t, extDS.Diff)
+	assert.Equal(t, "Manifest Diff", extDS.Diff.Title)
+	assert.Equal(t, 88, extDS.Diff.SplitWidthThreshold)
+
+	_, _, err = ParseSchemaWithDisplay([]byte(`{"type":"object","x-kvx-diff":"invalid"}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "x-kvx-diff")
+
+	_, err = ParseDisplaySchema([]byte(`{"displaySchema":"v1","x-kvx-diff":{"splitWidthThreshold":-5}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "diff.splitWidthThreshold")
+}
