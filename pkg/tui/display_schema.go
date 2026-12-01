@@ -58,6 +58,13 @@ const (
 	DisplaySchemaLayoutParagraph = ui.DisplayLayoutParagraph
 	DisplaySchemaLayoutTags      = ui.DisplayLayoutTags
 	DisplaySchemaLayoutTable     = ui.DisplayLayoutTable
+	DisplaySchemaLayoutCode      = ui.DisplayLayoutCode
+
+	DisplayLayoutInline    = ui.DisplayLayoutInline
+	DisplayLayoutParagraph = ui.DisplayLayoutParagraph
+	DisplayLayoutTags      = ui.DisplayLayoutTags
+	DisplayLayoutTable     = ui.DisplayLayoutTable
+	DisplayLayoutCode      = ui.DisplayLayoutCode
 )
 
 // ParseDisplaySchema parses a standalone display schema JSON document.
@@ -392,7 +399,7 @@ func validateDisplaySchema(ds *DisplaySchema) error {
 			}
 			switch s.Layout {
 			case "", DisplaySchemaLayoutInline, DisplaySchemaLayoutParagraph,
-				DisplaySchemaLayoutTags, DisplaySchemaLayoutTable:
+				DisplaySchemaLayoutTags, DisplaySchemaLayoutTable, DisplaySchemaLayoutCode:
 				// valid
 			default:
 				return fmt.Errorf("display schema: detail.sections[%d].layout: unknown layout %q", i, s.Layout)

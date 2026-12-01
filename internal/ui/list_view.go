@@ -27,12 +27,14 @@ type ListViewModel struct {
 
 // ListViewItem is a pre-computed renderable card derived from an object.
 type ListViewItem struct {
-	Index      int      // Original array index
-	Title      string   // Title text (from TitleField)
-	Subtitle   string   // Subtitle text (from SubtitleField)
-	Badges     []string // Badge labels (from BadgeFields)
-	Secondary  []string // Secondary field values (from SecondaryFields)
-	SearchText string   // Pre-computed concatenation of all field values for deep search
+	Index           int      // Original array index
+	Title           string   // Title text (from TitleField)
+	Subtitle        string   // Subtitle text (from SubtitleField)
+	Badges          []string // Badge labels (from BadgeFields)
+	BadgeFields     []string // Source field name per badge
+	Secondary       []string // Secondary field values (from SecondaryFields)
+	SecondaryFields []string // Source field name per secondary entry
+	SearchText      string   // Pre-computed concatenation of all field values for deep search
 }
 
 // buildListViewModel creates a ListViewModel from an array node using the display schema.
@@ -59,12 +61,15 @@ func buildListViewModel(node interface{}, schema *DisplaySchema, width, height i
 			case []interface{}:
 				for _, elem := range v {
 					item.Badges = append(item.Badges, formatter.Stringify(elem))
+					item.BadgeFields = append(item.BadgeFields, bf)
 				}
 			case string:
 				item.Badges = append(item.Badges, v)
+				item.BadgeFields = append(item.BadgeFields, bf)
 			default:
 				if val != nil {
 					item.Badges = append(item.Badges, formatter.Stringify(val))
+					item.BadgeFields = append(item.BadgeFields, bf)
 				}
 			}
 		}
@@ -72,6 +77,7 @@ func buildListViewModel(node interface{}, schema *DisplaySchema, width, height i
 			val := obj[sf]
 			if val != nil {
 				item.Secondary = append(item.Secondary, formatter.Stringify(val))
+				item.SecondaryFields = append(item.SecondaryFields, sf)
 			}
 		}
 
@@ -277,12 +283,27 @@ func renderListView(lv *ListViewModel, schema *DisplaySchema, noColor bool) stri
 		// Badges inline after title
 		badgeStr := ""
 		if len(item.Badges) > 0 {
+			badgeStyles := formatter.StylesFromColors(TableColorsFromTheme(th))
+			badgeStyles.Value = badgeStyle
+			badgeStyles.StatusSuccess = badgeStyles.StatusSuccess.Background(th.HeaderBG)
+			badgeStyles.StatusColor = badgeStyles.StatusColor.Background(th.HeaderBG)
+			badgeStyles.StatusError = badgeStyles.StatusError.Background(th.HeaderBG)
+			badgeStyles.DebugColor = badgeStyles.DebugColor.Background(th.HeaderBG)
+			badgeStyles.Separator = badgeStyles.Separator.Background(th.HeaderBG)
 			badges := make([]string, 0, len(item.Badges))
-			for _, b := range item.Badges {
+			for bi, b := range item.Badges {
+				var hint formatter.ColumnHint
+				if schema != nil && len(schema.ColumnHints) > 0 && bi < len(item.BadgeFields) {
+					hint = schema.ColumnHints[item.BadgeFields[bi]]
+				}
+				formatted := b
+				if hint.Format != "" {
+					formatted = formatter.FormatSemanticValue(b, hint, noColor)
+				}
 				if noColor {
-					badges = append(badges, " "+b+" ")
+					badges = append(badges, " "+formatted+" ")
 				} else {
-					badges = append(badges, badgeStyle.Render(" "+b+" "))
+					badges = append(badges, formatter.StyleSemanticCell(" "+formatted+" ", b, hint, false, badgeStyles))
 				}
 			}
 			badgeStr = " " + strings.Join(badges, " ")
@@ -320,7 +341,37 @@ func renderListView(lv *ListViewModel, schema *DisplaySchema, noColor bool) stri
 
 		// Secondary fields line
 		if len(item.Secondary) > 0 {
-			secondaryLine := "    " + subtitleStyle.Render(strings.Join(item.Secondary, " · "))
+			var secondaryLine string
+			if noColor {
+				secParts := make([]string, len(item.Secondary))
+				for si, raw := range item.Secondary {
+					formatted := raw
+					if schema != nil && len(schema.ColumnHints) > 0 && si < len(item.SecondaryFields) {
+						if h, ok := schema.ColumnHints[item.SecondaryFields[si]]; ok && h.Format != "" {
+							formatted = formatter.FormatSemanticValue(raw, h, true)
+						}
+					}
+					secParts[si] = formatted
+				}
+				secondaryLine = "    " + strings.Join(secParts, " · ")
+			} else {
+				secStyles := formatter.StylesFromColors(TableColorsFromTheme(th))
+				secStyles.Value = subtitleStyle
+				styledParts := make([]string, len(item.Secondary))
+				for si, raw := range item.Secondary {
+					var hint formatter.ColumnHint
+					if schema != nil && len(schema.ColumnHints) > 0 && si < len(item.SecondaryFields) {
+						hint = schema.ColumnHints[item.SecondaryFields[si]]
+					}
+					formatted := raw
+					if hint.Format != "" {
+						formatted = formatter.FormatSemanticValue(raw, hint, false)
+					}
+					styledParts[si] = formatter.StyleSemanticCell(formatted, raw, hint, false, secStyles)
+				}
+				sep := subtitleStyle.Render(" · ")
+				secondaryLine = "    " + strings.Join(styledParts, sep)
+			}
 			if runewidth.StringWidth(stripANSI(secondaryLine)) > contentWidth+2 {
 				secondaryLine = clampANSITextWidth(secondaryLine, contentWidth+2)
 			}

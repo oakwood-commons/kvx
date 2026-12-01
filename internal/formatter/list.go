@@ -1,16 +1,19 @@
 package formatter
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 )
 
 // ListOptions controls list output formatting.
 type ListOptions struct {
-	NoColor       bool     // disable color output
-	ArrayStyle    string   // array index style: index, numbered, bullet, none
-	HiddenColumns []string // columns to exclude from output
-	ColumnOrder   []string // preferred key display order; unlisted keys appended alphabetically
+	NoColor       bool                  // disable color output
+	ArrayStyle    string                // array index style: index, numbered, bullet, none
+	HiddenColumns []string              // columns to exclude from output
+	ColumnOrder   []string              // preferred key display order; unlisted keys appended alphabetically
+	SelectColumns []string              // when non-empty, project only these keys in order
+	ColumnHints   map[string]ColumnHint // optional per-field display/semantic formatting hints
 }
 
 // FormatAsList renders data in a vertical list format.
@@ -28,14 +31,41 @@ func FormatAsList(node interface{}, opts ListOptions) string {
 // reads no global state, making it safe to call concurrently with different
 // styles.
 func FormatAsListWith(node interface{}, opts ListOptions, styles RenderStyles) string {
+	if len(opts.ColumnHints) > 0 {
+		styles.ColumnHints = MergeColumnHints(styles.ColumnHints, opts.ColumnHints)
+	}
+	if len(opts.SelectColumns) > 0 && len(opts.ColumnOrder) == 0 {
+		opts.ColumnOrder = opts.SelectColumns
+	}
 	var b strings.Builder
 
 	switch v := node.(type) {
 	case []interface{}:
 		b.WriteString(formatArrayAsList(v, opts, styles))
 	case map[string]interface{}:
-		b.WriteString(formatMapAsList(v, "", opts.NoColor, opts.ColumnOrder, styles, opts.HiddenColumns))
+		b.WriteString(formatMapAsListWithOptions(v, "", opts, styles))
 	default:
+		if node != nil {
+			rv := reflect.ValueOf(node)
+			switch rv.Kind() { //nolint:exhaustive // only slice/array and string-keyed map have list representations
+			case reflect.Slice, reflect.Array:
+				arr := make([]any, rv.Len())
+				for i := range rv.Len() {
+					arr[i] = rv.Index(i).Interface()
+				}
+				b.WriteString(formatArrayAsList(arr, opts, styles))
+				return b.String()
+			case reflect.Map:
+				if rv.Type().Key().Kind() == reflect.String {
+					m := make(map[string]any, rv.Len())
+					for _, k := range rv.MapKeys() {
+						m[k.String()] = rv.MapIndex(k).Interface()
+					}
+					b.WriteString(formatMapAsListWithOptions(m, "", opts, styles))
+					return b.String()
+				}
+			}
+		}
 		// Scalar values: display with "value:" label
 		labelStr := "value"
 		if !opts.NoColor {
@@ -98,8 +128,8 @@ func formatArrayAsList(arr []interface{}, opts ListOptions, styles RenderStyles)
 			if headerStr == "" {
 				indent = ""
 			}
-			if m, ok := elem.(map[string]interface{}); ok {
-				b.WriteString(formatMapAsList(m, indent, opts.NoColor, opts.ColumnOrder, styles, opts.HiddenColumns))
+			if m, ok := toObjectMap(elem); ok {
+				b.WriteString(formatMapAsListWithOptions(m, indent, opts, styles))
 			}
 		}
 	} else {
@@ -113,29 +143,59 @@ func formatArrayAsList(arr []interface{}, opts ListOptions, styles RenderStyles)
 	return b.String()
 }
 
-func formatMapAsList(m map[string]interface{}, indent string, noColor bool, columnOrder []string, styles RenderStyles, hiddenColumns ...[]string) string {
+func formatMapAsListWithOptions(m map[string]interface{}, indent string, opts ListOptions, styles RenderStyles) string {
 	if len(m) == 0 {
 		return ""
 	}
 
 	var b strings.Builder
 
-	// Get keys ordered by columnOrder (falls back to alphabetical when empty)
-	keys := orderedMapKeys(m, columnOrder)
+	effectiveOrder := opts.ColumnOrder
+	if len(opts.SelectColumns) > 0 {
+		effectiveOrder = opts.SelectColumns
+	}
+	keys := orderedMapKeys(m, effectiveOrder)
 
-	// Filter out hidden columns when provided
-	if len(hiddenColumns) > 0 && len(hiddenColumns[0]) > 0 {
-		hidden := make(map[string]bool, len(hiddenColumns[0]))
-		for _, col := range hiddenColumns[0] {
+	hasHiddenCols := len(opts.HiddenColumns) > 0
+	hasSelectCols := len(opts.SelectColumns) > 0
+	hasHiddenHints := false
+	for _, h := range styles.ColumnHints {
+		if h.Hidden {
+			hasHiddenHints = true
+			break
+		}
+	}
+	if hasHiddenCols || hasSelectCols || hasHiddenHints {
+		hidden := make(map[string]bool, len(opts.HiddenColumns))
+		for _, col := range opts.HiddenColumns {
 			hidden[col] = true
+		}
+		for name, h := range styles.ColumnHints {
+			if h.Hidden {
+				hidden[name] = true
+			}
+		}
+		var selectSet map[string]bool
+		if hasSelectCols {
+			selectSet = make(map[string]bool, len(opts.SelectColumns))
+			for _, col := range opts.SelectColumns {
+				selectSet[col] = true
+			}
 		}
 		filtered := make([]string, 0, len(keys))
 		for _, k := range keys {
-			if !hidden[k] {
-				filtered = append(filtered, k)
+			if hidden[k] {
+				continue
 			}
+			if hasSelectCols && !selectSet[k] {
+				continue
+			}
+			filtered = append(filtered, k)
 		}
 		keys = filtered
+	}
+	if len(keys) == 0 {
+		return ""
 	}
 
 	for i, key := range keys {
@@ -144,14 +204,22 @@ func formatMapAsList(m map[string]interface{}, indent string, noColor bool, colu
 		}
 
 		keyStr := indent + key
-		if !noColor {
+		if !opts.NoColor {
 			keyStr = styles.Key.Render(keyStr)
 		}
 
 		val := m[key]
-		valStr := StringifyPreserveNewlines(val)
-		if !noColor {
-			valStr = styles.Value.Render(valStr)
+		rawVal := StringifyPreserveNewlines(val)
+		valStr := rawVal
+		var hint ColumnHint
+		if len(styles.ColumnHints) > 0 {
+			hint = styles.ColumnHints[key]
+		}
+		if hint.Format != "" {
+			valStr = FormatSemanticValue(escapeScalarString(rawVal), hint, opts.NoColor)
+		}
+		if !opts.NoColor {
+			valStr = StyleSemanticCell(valStr, rawVal, hint, false, styles)
 		}
 
 		b.WriteString(keyStr)
@@ -163,10 +231,28 @@ func formatMapAsList(m map[string]interface{}, indent string, noColor bool, colu
 	return b.String()
 }
 
-// isObjectType returns true if v is a map[string]interface{} (representing JSON object)
+// isObjectType returns true if v is a string-keyed map (representing JSON object)
 func isObjectType(v interface{}) bool {
-	_, ok := v.(map[string]interface{})
+	_, ok := toObjectMap(v)
 	return ok
+}
+
+func toObjectMap(v interface{}) (map[string]interface{}, bool) {
+	if v == nil {
+		return nil, false
+	}
+	if m, ok := v.(map[string]interface{}); ok {
+		return m, true
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
+		return nil, false
+	}
+	out := make(map[string]interface{}, rv.Len())
+	for _, k := range rv.MapKeys() {
+		out[k.String()] = rv.MapIndex(k).Interface()
+	}
+	return out, true
 }
 
 // getSortedKeys returns sorted keys from a map
