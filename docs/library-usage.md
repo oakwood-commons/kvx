@@ -20,6 +20,7 @@ Requires Go 1.27 or later.
 | Package | Import | Use When You Want |
 |---------|--------|-------------------|
 | `pkg/core` | `github.com/oakwood-commons/kvx/pkg/core` | Load structured data, evaluate CEL expressions, filter typed slices (`FilterWhere`), and extract rows with zero terminal UI dependency |
+| `pkg/diff` | `github.com/oakwood-commons/kvx/pkg/diff` | Compare structured documents or typed Go structs semantically (`diff.Compare`), construct custom `diff.Report` payloads (`diff.New` + `Report.Add`), and render Lipgloss v2 themed `+`/`~`/`-` summaries (`diff.Render`) |
 | `pkg/tui` | `github.com/oakwood-commons/kvx/pkg/tui` | Render bordered tables, trees, lists, or Mermaid diagrams, run deterministic TUI snapshots, or launch the interactive TUI |
 
 ### Render a Bordered Table (Headless)
@@ -341,6 +342,7 @@ _ = tui.Run(root, cfg)
 | [`examples/status-screen`](../examples/status-screen) | Async waiting screen with hotkeys and optional masked inline input | `go run ./examples/status-screen -with-input` |
 | [`examples/custom_struct`](../examples/custom_struct) | Normalizing Go structs and evaluating CEL expressions | `go run ./examples/custom_struct` |
 | [`examples/core-cli`](../examples/core-cli) | Minimal headless CLI built on `pkg/core` | `go run ./examples/core-cli tests/sample.yaml "_.items[0]"` |
+| [`examples/diff`](../examples/diff) | Structural comparison and themed diff rendering with `pkg/diff` | `go run ./examples/diff` |
 
 ---
 
@@ -372,3 +374,11 @@ _ = tui.Run(root, cfg)
 | `tui.ParseSchema(json)` / `ParseSchemaWithDisplay(json)` | Extract `ColumnHint` map (including `x-kvx-format`, `minimum`, `maximum`) and optional `DisplaySchema` (`x-kvx-*`) from JSON Schema |
 | `tui.ParseDisplaySchema(json)` | Parse a standalone `displaySchema: "v1"` document |
 | `tui.NewCELExpressionProvider(env, hints)` | Build an `ExpressionProvider` from a custom `*cel.Env` |
+
+### `pkg/diff`
+
+| Symbol | Description |
+|--------|-------------|
+| `diff.New(kind, leftRef, rightRef)` / `(*Report).Add(entry)` | Construct a normalized `Report` with non-nil `Entries: []Entry{}` and automatic `Summary` counters |
+| `diff.Compare(left, right, opts...)` | Structural diff with `WithArrayKey`, `WithPathArrayKeys`, `WithAutoDecode`, `WithIgnorePaths`, `WithIncludeUnchanged`, `WithGroupTopLevel`, `WithKind`, and `WithRefs` |
+| `diff.Render(report, opts)` | Theme-aware Lipgloss v2 grouped `+` / `~` / `-` renderer (`NoColor` and concurrent-theme safe) |

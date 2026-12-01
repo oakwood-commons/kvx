@@ -31,6 +31,10 @@ type DisplaySchema struct {
 	// actions, an optional spinner, and timeout-based auto-close.
 	Status *StatusDisplayConfig `json:"status,omitempty"`
 
+	// Diff configures an interactive side-by-side Before | After comparison
+	// view for normalized diff reports or arrays of diff entries.
+	Diff *DiffDisplayConfig `json:"diff,omitempty"`
+
 	// ColumnHints carries optional per-property display and semantic format
 	// hints extracted from the accompanying JSON Schema properties.
 	ColumnHints map[string]formatter.ColumnHint `json:"-"`
@@ -224,6 +228,39 @@ const (
 	DoneBehaviorExitAfterDelay = "exit-after-delay"
 	DoneBehaviorWaitForKey     = "wait-for-key"
 )
+
+// DiffDisplayConfig controls how a diff report or array of diff entries is
+// rendered as an interactive side-by-side comparison screen.
+type DiffDisplayConfig struct {
+	// Title is an optional heading shown in the top panel border.
+	Title string `json:"title,omitempty"`
+
+	// EntriesField is the object key containing the diff entries array when the
+	// root node is a report map (default: "entries").
+	EntriesField string `json:"entriesField,omitempty"`
+
+	// PathField is the entry key holding the changed path (default: "path").
+	PathField string `json:"pathField,omitempty"`
+
+	// KindField is the entry key holding the change kind (default: "kind").
+	KindField string `json:"kindField,omitempty"`
+
+	// BeforeField is the entry key holding the previous value (default: "before").
+	BeforeField string `json:"beforeField,omitempty"`
+
+	// AfterField is the entry key holding the updated value (default: "after").
+	AfterField string `json:"afterField,omitempty"`
+
+	// GroupField is the entry key holding the optional group name (default: "group").
+	GroupField string `json:"groupField,omitempty"`
+
+	// DetailField is the entry key holding optional detail text (default: "detail").
+	DetailField string `json:"detailField,omitempty"`
+
+	// SplitWidthThreshold sets the minimum terminal width for side-by-side
+	// Before | After panes; narrower widths stack Before above After (default: 90).
+	SplitWidthThreshold int `json:"splitWidthThreshold,omitempty"`
+}
 
 // MergeDisplaySchemaColumnHints returns a shallow copy of ds with explicit
 // column hints merged over ds.ColumnHints. Returns nil when ds is nil.

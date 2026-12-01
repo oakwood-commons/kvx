@@ -188,6 +188,30 @@ func keyMsgsFromToken(token string) ([]tea.KeyPressMsg, bool) {
 				return []tea.KeyPressMsg{{Code: tea.KeyF12}}, true
 			}
 		}
+		if strings.HasPrefix(lower, "alt+") || strings.HasPrefix(lower, "m-") || strings.HasPrefix(lower, "a-") {
+			var rest string
+			if strings.HasPrefix(lower, "alt+") {
+				rest = inner[4:]
+			} else {
+				rest = inner[2:]
+			}
+			runes := []rune(rest)
+			if len(runes) == 1 {
+				return []tea.KeyPressMsg{{Code: runes[0], Mod: tea.ModAlt}}, true
+			}
+		}
+		if strings.HasPrefix(lower, "ctrl+") || strings.HasPrefix(lower, "c-") {
+			var rest string
+			if strings.HasPrefix(lower, "ctrl+") {
+				rest = lower[5:]
+			} else {
+				rest = lower[2:]
+			}
+			runes := []rune(rest)
+			if len(runes) == 1 && runes[0] >= 'a' && runes[0] <= 'z' {
+				return []tea.KeyPressMsg{{Code: runes[0], Mod: tea.ModCtrl}}, true
+			}
+		}
 		return nil, false
 	}
 	return nil, false

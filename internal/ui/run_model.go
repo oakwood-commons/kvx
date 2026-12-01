@@ -125,16 +125,23 @@ func applyInitialExpr(m *Model, expr string) {
 		if navigatedNode, err := navigator.Resolve(m.Root, normalizedPath); err == nil {
 			// Path-like expression: keep path so left arrow can navigate back up.
 			node = navigatedNode
+			m.ProjectionRoot = nil
+			m.ProjectionExpr = ""
 			m.NavigateTo(node, normalizedPath)
 		} else {
-			// Non-path expression: keep behavior of landing at root path.
+			// Non-path expression: preserve projected node and source expression
+			// so generated paths stay valid against m.Root on copy and quit.
+			m.ProjectionRoot = node
+			m.ProjectionExpr = trimmed
 			m.NavigateTo(node, "")
 		}
 		m.setExprResult(trimmed, node)
-		m.PathInput.SetValue(trimmed)
-		m.PathInput.SetCursor(len(trimmed))
+		m.PathInput.SetValue(m.formatNavPathForDisplay(m.selectedRowPath()))
+		m.PathInput.SetCursor(len(m.PathInput.Value()))
 		return
 	}
+	m.ProjectionRoot = nil
+	m.ProjectionExpr = ""
 	m.NavigateTo(node, normalizePathForModel(trimmed))
 }
 
@@ -155,7 +162,7 @@ func printPendingCLIExpr(m *Model) {
 	if expr == "" {
 		return
 	}
-	node, err := m.evaluateExpression(expr, m.Root)
+	node, err := m.evaluateForOutput(expr, m.PendingCLIUseProjection)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "explore expression error: %v\n", err)
 		return

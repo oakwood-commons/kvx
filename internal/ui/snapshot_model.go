@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"reflect"
 	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/oakwood-commons/kvx/internal/formatter"
+	"github.com/oakwood-commons/kvx/internal/navigator"
 	"github.com/oakwood-commons/kvx/pkg/loader"
 )
 
@@ -39,6 +41,9 @@ func RenderModelSnapshot(node interface{}, cfg ModelSnapshotConfig) string {
 func renderModelLayoutSnapshot(node interface{}, cfg ModelSnapshotConfig) string {
 	m := InitialModel(node)
 	m.Root = node
+	if cfg.Root != nil {
+		m.Root = cfg.Root
+	}
 	m.NoColor = cfg.NoColor
 	m.HelpVisible = cfg.HelpVisible
 	// Disable debouncing in snapshot mode so search results appear immediately
@@ -67,6 +72,9 @@ func renderModelLayoutSnapshot(node interface{}, cfg ModelSnapshotConfig) string
 		m.Node = m.Root
 		newModel := m.NavigateTo(m.Node, m.Path)
 		m = *newModel
+	}
+	if cfg.Root != nil && strings.TrimSpace(cfg.InitialExpr) != "" && !reflect.DeepEqual(node, m.Root) {
+		initProjectedSnapshotState(&m, node, cfg.InitialExpr)
 	}
 	if len(cfg.StartKeys) > 0 {
 		ApplyStartupKeys(&m, cfg.StartKeys)
@@ -110,6 +118,23 @@ func renderModelLayoutSnapshot(node interface{}, cfg ModelSnapshotConfig) string
 		view = padSnapshotHeight(view, cfg.Height, cfg.Width)
 	}
 	return view
+}
+
+func initProjectedSnapshotState(m *Model, projected interface{}, expr string) {
+	trimmed := strings.TrimSpace(expr)
+	if m == nil || trimmed == "" {
+		return
+	}
+	if _, err := navigator.Navigate(m.Root, trimmed); err == nil {
+		applyInitialExpr(m, trimmed)
+		return
+	}
+	m.ProjectionRoot = projected
+	m.ProjectionExpr = trimmed
+	m.NavigateTo(projected, "")
+	m.setExprResult(trimmed, projected)
+	m.PathInput.SetValue(m.formatNavPathForDisplay(m.selectedRowPath()))
+	m.PathInput.SetCursor(len(m.PathInput.Value()))
 }
 
 func padSnapshotHeight(view string, height, width int) string {

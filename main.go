@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -11,8 +12,16 @@ import (
 func main() {
 	exitCode := 0
 	if err := cmd.Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		exitCode = 1
+		var coded cmd.ExitCodeError
+		if errors.As(err, &coded) {
+			exitCode = coded.Code
+			if !coded.Printed && err.Error() != "" {
+				fmt.Fprintln(os.Stderr, err)
+			}
+		} else {
+			fmt.Fprintln(os.Stderr, err)
+			exitCode = 1
+		}
 	}
 
 	logger.Sync()

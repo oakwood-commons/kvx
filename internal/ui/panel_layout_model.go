@@ -82,7 +82,7 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 			pathLabel = formatExprDisplay(m.Path)
 		}
 	} else {
-		pathLabel = formatPathForDisplay(strings.TrimSpace(m.selectedRowPath()))
+		pathLabel = m.formatNavPathForDisplay(strings.TrimSpace(m.selectedRowPath()))
 	}
 	if pathLabel == "" {
 		pathLabel = "_"

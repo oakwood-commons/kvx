@@ -15,6 +15,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.ListViewState = nil
 		m.DetailViewState = nil
 		m.StatusViewState = nil
+		m.DiffViewState = nil
 		return
 	}
 
@@ -32,12 +33,26 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.StatusViewState = sv
 		m.ListViewState = nil
 		m.DetailViewState = nil
+		m.DiffViewState = nil
 		return
 	}
 
-	// Sticky user override: fall back to the default table view for list/detail.
+	// Sticky user override: fall back to the default table view for list/detail/diff.
 	if m.ShowRawView {
 		m.ViewMode = ""
+		m.ListViewState = nil
+		m.DetailViewState = nil
+		m.StatusViewState = nil
+		m.DiffViewState = nil
+		return
+	}
+
+	// Side-by-side diff view for normalized diff reports or diff entry slices.
+	if m.DisplaySchema.Diff != nil && isDiffViewNode(node, m.DisplaySchema.Diff) {
+		m.ViewMode = "diff"
+		m.DiffViewState = buildDiffViewModel(
+			node, m.DisplaySchema, m.KeyMode, m.NoColor, m.WinWidth, m.WinHeight,
+		)
 		m.ListViewState = nil
 		m.DetailViewState = nil
 		m.StatusViewState = nil
@@ -52,6 +67,7 @@ func (m *Model) updateViewMode(node interface{}) {
 				m.ViewMode = "detail"
 				m.DetailViewState = buildDetailViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
 				m.ListViewState = nil
+				m.DiffViewState = nil
 				return
 			}
 		}
@@ -62,6 +78,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.ViewMode = "list"
 		m.ListViewState = buildListViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
 		m.DetailViewState = nil
+		m.DiffViewState = nil
 		return
 	}
 
@@ -69,9 +86,10 @@ func (m *Model) updateViewMode(node interface{}) {
 	m.ViewMode = ""
 	m.ListViewState = nil
 	m.DetailViewState = nil
+	m.DiffViewState = nil
 }
 
-// schemaViewApplies reports whether a schema-driven list or detail view can
+// schemaViewApplies reports whether a schema-driven list, detail, or diff view can
 // render the current node. The toggle (v / F2) is only offered when true.
 func (m *Model) schemaViewApplies() bool {
 	if m.DisplaySchema == nil {
@@ -79,6 +97,9 @@ func (m *Model) schemaViewApplies() bool {
 	}
 	if m.DisplaySchema.Status != nil && m.DisplaySchema.Status.TitleField != "" {
 		return false
+	}
+	if m.DisplaySchema.Diff != nil && isDiffViewNode(m.Node, m.DisplaySchema.Diff) {
+		return true
 	}
 	if m.DisplaySchema.List != nil && m.DisplaySchema.List.TitleField != "" && isHomogeneousObjectArray(m.Node) {
 		return true
@@ -109,6 +130,10 @@ func (m *Model) activeCustomView() CustomView {
 	case "status":
 		if m.StatusViewState != nil {
 			return m.StatusViewState
+		}
+	case "diff":
+		if m.DiffViewState != nil {
+			return m.DiffViewState
 		}
 	}
 	return nil
@@ -506,6 +531,10 @@ func (m *Model) renderCustomViewContent() (string, bool) {
 
 	// Sync filter state before rendering/counting.
 	m.syncCustomViewFilter()
+	if m.ViewMode == "diff" && m.DiffViewState != nil {
+		m.DiffViewState.KeyMode = m.KeyMode
+		m.DiffViewState.NoColor = m.NoColor
+	}
 
 	width := m.WinWidth
 	height := m.WinHeight - 6 // account for borders, footer, status
@@ -549,12 +578,20 @@ func (m *Model) customViewRowCount() (count int, selected int, label string) {
 	return cv.RowCount()
 }
 
-// syncCustomViewFilter syncs the search panel query into the list view filter
-// when the list panel mode is "filter" and the search panel is active.
+// syncCustomViewFilter syncs the search panel query into the active custom view
+// filter when the panel mode is "filter" and the search panel is active.
 func (m *Model) syncCustomViewFilter() {
-	if m.ViewMode == "list" && m.ListViewState != nil &&
-		m.AdvancedSearchActive && m.ListPanelMode == ListPanelModeFilter {
+	if !m.AdvancedSearchActive || m.ListPanelMode != ListPanelModeFilter {
+		return
+	}
+	if m.ViewMode == "list" && m.ListViewState != nil {
 		m.ListViewState.Filter = m.AdvancedSearchQuery
+	}
+	if m.ViewMode == "diff" && m.DiffViewState != nil && m.DiffViewState.Filter != m.AdvancedSearchQuery {
+		m.DiffViewState.Filter = m.AdvancedSearchQuery
+		m.DiffViewState.Selected = 0
+		m.DiffViewState.ScrollTop = 0
+		m.DiffViewState.DetailScroll = 0
 	}
 }
 
@@ -570,8 +607,8 @@ func (m *Model) customSearchTitle() string {
 	if t := cv.SearchTitle(); t != "" {
 		return t
 	}
-	// Model-level overrides (e.g. list panel filter mode).
-	if m.ViewMode == "list" && m.ListPanelMode == ListPanelModeFilter {
+	// Model-level overrides (e.g. list/diff panel filter mode).
+	if (m.ViewMode == "list" || m.ViewMode == "diff") && m.ListPanelMode == ListPanelModeFilter {
 		return "Filter"
 	}
 	return "" // default "Search"
