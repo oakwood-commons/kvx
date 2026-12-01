@@ -2,8 +2,11 @@ package formatter
 
 import (
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -948,4 +951,189 @@ func TestColumnsToDropForReadability_SingleColumn(t *testing.T) {
 	}
 	result := ColumnsToDropForReadability(columns, rows, 3, nil, IsColumnarReadableOpts{})
 	assert.Nil(t, result, "should not drop the only column")
+}
+
+func TestExtractColumns_SparseAndOrdering(t *testing.T) {
+	rows := []map[string]any{
+		{},
+		{"catalog": "official", "name": "http", "displayName": "HTTP", "extra": "z"},
+		{"catalog": "community", "name": "exec", "notes": "shell"},
+	}
+
+	t.Run("select columns first then priority then alphabetical", func(t *testing.T) {
+		cols := ExtractColumns(rows, TableFormatOptions{
+			ColumnOrder: []string{"name"},
+			ColumnHints: map[string]ColumnHint{
+				"catalog":     {Priority: 20},
+				"displayName": {Priority: 10},
+			},
+		})
+		assert.Equal(t, []string{"name", "catalog", "displayName", "extra", "notes"}, cols)
+	})
+
+	t.Run("empty rows or empty maps return nil", func(t *testing.T) {
+		assert.Nil(t, ExtractColumns(nil, TableFormatOptions{}))
+		assert.Nil(t, ExtractColumns([]map[string]any{{}, {}}, TableFormatOptions{}))
+	})
+}
+
+func TestSemanticCellFormatting(t *testing.T) {
+	f0, f100 := 0.0, 100.0
+	f50 := 50.0
+
+	t.Run("bar clamping, missing bounds fallback, and noColor ASCII", func(t *testing.T) {
+		barHint := ColumnHint{Format: SemanticFormatBar, Min: &f0, Max: &f100}
+
+		assert.Equal(t, "#####----- 50%", FormatSemanticValue("50", barHint, true))
+		assert.Equal(t, "---------- 0%", FormatSemanticValue("-25", barHint, true))
+		assert.Equal(t, "########## 100%", FormatSemanticValue("250", barHint, true))
+		assert.Equal(t, "\u2588\u2588\u2588\u2588\u2588\u2591\u2591\u2591\u2591\u2591 50%", FormatSemanticValue("50", barHint, false))
+
+		// Missing bounds or max <= min falls back cleanly to plain number
+		assert.Equal(t, "75", FormatSemanticValue("75", ColumnHint{Format: SemanticFormatBar}, false))
+		assert.Equal(t, "75", FormatSemanticValue("75", ColumnHint{Format: SemanticFormatBar, Min: &f50, Max: &f50}, false))
+		assert.Equal(t, "75", FormatSemanticValue("75", ColumnHint{Format: SemanticFormatBar, Min: &f100, Max: &f50}, true))
+		assert.Equal(t, "n/a", FormatSemanticValue("n/a", barHint, false))
+	})
+
+	t.Run("duration formatting and pass-through", func(t *testing.T) {
+		durHint := ColumnHint{Format: SemanticFormatDuration}
+		assert.Equal(t, "0s", FormatSemanticValue("0", durHint, true))
+		assert.Equal(t, "250ms", FormatSemanticValue("250ms", durHint, true))
+		assert.Equal(t, "1m 30s", FormatSemanticValue("90s", durHint, true))
+		assert.Equal(t, "2h 15m", FormatSemanticValue("PT2H15M", durHint, true))
+		assert.Equal(t, "2d 3h", FormatSemanticValue("P2DT3H", durHint, true))
+		assert.Equal(t, "1h", FormatSemanticValue("3600", durHint, true))
+		assert.Equal(t, "PT999999999999999999999H", FormatSemanticValue("PT999999999999999999999H", durHint, true))
+		assert.Equal(t, "already human", FormatSemanticValue("already human", durHint, true))
+	})
+
+	t.Run("relative-time formatting and pass-through", func(t *testing.T) {
+		now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)
+		assert.Equal(t, "just now", formatRelativeTimeAt("2026-06-15T11:59:58Z", now))
+		assert.Equal(t, "30s ago", formatRelativeTimeAt("2026-06-15T11:59:30Z", now))
+		assert.Equal(t, "15m ago", formatRelativeTimeAt("2026-06-15T11:45:00Z", now))
+		assert.Equal(t, "3h ago", formatRelativeTimeAt("2026-06-15T09:00:00Z", now))
+		assert.Equal(t, "4d ago", formatRelativeTimeAt("2026-06-11T12:00:00Z", now))
+		assert.Equal(t, "2mo ago", formatRelativeTimeAt("2026-04-10T12:00:00Z", now))
+		assert.Equal(t, "2y ago", formatRelativeTimeAt("2024-05-01T12:00:00Z", now))
+		assert.Equal(t, "in 10m", formatRelativeTimeAt("2026-06-15T12:10:00Z", now))
+		assert.Equal(t, "yesterday", formatRelativeTimeAt("yesterday", now))
+	})
+
+	t.Run("status token mapping and noColor zero ANSI", func(t *testing.T) {
+		styles := StylesFromColors(TableColors{
+			StatusSuccess: lipgloss.Color("46"),
+			StatusColor:   lipgloss.Color("214"),
+			StatusError:   lipgloss.Color("196"),
+			DebugColor:    lipgloss.Color("240"),
+			ValueColor:    lipgloss.Color("252"),
+		})
+		statusHint := ColumnHint{Format: SemanticFormatStatus}
+
+		succ := StyleSemanticCell("ready", "ready", statusHint, false, styles)
+		warn := StyleSemanticCell("running", "running", statusHint, false, styles)
+		fail := StyleSemanticCell("failed", "failed", statusHint, false, styles)
+		dbg := StyleSemanticCell("not authenticated", "not authenticated", statusHint, false, styles)
+		plain := StyleSemanticCell("ready", "ready", statusHint, true, styles)
+
+		assert.Equal(t, styles.StatusSuccess.Render("ready"), succ)
+		assert.Equal(t, styles.StatusColor.Render("running"), warn)
+		assert.Equal(t, styles.StatusError.Render("failed"), fail)
+		assert.Equal(t, styles.DebugColor.Render("not authenticated"), dbg)
+		assert.Equal(t, "ready", plain)
+		assert.NotContains(t, plain, "\x1b")
+	})
+}
+
+func TestRenderColumnarTableWith_SemanticFormatsAndConcurrency(t *testing.T) {
+	f0, f100 := 0.0, 100.0
+	columns := []string{"name", "status", "usage", "elapsed"}
+	rows := [][]string{
+		{"api", "healthy", "80", "90s"},
+		{"worker", "in_progress", "30", "250ms"},
+		{"batch", "failed", "110", "3600"},
+		{"idle", "skipped", "-5", "unknown"},
+	}
+	hints := map[string]ColumnHint{
+		"status":  {Format: SemanticFormatStatus},
+		"usage":   {Format: SemanticFormatBar, Min: &f0, Max: &f100},
+		"elapsed": {Format: SemanticFormatDuration},
+	}
+
+	plainOut := RenderColumnarTableWith(columns, rows, ColumnarOptions{
+		NoColor:        true,
+		TotalWidth:     100,
+		RowNumberStyle: "none",
+		ColumnOrder:    []string{"name", "status", "usage", "elapsed"},
+		ColumnHints:    hints,
+	}, CurrentRenderStyles())
+
+	assert.NotContains(t, plainOut, "\x1b")
+	assert.Contains(t, plainOut, "########-- 80%")
+	assert.Contains(t, plainOut, "########## 100%")
+	assert.Contains(t, plainOut, "---------- 0%")
+	assert.Contains(t, plainOut, "1m 30s")
+	assert.Contains(t, plainOut, "1h")
+
+	// Narrow width safety: must not panic and must render non-empty rows
+	narrowOut := RenderColumnarTableWith(columns, rows, ColumnarOptions{
+		NoColor:        false,
+		TotalWidth:     22,
+		RowNumberStyle: "none",
+		ColumnHints:    hints,
+	}, CurrentRenderStyles())
+	assert.NotEmpty(t, narrowOut)
+
+	// Concurrent renders with distinct palettes must not race
+	var wg sync.WaitGroup
+	for g := range 12 {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			noColor := id%2 == 0
+			styles := StylesFromColors(TableColors{
+				StatusSuccess: lipgloss.Color("42"),
+				StatusColor:   lipgloss.Color("81"),
+				StatusError:   lipgloss.Color("203"),
+				DebugColor:    lipgloss.Color("244"),
+			})
+			out := RenderColumnarTableWith(columns, rows, ColumnarOptions{
+				NoColor:        noColor,
+				TotalWidth:     90,
+				RowNumberStyle: "numbered",
+				ColumnHints:    hints,
+			}, styles)
+			if noColor {
+				assert.NotContains(t, out, "\x1b")
+			} else {
+				assert.Contains(t, out, "\u2588")
+			}
+		}(g)
+	}
+	wg.Wait()
+}
+
+func BenchmarkRenderColumnarTableWith_Semantic(b *testing.B) {
+	f0, f100 := 0.0, 100.0
+	columns := []string{"name", "status", "usage", "duration"}
+	rows := [][]string{
+		{"svc-a", "healthy", "75", "120s"},
+		{"svc-b", "running", "40", "450ms"},
+		{"svc-c", "failed", "100", "PT1H"},
+	}
+	opts := ColumnarOptions{
+		TotalWidth:     100,
+		RowNumberStyle: "numbered",
+		ColumnHints: map[string]ColumnHint{
+			"status":   {Format: SemanticFormatStatus},
+			"usage":    {Format: SemanticFormatBar, Min: &f0, Max: &f100},
+			"duration": {Format: SemanticFormatDuration},
+		},
+	}
+	styles := CurrentRenderStyles()
+	b.ResetTimer()
+	for range b.N {
+		_ = RenderColumnarTableWith(columns, rows, opts, styles)
+	}
 }

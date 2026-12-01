@@ -2,9 +2,14 @@ package tui
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/oakwood-commons/kvx/internal/formatter"
+	"github.com/oakwood-commons/kvx/internal/ui"
+	"github.com/oakwood-commons/kvx/pkg/core"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRenderDataPanel(t *testing.T) {
@@ -419,6 +424,7 @@ func TestRenderTable_ArrayStyleVariants(t *testing.T) {
 		})
 	}
 }
+
 func TestRenderTable_ColumnarAlwaysFallbackToStandard(t *testing.T) {
 	// Non-homogeneous array with ColumnarMode "always" triggers
 	// renderColumnarTable → ExtractColumnarData returns nil → renderStandardTable fallback
@@ -946,4 +952,413 @@ func TestRender_ListFormatPassesColumnOrder(t *testing.T) {
 	assert.Equal(t, "mango: m", lines[0])
 	assert.Equal(t, "apple: a", lines[1])
 	assert.Equal(t, "zebra: z", lines[2])
+}
+
+func TestRenderTable_SparseObjectArraysAndDisjointGuard(t *testing.T) {
+	t.Run("sparse array with empty first row renders columnar in auto mode", func(t *testing.T) {
+		data := []any{
+			map[string]any{},
+			map[string]any{"catalog": "official", "name": "http", "displayName": "HTTP Provider"},
+			map[string]any{"catalog": "official", "name": "exec"},
+		}
+		out := RenderTable(data, TableOptions{
+			NoColor: true,
+			Width:   100,
+		})
+		assert.Contains(t, out, "catalog")
+		assert.Contains(t, out, "displayName")
+		assert.Contains(t, out, "HTTP Provider")
+		assert.NotContains(t, out, `{"catalog"`)
+	})
+
+	t.Run("completely disjoint schemaless map bag avoids columnar explosion in auto mode", func(t *testing.T) {
+		disjoint := []any{
+			map[string]any{"alpha": "one"},
+			map[string]any{"beta": "two"},
+		}
+		autoOut := RenderTable(disjoint, TableOptions{
+			NoColor: true,
+			Width:   100,
+		})
+		assert.Contains(t, autoOut, "KEY")
+		assert.Contains(t, autoOut, "VALUE")
+
+		// Explicit ColumnarModeAlways or explicit hints/order renders columnar
+		alwaysOut := RenderTable(disjoint, TableOptions{
+			NoColor:      true,
+			Width:        100,
+			ColumnarMode: ColumnarModeAlways,
+		})
+		assert.Contains(t, alwaysOut, "alpha")
+		assert.Contains(t, alwaysOut, "beta")
+
+		hintedOut := RenderTable(disjoint, TableOptions{
+			NoColor:     true,
+			Width:       100,
+			ColumnOrder: []string{"beta", "alpha"},
+		})
+		assert.Contains(t, hintedOut, "beta")
+		assert.Contains(t, hintedOut, "alpha")
+	})
+
+	t.Run("typed slice narrow-width list fallback preserves semantic formatting", func(t *testing.T) {
+		f0, f100 := 0.0, 100.0
+		typedRows := []map[string]any{
+			{
+				"name": "service-alpha", "status": "healthy", "load": 80,
+				"region": "us-east-1", "owner": "platform-team", "tier": "critical",
+				"version": "2.4.1", "notes": "long notes forcing narrow fallback",
+			},
+		}
+		out := RenderTable(typedRows, TableOptions{
+			NoColor: true,
+			Width:   35,
+			ColumnHints: map[string]ColumnHint{
+				"status": {Format: "status"},
+				"load":   {Format: "bar", Min: &f0, Max: &f100},
+			},
+		})
+		assert.NotContains(t, out, "\x1b")
+		assert.NotContains(t, out, "value: [")
+		assert.Contains(t, out, "########-- 80%")
+	})
+}
+
+func TestRenderCard_FormatAuto_SemanticHintsAndSnapshot(t *testing.T) {
+	schemaJSON := []byte(`{
+		"type": "array",
+		"x-kvx-icon": "*",
+		"x-kvx-collectionTitle": "Providers",
+		"x-kvx-list": {
+			"titleField": "name",
+			"subtitleField": "description",
+			"badgeFields": ["status"]
+		},
+		"x-kvx-detail": {
+			"titleField": "displayName",
+			"hiddenFields": ["internalSecret"],
+			"sections": [
+				{"fields": ["name", "version", "status"], "layout": "inline"},
+				{"title": "Summary", "fields": ["description"], "layout": "paragraph"},
+				{"title": "Tags", "fields": ["tags"], "layout": "tags"},
+				{"title": "Usage", "fields": ["examples"], "layout": "code"},
+				{"title": "Telemetry", "fields": ["load", "latency"], "layout": "table"}
+			]
+		},
+		"items": {
+			"type": "object",
+			"required": ["name", "status"],
+			"properties": {
+				"name": {"type": "string", "title": "Provider"},
+				"displayName": {"type": "string"},
+				"version": {"type": "string"},
+				"status": {"type": "string", "x-kvx-format": "status"},
+				"description": {"type": "string"},
+				"tags": {"type": "array", "items": {"type": "string"}},
+				"examples": {"type": "string"},
+				"load": {"type": "number", "minimum": 0, "maximum": 100, "x-kvx-format": "bar"},
+				"latency": {"type": "string", "x-kvx-format": "duration"}
+			}
+		}
+	}`)
+
+	hints, ds, err := ParseSchemaWithDisplay(schemaJSON)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+
+	item := map[string]any{
+		"name":           "http",
+		"displayName":    "HTTP Client",
+		"version":        "1.4.0",
+		"status":         "authenticated",
+		"internalSecret": "top-secret",
+		"description":    "Invoke endpoints with `kvx -o card` in scripts.",
+		"tags":           []string{"network", "rest"},
+		"examples":       "# Run health check\n$ mycli get http --check",
+		"load":           60,
+		"latency":        "450ms",
+	}
+
+	t.Run("RenderCard and FormatCard render bordered card by default and support Borderless opt-out", func(t *testing.T) {
+		plain := RenderCard(item, TableOptions{
+			Width:       76,
+			NoColor:     true,
+			Schema:      ds,
+			ColumnHints: hints,
+			FooterHint:  "Run with -i to explore interactively",
+		})
+		assert.NotContains(t, plain, "\x1b")
+		assert.Contains(t, plain, "╭")
+		assert.Contains(t, plain, "│ ")
+		assert.Contains(t, plain, "╰")
+		assert.Contains(t, plain, "* HTTP Client")
+		assert.Contains(t, plain, "kvx -o card")
+		assert.Contains(t, plain, "# Run health check")
+		assert.Contains(t, plain, "$ mycli get http --check")
+		assert.Contains(t, plain, "######---- 60%")
+		assert.Contains(t, plain, "450ms")
+		assert.Contains(t, plain, "Run with -i to explore interactively")
+		assert.NotContains(t, plain, "top-secret")
+
+		viaRender := Render(item, FormatCard, TableOptions{
+			Width:   76,
+			NoColor: true,
+			Schema:  ds,
+		})
+		assert.Contains(t, viaRender, "╭")
+		assert.Contains(t, viaRender, "╰")
+		assert.Contains(t, viaRender, "HTTP Client")
+		assert.NotContains(t, viaRender, "\x1b")
+
+		borderless := RenderCard(item, TableOptions{
+			Width:       76,
+			NoColor:     true,
+			Borderless:  true,
+			Schema:      ds,
+			ColumnHints: hints,
+			FooterHint:  "Run with -i to explore interactively",
+		})
+		assert.NotContains(t, borderless, "\x1b")
+		assert.NotContains(t, borderless, "╭")
+		assert.NotContains(t, borderless, "╰")
+		assert.Contains(t, borderless, "* HTTP Client")
+		assert.Contains(t, borderless, "────")
+		assert.Contains(t, borderless, "Run with -i to explore interactively")
+		assert.NotContains(t, borderless, "top-secret")
+
+		sliceBordered := RenderCard([]any{item, item}, TableOptions{
+			Width:   76,
+			NoColor: true,
+			Schema:  ds,
+		})
+		assert.Equal(t, 2, strings.Count(sliceBordered, "╭"))
+		assert.Equal(t, 2, strings.Count(sliceBordered, "╰"))
+
+		sliceBorderless := RenderCard([]any{item, item}, TableOptions{
+			Width:      76,
+			NoColor:    true,
+			Borderless: true,
+			Schema:     ds,
+		})
+		assert.NotContains(t, sliceBorderless, "╭")
+		assert.NotContains(t, sliceBorderless, "╰")
+	})
+
+	t.Run("FormatAuto routes map to card and array to columnar table", func(t *testing.T) {
+		autoMap := Render(item, FormatAuto, TableOptions{
+			Width:   76,
+			NoColor: true,
+			Schema:  ds,
+		})
+		assert.Contains(t, autoMap, "╭")
+		assert.Contains(t, autoMap, "╰")
+		assert.Contains(t, autoMap, "HTTP Client")
+		assert.Contains(t, autoMap, "Usage")
+
+		autoMapBorderless := Render(item, FormatAuto, TableOptions{
+			Width:      76,
+			NoColor:    true,
+			Borderless: true,
+			Schema:     ds,
+		})
+		assert.NotContains(t, autoMapBorderless, "╭")
+		assert.NotContains(t, autoMapBorderless, "╰")
+		assert.Contains(t, autoMapBorderless, "HTTP Client")
+
+		arr := []any{item}
+		autoArr := Render(arr, FormatAuto, TableOptions{
+			Width:         140,
+			NoColor:       true,
+			Schema:        ds,
+			ColumnHints:   hints,
+			SelectColumns: []string{"name", "status", "load", "latency"},
+		})
+		assert.NotContains(t, autoArr, "╭", "RenderTable keeps Bordered: false by default")
+		assert.Contains(t, autoArr, "Provider")
+		assert.Contains(t, autoArr, "authenticated")
+		assert.Contains(t, autoArr, "######---- 60%")
+	})
+
+	t.Run("RenderSnapshot parity with core.LoadObject normalized slice", func(t *testing.T) {
+		typedItems := []map[string]any{item}
+		normalized, loadErr := core.LoadObject(typedItems)
+		require.NoError(t, loadErr)
+
+		snap := RenderSnapshot(normalized, Config{
+			Width:         80,
+			Height:        32,
+			NoColor:       true,
+			DisplaySchema: ds,
+			ColumnHints:   hints,
+			StartKeys:     []string{"<Right>"},
+		})
+		assert.Contains(t, snap, "HTTP Client")
+		assert.Contains(t, snap, "$ mycli get http --check")
+		assert.Contains(t, snap, "######---- 60%")
+		assert.NotContains(t, snap, "top-secret")
+	})
+
+	t.Run("concurrent RenderCard and RenderTable under race", func(t *testing.T) {
+		var wg sync.WaitGroup
+		for i := range 12 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				nc := id%2 == 0
+				borderless := id%3 == 0
+				c := RenderCard(item, TableOptions{
+					Width:       70,
+					NoColor:     nc,
+					Borderless:  borderless,
+					Schema:      ds,
+					ColumnHints: hints,
+				})
+				assert.NotEmpty(t, c)
+				if nc {
+					assert.NotContains(t, c, "\x1b")
+					if borderless {
+						assert.NotContains(t, c, "╭")
+					} else {
+						assert.Contains(t, c, "╭")
+					}
+				}
+			}(i)
+		}
+		wg.Wait()
+	})
+
+	t.Run("single-object RenderTable projects hidden fields without mutating input", func(t *testing.T) {
+		obj := map[string]any{
+			"name":           "http",
+			"status":         "authenticated",
+			"internalSecret": "top-secret",
+			"private":        "internal-only",
+		}
+		tableOut := RenderTable(obj, TableOptions{
+			Width:   80,
+			NoColor: true,
+			Schema:  ds,
+			ColumnHints: map[string]ColumnHint{
+				"private": {Hidden: true},
+			},
+		})
+		assert.Contains(t, tableOut, "http")
+		assert.NotContains(t, tableOut, "top-secret")
+		assert.NotContains(t, tableOut, "internal-only")
+		assert.Equal(t, "top-secret", obj["internalSecret"])
+		assert.Equal(t, "internal-only", obj["private"])
+	})
+
+	t.Run("all-hidden empty card does not fall back to unfiltered KEY VALUE table", func(t *testing.T) {
+		hiddenOnlySchema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				HiddenFields: []string{"secret"},
+			},
+		}
+		secretObj := map[string]any{"secret": "do-not-expose"}
+		assert.Equal(t, "", RenderCard(secretObj, TableOptions{
+			Width:   80,
+			NoColor: true,
+			Schema:  hiddenOnlySchema,
+		}))
+		assert.Equal(t, "", RenderCard([]any{secretObj}, TableOptions{
+			Width:   80,
+			NoColor: true,
+			Schema:  hiddenOnlySchema,
+		}))
+	})
+
+	t.Run("FormatList applies schema and explicit ColumnHints", func(t *testing.T) {
+		listItem := map[string]any{
+			"name":           "http",
+			"status":         "authenticated",
+			"internalSecret": "top-secret",
+			"load":           60,
+			"latency":        "90s",
+			"extra":          "unexpected",
+		}
+		listOut := Render([]any{listItem}, FormatList, TableOptions{
+			NoColor:     true,
+			Schema:      ds,
+			ColumnHints: hints,
+		})
+		assert.Contains(t, listOut, "######---- 60%")
+		assert.Contains(t, listOut, "1m 30s")
+		assert.NotContains(t, listOut, "top-secret")
+
+		// RenderList directly accepts public tui.ColumnHint map (from ParseSchema) and SelectColumns.
+		directListOut := RenderList([]any{listItem}, ListOptions{
+			NoColor:       true,
+			ColumnHints:   hints,
+			SelectColumns: []string{"name", "latency"},
+		})
+		assert.Contains(t, directListOut, "name: http")
+		assert.Contains(t, directListOut, "latency: 1m 30s")
+		assert.NotContains(t, directListOut, "unexpected")
+
+		// FormatList projects SelectColumns on both single maps and object slices.
+		mapListOut := Render(map[string]any{"name": "svc", "extra": "unexpected"}, FormatList, TableOptions{
+			NoColor:       true,
+			SelectColumns: []string{"name"},
+		})
+		assert.Contains(t, mapListOut, "name: svc")
+		assert.NotContains(t, mapListOut, "unexpected")
+
+		sliceListOut := Render([]any{map[string]any{"name": "svc", "extra": "unexpected"}}, FormatList, TableOptions{
+			NoColor:       true,
+			SelectColumns: []string{"name"},
+		})
+		assert.Contains(t, sliceListOut, "name: svc")
+		assert.NotContains(t, sliceListOut, "unexpected")
+	})
+
+	t.Run("applyColumnHintsToModel and RenderSnapshot retain and merge explicit hints", func(t *testing.T) {
+		rawObj := map[string]any{"name": "alpha", "latency": "90s"}
+		snapNoSchema := RenderSnapshot(rawObj, Config{
+			Width:   80,
+			Height:  20,
+			NoColor: true,
+			ColumnHints: map[string]ColumnHint{
+				"latency": {Format: "duration"},
+			},
+		})
+		assert.Contains(t, snapNoSchema, "1m 30s")
+
+		mNoSchema := ui.InitialModel(rawObj)
+		applyColumnHintsToModel(&mNoSchema, Config{
+			ColumnHints: map[string]ColumnHint{
+				"latency": {Format: "duration"},
+			},
+		})
+		assert.Nil(t, mNoSchema.DisplaySchema)
+		assert.Equal(t, "duration", mNoSchema.ColumnHints["latency"].Format)
+
+		// Explicit Config.ColumnHints override schema ColumnHints in custom list/detail views.
+		minZero, maxTwoHundred, maxHundred := 0.0, 200.0, 100.0
+		dsWithWideMax := &DisplaySchema{
+			List: &ListDisplayConfig{
+				TitleField:      "name",
+				SecondaryFields: []string{"load"},
+			},
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Metrics", Fields: []string{"load"}, Layout: DisplayLayoutTable},
+				},
+			},
+			ColumnHints: map[string]formatter.ColumnHint{
+				"load": {Format: formatter.SemanticFormatBar, Min: &minZero, Max: &maxTwoHundred},
+			},
+		}
+		overrideSnap := RenderSnapshot([]any{map[string]any{"name": "svc", "load": 60}}, Config{
+			Width:         80,
+			Height:        24,
+			NoColor:       true,
+			DisplaySchema: dsWithWideMax,
+			ColumnHints: map[string]ColumnHint{
+				"load": {Format: "bar", Min: &minZero, Max: &maxHundred},
+			},
+		})
+		assert.Contains(t, overrideSnap, "######---- 60%")
+	})
 }

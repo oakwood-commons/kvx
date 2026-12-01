@@ -248,16 +248,17 @@ type Model struct {
 	ScrollBufferRows     int    // Extra rows to render above/below viewport
 
 	// Display schema for rich TUI rendering (list/detail/status/diff views)
-	DisplaySchema    *DisplaySchema   // Optional schema for list/detail/status/diff view modes
-	ViewMode         string           // Current view mode: "", "list", "detail", "status", "diff"
-	ListViewState    *ListViewModel   // State for list view rendering
-	DetailViewState  *DetailViewModel // State for detail view rendering
-	StatusViewState  *StatusViewModel // State for status view rendering
-	DiffViewState    *DiffViewModel   // State for side-by-side diff view rendering
-	DetailSourcePath string           // Path from which we drilled into detail view (to navigate back)
-	ListPanelMode    string           // ListPanelModeSearch or ListPanelModeFilter — determines search panel behaviour in list view
-	ShowRawView      bool             // Sticky override: force default table view instead of schema list/detail
-	PreRawViewMode   string           // ViewMode saved when entering raw view, used to restore list/detail on toggle-back
+	DisplaySchema    *DisplaySchema                  // Optional schema for list/detail/status/diff view modes
+	ColumnHints      map[string]formatter.ColumnHint // Optional column formatting hints independent of DisplaySchema
+	ViewMode         string                          // Current view mode: "", "list", "detail", "status", "diff"
+	ListViewState    *ListViewModel                  // State for list view rendering
+	DetailViewState  *DetailViewModel                // State for detail view rendering
+	StatusViewState  *StatusViewModel                // State for status view rendering
+	DiffViewState    *DiffViewModel                  // State for side-by-side diff view rendering
+	DetailSourcePath string                          // Path from which we drilled into detail view (to navigate back)
+	ListPanelMode    string                          // ListPanelModeSearch or ListPanelModeFilter — determines search panel behaviour in list view
+	ShowRawView      bool                            // Sticky override: force default table view instead of schema list/detail
+	PreRawViewMode   string                          // ViewMode saved when entering raw view, used to restore list/detail on toggle-back
 
 	// Snapshot of list/detail/diff state captured when entering raw view, restored on toggle-back.
 	preRawListSelected     int
@@ -4719,6 +4720,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					// Root navigation: keep expr text as-is but reset path state
 					newModel := InitialModel(m.Root)
 					newModel.Root = m.Root
+					newModel.ColumnHints = m.ColumnHints
 					newModel.DebugMode = m.DebugMode
 					newModel.NoColor = m.NoColor
 					newModel.WinWidth = m.WinWidth
@@ -4745,6 +4747,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if (strings.Contains(pathValue, "(") && strings.Contains(pathValue, ")")) || m.isExpression(pathValue) {
 							newModel := InitialModel(node)
 							newModel.Root = m.Root
+							newModel.ColumnHints = m.ColumnHints
 							newModel.DebugMode = m.DebugMode
 							newModel.NoColor = m.NoColor
 							newModel.WinWidth = m.WinWidth
@@ -4766,6 +4769,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						// Create model without altering typed input
 						newModel := InitialModel(node)
 						newModel.Root = m.Root
+						newModel.ColumnHints = m.ColumnHints
 						newModel.DebugMode = m.DebugMode
 						newModel.NoColor = m.NoColor
 						newModel.WinWidth = m.WinWidth
@@ -4799,6 +4803,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 								// Build model and keep input exactly as typed
 								nm := InitialModel(newNode)
 								nm.Root = m.Root
+								nm.ColumnHints = m.ColumnHints
 								nm.DebugMode = m.DebugMode
 								nm.NoColor = m.NoColor
 								nm.WinWidth = m.WinWidth
@@ -4835,6 +4840,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 								// Build model and keep input exactly as typed
 								nm := InitialModel(newNode)
 								nm.Root = m.Root
+								nm.ColumnHints = m.ColumnHints
 								nm.DebugMode = m.DebugMode
 								nm.NoColor = m.NoColor
 								nm.WinWidth = m.WinWidth
@@ -4865,6 +4871,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					// Go to root but preserve literal expr input
 					newModel := InitialModel(m.Root)
 					newModel.Root = m.Root
+					newModel.ColumnHints = m.ColumnHints
 					newModel.DebugMode = m.DebugMode
 					newModel.NoColor = m.NoColor
 					newModel.WinWidth = m.WinWidth
@@ -4891,6 +4898,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 				newModel := InitialModel(newNode)
 				newModel.Root = m.Root
+				newModel.ColumnHints = m.ColumnHints
 				newModel.DebugMode = m.DebugMode
 				newModel.NoColor = m.NoColor
 				newModel.WinWidth = m.WinWidth

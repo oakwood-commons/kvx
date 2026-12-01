@@ -1,7 +1,10 @@
 package ui
 
 import (
+	"maps"
 	"strings"
+
+	"github.com/oakwood-commons/kvx/internal/formatter"
 )
 
 // PanelLayoutModelOptions configures how model state is mapped to the panel layout renderer.
@@ -12,6 +15,7 @@ type PanelLayoutModelOptions struct {
 	SnapshotHeader bool
 	InputVisible   bool
 	HideFooter     bool // Hide the footer bar (for non-interactive display)
+	ColumnHints    map[string]formatter.ColumnHint
 }
 
 func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayoutState {
@@ -146,6 +150,16 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		}
 	}
 
+	var colHints map[string]formatter.ColumnHint
+	if (m.DisplaySchema != nil && len(m.DisplaySchema.ColumnHints) > 0) || len(m.ColumnHints) > 0 || len(opts.ColumnHints) > 0 {
+		colHints = make(map[string]formatter.ColumnHint)
+		if m.DisplaySchema != nil {
+			maps.Copy(colHints, m.DisplaySchema.ColumnHints)
+		}
+		maps.Copy(colHints, m.ColumnHints)
+		maps.Copy(colHints, opts.ColumnHints)
+	}
+
 	schemaActive := m.DisplaySchema != nil && !m.ShowRawView
 	state := PanelLayoutState{
 		WinWidth:        m.WinWidth,
@@ -182,6 +196,7 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		SelectedRow:     selected,
 		PathLabel:       pathLabel,
 		KeyColWidth:     m.KeyColWidth,
+		ColumnHints:     colHints,
 	}
 
 	// Apply custom view mode content (list/detail views)

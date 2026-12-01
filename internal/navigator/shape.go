@@ -14,13 +14,13 @@ const (
 	ShapeScalar           ShapeKind = "scalar"
 	ShapeMap              ShapeKind = "map"
 	ShapeArray            ShapeKind = "array"
-	ShapeHomogeneousArray ShapeKind = "homogeneous_array" // Array of objects with consistent keys
+	ShapeHomogeneousArray ShapeKind = "homogeneous_array" // Array of objects with consistent/overlapping keys
 )
 
 // ShapeInfo describes the structure of data for rendering decisions.
 type ShapeInfo struct {
 	Kind   ShapeKind
-	Fields []string // For homogeneous arrays: the common field names (sorted)
+	Fields []string // For homogeneous arrays: the union of field names (sorted)
 	Length int      // For arrays: number of elements
 }
 
@@ -57,108 +57,168 @@ func DetectShape(data any) ShapeInfo {
 	}
 }
 
-// IsHomogeneousArray checks if data is an array where all elements are objects
-// (maps) with the same set of keys. Returns true and the sorted list of
-// common field names if so.
+// IsHomogeneousArray checks if data is a non-empty array of string-keyed objects
+// with a non-empty key union and at least one shared key across non-empty object
+// rows. Returns true and the sorted union of field names if so.
 func IsHomogeneousArray(data any) (bool, []string) {
+	if data == nil {
+		return false, nil
+	}
 	rv := reflect.ValueOf(data)
 	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
 		return false, nil
 	}
-
-	length := rv.Len()
-	if length == 0 {
+	if rv.Len() == 0 {
 		return false, nil
 	}
 
-	// Try type assertion first for common case
 	if arr, ok := data.([]any); ok {
 		return isHomogeneousInterfaceArray(arr)
 	}
-	if arr, ok := data.([]interface{}); ok {
-		return isHomogeneousInterfaceArray(arr)
-	}
-
-	// Use reflection for other slice types
 	return isHomogeneousReflectArray(rv)
 }
 
+// IsObjectArray checks if data is a non-empty array where every element is a
+// string-keyed map and the union of keys across elements is non-empty, even if
+// non-empty rows share zero keys. Used when explicit columnar mode, schema,
+// column hints, or column order is supplied.
+func IsObjectArray(data any) (bool, []string) {
+	if data == nil {
+		return false, nil
+	}
+	rv := reflect.ValueOf(data)
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return false, nil
+	}
+	if rv.Len() == 0 {
+		return false, nil
+	}
+
+	if arr, ok := data.([]any); ok {
+		allMaps, keys, _ := inspectInterfaceArray(arr)
+		if !allMaps || len(keys) == 0 {
+			return false, nil
+		}
+		return true, keys
+	}
+	allMaps, keys, _ := inspectReflectArray(rv)
+	if !allMaps || len(keys) == 0 {
+		return false, nil
+	}
+	return true, keys
+}
+
 func isHomogeneousInterfaceArray(arr []any) (bool, []string) {
-	if len(arr) == 0 {
+	allMaps, keys, hasShared := inspectInterfaceArray(arr)
+	if !allMaps || len(keys) == 0 || !hasShared {
 		return false, nil
 	}
-
-	// Check first element is a map
-	firstMap, ok := toStringKeyMap(arr[0])
-	if !ok {
-		return false, nil
-	}
-
-	// Get keys from first element
-	baseKeys := mapKeys(firstMap)
-	if len(baseKeys) == 0 {
-		return false, nil
-	}
-
-	// Check all subsequent elements have the same keys
-	for i := 1; i < len(arr); i++ {
-		elemMap, ok := toStringKeyMap(arr[i])
-		if !ok {
-			return false, nil
-		}
-
-		// Check key sets match
-		if !sameKeySet(baseKeys, elemMap) {
-			return false, nil
-		}
-	}
-
-	sort.Strings(baseKeys)
-	return true, baseKeys
+	return true, keys
 }
 
 func isHomogeneousReflectArray(rv reflect.Value) (bool, []string) {
+	allMaps, keys, hasShared := inspectReflectArray(rv)
+	if !allMaps || len(keys) == 0 || !hasShared {
+		return false, nil
+	}
+	return true, keys
+}
+
+func inspectInterfaceArray(arr []any) (allMaps bool, unionKeys []string, hasSharedKey bool) {
+	if len(arr) == 0 {
+		return false, nil, false
+	}
+
+	unionSet := make(map[string]struct{})
+	var sharedSet map[string]struct{}
+	nonEmptyCount := 0
+
+	for _, elem := range arr {
+		elemMap, ok := toStringKeyMap(elem)
+		if !ok {
+			return false, nil, false
+		}
+		for k := range elemMap {
+			unionSet[k] = struct{}{}
+		}
+		if len(elemMap) > 0 {
+			if nonEmptyCount == 0 {
+				sharedSet = make(map[string]struct{}, len(elemMap))
+				for k := range elemMap {
+					sharedSet[k] = struct{}{}
+				}
+			} else {
+				for k := range sharedSet {
+					if _, exists := elemMap[k]; !exists {
+						delete(sharedSet, k)
+					}
+				}
+			}
+			nonEmptyCount++
+		}
+	}
+
+	if len(unionSet) == 0 {
+		return false, nil, false
+	}
+
+	keys := make([]string, 0, len(unionSet))
+	for k := range unionSet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return true, keys, len(sharedSet) > 0
+}
+
+func inspectReflectArray(rv reflect.Value) (allMaps bool, unionKeys []string, hasSharedKey bool) {
 	length := rv.Len()
 	if length == 0 {
-		return false, nil
+		return false, nil, false
 	}
 
-	// Check first element
-	first := rv.Index(0)
-	if !first.IsValid() {
-		return false, nil
-	}
+	unionSet := make(map[string]struct{})
+	var sharedSet map[string]struct{}
+	nonEmptyCount := 0
 
-	// Get interface value and check if it's a map
-	firstMap, ok := toStringKeyMap(first.Interface())
-	if !ok {
-		return false, nil
-	}
-
-	baseKeys := mapKeys(firstMap)
-	if len(baseKeys) == 0 {
-		return false, nil
-	}
-
-	// Check remaining elements
-	for i := 1; i < length; i++ {
+	for i := 0; i < length; i++ {
 		elem := rv.Index(i)
 		if !elem.IsValid() {
-			return false, nil
+			return false, nil, false
 		}
-
 		elemMap, ok := toStringKeyMap(elem.Interface())
 		if !ok {
-			return false, nil
+			return false, nil, false
 		}
-
-		if !sameKeySet(baseKeys, elemMap) {
-			return false, nil
+		for k := range elemMap {
+			unionSet[k] = struct{}{}
+		}
+		if len(elemMap) > 0 {
+			if nonEmptyCount == 0 {
+				sharedSet = make(map[string]struct{}, len(elemMap))
+				for k := range elemMap {
+					sharedSet[k] = struct{}{}
+				}
+			} else {
+				for k := range sharedSet {
+					if _, exists := elemMap[k]; !exists {
+						delete(sharedSet, k)
+					}
+				}
+			}
+			nonEmptyCount++
 		}
 	}
 
-	sort.Strings(baseKeys)
-	return true, baseKeys
+	if len(unionSet) == 0 {
+		return false, nil, false
+	}
+
+	keys := make([]string, 0, len(unionSet))
+	for k := range unionSet {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return true, keys, len(sharedSet) > 0
 }
 
 // toStringKeyMap attempts to convert a value to a map with string keys.
@@ -167,15 +227,10 @@ func toStringKeyMap(v any) (map[string]any, bool) {
 		return nil, false
 	}
 
-	// Direct type assertion
 	if m, ok := v.(map[string]any); ok {
 		return m, true
 	}
-	if m, ok := v.(map[string]interface{}); ok {
-		return m, true
-	}
 
-	// Use reflection for other map types with string keys
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Map {
 		return nil, false
@@ -191,65 +246,36 @@ func toStringKeyMap(v any) (map[string]any, bool) {
 	return result, true
 }
 
-func mapKeys(m map[string]any) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	return keys
-}
-
-func sameKeySet(keys []string, m map[string]any) bool {
-	if len(keys) != len(m) {
-		return false
-	}
-	for _, k := range keys {
-		if _, ok := m[k]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-// ExtractColumnarData extracts data from a homogeneous array into columnar format.
-// Returns the field names and rows of stringified values.
-// If the array is not homogeneous, returns nil, nil.
+// ExtractColumnarData extracts data from an object array into columnar format.
+// When fieldOrder is empty, the disjoint-bag guard requires at least one shared
+// key across non-empty object rows. Missing optional keys render as "".
 func ExtractColumnarData(data any, fieldOrder []string) ([]string, [][]string) {
-	isHomogeneous, fields := IsHomogeneousArray(data)
-	if !isHomogeneous {
+	return ExtractColumnarDataWithOptions(data, len(fieldOrder) > 0, fieldOrder, nil)
+}
+
+// ExtractColumnarDataWithOptions extracts data from an object array into
+// columnar format, ordering columns by fieldOrder first, then hint priority
+// descending, then sorted remaining keys. When allowDisjoint is true, object
+// arrays with non-empty key unions are extracted even when rows share zero keys.
+func ExtractColumnarDataWithOptions(data any, allowDisjoint bool, fieldOrder []string, hints map[string]formatter.ColumnHint) ([]string, [][]string) {
+	var (
+		ok     bool
+		fields []string
+	)
+	if allowDisjoint {
+		ok, fields = IsObjectArray(data)
+	} else {
+		ok, fields = IsHomogeneousArray(data)
+	}
+	if !ok {
 		return nil, nil
 	}
 
-	// Use provided field order, or fall back to detected fields
-	columns := fields
-	if len(fieldOrder) > 0 {
-		// Filter to only include fields that exist
-		columns = make([]string, 0, len(fieldOrder))
-		fieldSet := make(map[string]bool, len(fields))
-		for _, f := range fields {
-			fieldSet[f] = true
-		}
-		for _, f := range fieldOrder {
-			if fieldSet[f] {
-				columns = append(columns, f)
-			}
-		}
-		// Add any remaining fields not in fieldOrder
-		for _, f := range fields {
-			found := false
-			for _, fo := range fieldOrder {
-				if fo == f {
-					found = true
-					break
-				}
-			}
-			if !found {
-				columns = append(columns, f)
-			}
-		}
+	columns := formatter.OrderColumns(fields, fieldOrder, hints)
+	if len(columns) == 0 {
+		return nil, nil
 	}
 
-	// Extract rows
 	rv := reflect.ValueOf(data)
 	rows := make([][]string, 0, rv.Len())
 
@@ -259,7 +285,7 @@ func ExtractColumnarData(data any, fieldOrder []string) ([]string, [][]string) {
 
 		row := make([]string, len(columns))
 		for j, col := range columns {
-			if val, ok := m[col]; ok {
+			if val, exists := m[col]; exists {
 				row[j] = stringify(val)
 			}
 		}

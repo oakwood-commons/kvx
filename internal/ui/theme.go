@@ -121,6 +121,22 @@ var loadedThemes = map[string]Theme{}
 // This will be removed in a future version.
 var ThemePresets = map[string]Theme{}
 
+// TableColorsFromTheme extracts formatter TableColors (including semantic status
+// tokens) from a UI Theme without mutating global state.
+func TableColorsFromTheme(t Theme) formatter.TableColors {
+	return formatter.TableColors{
+		HeaderFG:       t.HeaderFG,
+		HeaderBG:       t.HeaderBG,
+		KeyColor:       t.KeyColor,
+		ValueColor:     t.ValueColor,
+		SeparatorColor: t.SeparatorColor,
+		StatusColor:    t.StatusColor,
+		StatusError:    t.StatusError,
+		StatusSuccess:  t.StatusSuccess,
+		DebugColor:     t.DebugColor,
+	}
+}
+
 // SetTheme overrides the global theme.
 func SetTheme(t Theme) {
 	t.BorderStyle = normalizeBorderStyle(t.BorderStyle)
@@ -129,14 +145,7 @@ func SetTheme(t Theme) {
 	currentTheme = t
 	themeMu.Unlock()
 
-	// v2: colors are color.Color interface - formatter expects color.Color directly
-	formatter.SetTableTheme(formatter.TableColors{
-		HeaderFG:       t.HeaderFG, // Now color.Color instead of string
-		HeaderBG:       t.HeaderBG, // Now color.Color instead of string
-		KeyColor:       t.KeyColor,
-		ValueColor:     t.ValueColor,
-		SeparatorColor: t.SeparatorColor,
-	})
+	formatter.SetTableTheme(TableColorsFromTheme(t))
 }
 
 // SetThemeByName sets the theme by name from loaded configuration.

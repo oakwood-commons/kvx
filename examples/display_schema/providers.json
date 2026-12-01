@@ -3,9 +3,10 @@
     "name": "cel",
     "displayName": "CEL Provider",
     "version": "1.0.0",
-    "description": "Transform and evaluate data using CEL (Common Expression Language) expressions with resolver data from context",
+    "description": "Transform and evaluate data using `CEL` expressions with resolver data from context",
     "category": "data",
     "capabilities": ["transform", "action"],
+    "examples": "# Evaluate a CEL expression\n$ kvx examples/display_schema/providers.json --schema examples/display_schema/provider_schema.json -e \"_[0]\" -o card",
     "beta": false,
     "deprecated": false
   },

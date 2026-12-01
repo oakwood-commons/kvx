@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/oakwood-commons/kvx/internal/navigator"
 	"github.com/oakwood-commons/kvx/pkg/loader"
 )
@@ -29,6 +30,7 @@ type ModelSnapshotConfig struct {
 	AppName     string
 	HelpTitle   string
 	HelpText    string
+	ColumnHints map[string]formatter.ColumnHint
 }
 
 // RenderModelSnapshot renders a snapshot using the Model code path.
@@ -106,6 +108,7 @@ func renderModelLayoutSnapshot(node interface{}, cfg ModelSnapshotConfig) string
 		SnapshotHeader: m.ViewMode != "status",
 		InputVisible:   inputVisible,
 		HideFooter:     cfg.HideFooter,
+		ColumnHints:    cfg.ColumnHints,
 	})
 	view := RenderPanelLayout(state)
 	if cfg.NoColor {

@@ -64,6 +64,7 @@ type PanelLayoutState struct {
 	SelectedRow int
 	PathLabel   string
 	KeyColWidth int
+	ColumnHints map[string]formatter.ColumnHint
 
 	// CustomContent overrides the default table rendering when set.
 	// Used by display schema list/detail views.
@@ -234,13 +235,7 @@ func RenderPanelLayout(state PanelLayoutState) string {
 	default:
 		// Keep formatter table colors in sync with the current theme for the main view.
 		th := CurrentTheme()
-		colors := formatter.TableColors{
-			HeaderFG:       th.HeaderFG,
-			HeaderBG:       th.HeaderBG,
-			KeyColor:       th.KeyColor,
-			ValueColor:     th.ValueColor,
-			SeparatorColor: th.SeparatorColor,
-		}
+		colors := TableColorsFromTheme(th)
 		formatter.SetTableTheme(colors)
 		// Disable multi-line value rendering for the interactive table.
 		// The TUI cursor tracks logical rows (one per key), so multi-line
@@ -251,6 +246,9 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		// each other's MaxValueLines setting. See issue #83.
 		styles := formatter.StylesFromColors(colors)
 		styles.MaxValueLines = 0
+		if len(state.ColumnHints) > 0 {
+			styles.ColumnHints = state.ColumnHints
+		}
 		tableText = formatter.RenderTableWith(displayNode, state.NoColor, keyColWidth, availableForValues, nil, styles)
 		// Clamp to the inner content width (panel width minus borders) to prevent wrapping.
 		// Clamp with +2 to preserve all three ellipsis dots that truncate() adds.

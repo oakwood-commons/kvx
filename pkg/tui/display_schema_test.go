@@ -660,6 +660,24 @@ func TestDisplaySchemaLayoutConstants(t *testing.T) {
 	assert.Equal(t, "paragraph", DisplaySchemaLayoutParagraph)
 	assert.Equal(t, "tags", DisplaySchemaLayoutTags)
 	assert.Equal(t, "table", DisplaySchemaLayoutTable)
+	assert.Equal(t, "code", DisplaySchemaLayoutCode)
+	assert.Equal(t, "code", DisplayLayoutCode)
+
+	doc := `{
+		"displaySchema": "v1",
+		"detail": {
+			"titleField": "name",
+			"sections": [
+				{"title": "Examples", "fields": ["examples"], "layout": "code"}
+			]
+		}
+	}`
+	ds, err := ParseDisplaySchema([]byte(doc))
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+	require.NotNil(t, ds.Detail)
+	require.Len(t, ds.Detail.Sections, 1)
+	assert.Equal(t, DisplayLayoutCode, ds.Detail.Sections[0].Layout)
 }
 
 // ---------------------------------------------------------------------------

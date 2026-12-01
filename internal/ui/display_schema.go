@@ -1,5 +1,7 @@
 package ui
 
+import "github.com/oakwood-commons/kvx/internal/formatter"
+
 // DisplaySchema controls how the interactive TUI renders arrays of objects.
 // When present, arrays matching the schema render as a scrollable card list
 // (title + subtitle + badges) instead of the default KEY/VALUE table, and
@@ -32,6 +34,10 @@ type DisplaySchema struct {
 	// Diff configures an interactive side-by-side Before | After comparison
 	// view for normalized diff reports or arrays of diff entries.
 	Diff *DiffDisplayConfig `json:"diff,omitempty"`
+
+	// ColumnHints carries optional per-property display and semantic format
+	// hints extracted from the accompanying JSON Schema properties.
+	ColumnHints map[string]formatter.ColumnHint `json:"-"`
 }
 
 // ListDisplayConfig controls the card-list rendering for arrays of objects.
@@ -82,8 +88,9 @@ type DetailSection struct {
 
 	// Layout controls how the fields are rendered:
 	//   - "inline"    — key: value pairs on a single line (e.g., "v1.0.0 · data")
-	//   - "paragraph" — full-width wrapped text block
+	//   - "paragraph" — full-width wrapped text block (with styled `inline_code`)
 	//   - "tags"      — colored pill badges (for arrays of strings)
+	//   - "code"      — wrapped code/command block (with styled # comments and $ commands)
 	//   - "table"     — standard KEY/VALUE table rows (default)
 	Layout string `json:"layout,omitempty"`
 
@@ -99,6 +106,7 @@ const (
 	DisplayLayoutParagraph = "paragraph"
 	DisplayLayoutTags      = "tags"
 	DisplayLayoutTable     = "table"
+	DisplayLayoutCode      = "code"
 )
 
 // ListPanelMode constants control the behaviour of the search panel in list view.
@@ -252,4 +260,15 @@ type DiffDisplayConfig struct {
 	// SplitWidthThreshold sets the minimum terminal width for side-by-side
 	// Before | After panes; narrower widths stack Before above After (default: 90).
 	SplitWidthThreshold int `json:"splitWidthThreshold,omitempty"`
+}
+
+// MergeDisplaySchemaColumnHints returns a shallow copy of ds with explicit
+// column hints merged over ds.ColumnHints. Returns nil when ds is nil.
+func MergeDisplaySchemaColumnHints(ds *DisplaySchema, explicit map[string]formatter.ColumnHint) *DisplaySchema {
+	if ds == nil {
+		return nil
+	}
+	dsCopy := *ds
+	dsCopy.ColumnHints = formatter.MergeColumnHints(ds.ColumnHints, explicit)
+	return &dsCopy
 }

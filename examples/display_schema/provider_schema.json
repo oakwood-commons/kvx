@@ -34,6 +34,11 @@
         "layout": "tags"
       },
       {
+        "title": "Examples",
+        "fields": ["examples"],
+        "layout": "code"
+      },
+      {
         "title": "Status",
         "fields": ["beta", "deprecated"],
         "layout": "table"

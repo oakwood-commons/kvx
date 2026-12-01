@@ -229,7 +229,7 @@ output := tui.Render(root, tui.FormatAuto, tui.TableOptions{
 ```
 
 Supported `OutputFormat` constants:
-`tui.FormatAuto` (table when readable, falling back to list), `tui.FormatTable`, `tui.FormatList`, `tui.FormatTree`, `tui.FormatMermaid`, `tui.FormatYAML`, `tui.FormatJSON`, `tui.FormatTOML`, and `tui.FormatCSV`. Dedicated helpers `tui.RenderList`, `tui.RenderTree`, and `tui.RenderMermaid` are also available when passing format-specific options (`TreeOptions`, `MermaidOptions`).
+`tui.FormatAuto` (card for single objects with an `x-kvx-detail` schema; otherwise table when readable, falling back to list), `tui.FormatTable`, `tui.FormatCard` (bordered by default; pass `Borderless: true` on `TableOptions` to omit the outer card border), `tui.FormatList`, `tui.FormatTree`, `tui.FormatMermaid`, `tui.FormatYAML`, `tui.FormatJSON`, `tui.FormatTOML`, and `tui.FormatCSV`. Dedicated helpers `tui.RenderCard`, `tui.RenderList`, `tui.RenderTree`, and `tui.RenderMermaid` are also available when passing format-specific options (`ListOptions`, `TreeOptions`, `MermaidOptions`).
 
 ---
 
@@ -366,11 +366,12 @@ _ = tui.Run(root, cfg)
 |--------|-------------|
 | `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI |
 | `tui.RenderSnapshot(root, cfg)` | Render a single TUI frame (supports `cfg.StartKeys`, `cfg.DisplaySchema`, `cfg.AutoDecode`) |
-| `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |
-| `tui.RenderTable` / `RenderList` / `RenderTree` / `RenderMermaid` | Format-specific static renderers (`RenderTable` and `RenderList` both honor `ColumnOrder` and `HiddenColumns`) |
+| `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatCard`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |
+| `tui.RenderCard(node, opts)` | Render an unclipped, width-wrapped `x-kvx-detail` card with a rounded border by default (set `opts.Borderless = true` to omit the border; supports `inline`, `paragraph`, `tags`, `code`, and `table` sections plus optional `FooterHint`) |
+| `tui.RenderTable` / `RenderList` / `RenderTree` / `RenderMermaid` | Format-specific static renderers (`RenderTable` supports sparse `omitempty` object arrays and semantic `ColumnHints`) |
 | `tui.RenderSchemaView` / `RenderCardList` / `RenderDetailView` | Static schema-driven card-list and sectioned detail renderers (`x-kvx-detail` preserves paragraph newlines and expands typed slice tags into badges) |
 | `tui.MarshalTOML(node)` | Serialize maps or root slices/arrays to TOML (automatically wraps bare slices under `[[items]]`) |
-| `tui.ParseSchema(json)` / `ParseSchemaWithDisplay(json)` | Extract `ColumnHint` map and optional `DisplaySchema` (`x-kvx-*`) from JSON Schema |
+| `tui.ParseSchema(json)` / `ParseSchemaWithDisplay(json)` | Extract `ColumnHint` map (including `x-kvx-format`, `minimum`, `maximum`) and optional `DisplaySchema` (`x-kvx-*`) from JSON Schema |
 | `tui.ParseDisplaySchema(json)` | Parse a standalone `displaySchema: "v1"` document |
 | `tui.NewCELExpressionProvider(env, hints)` | Build an `ExpressionProvider` from a custom `*cel.Env` |
 

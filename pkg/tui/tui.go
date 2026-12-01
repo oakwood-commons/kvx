@@ -157,9 +157,7 @@ func Run(root interface{}, cfg Config, opts ...tea.ProgramOption) error {
 		if cfg.AutoDecode != "" {
 			m.AutoDecode = cfg.AutoDecode
 		}
-		if cfg.DisplaySchema != nil {
-			m.DisplaySchema = cfg.DisplaySchema
-		}
+		applyColumnHintsToModel(m, cfg)
 		if cfg.Done != nil {
 			m.DoneChan = cfg.Done
 		}
@@ -210,15 +208,16 @@ func RenderSnapshot(root interface{}, cfg Config) string {
 	}
 
 	snapCfg := ui.ModelSnapshotConfig{
-		Root:       root,
-		Width:      cfg.Width,
-		Height:     cfg.Height,
-		NoColor:    cfg.NoColor,
-		HideFooter: cfg.HideFooter,
-		StartKeys:  cfg.StartKeys,
-		AppName:    appName,
-		HelpTitle:  helpTitle,
-		HelpText:   helpText,
+		Root:        root,
+		Width:       cfg.Width,
+		Height:      cfg.Height,
+		NoColor:     cfg.NoColor,
+		HideFooter:  cfg.HideFooter,
+		StartKeys:   cfg.StartKeys,
+		AppName:     appName,
+		HelpTitle:   helpTitle,
+		HelpText:    helpText,
+		ColumnHints: toFormatterHints(cfg.ColumnHints),
 	}
 	if cfg.InitialExpr != "" {
 		snapCfg.InitialExpr = cfg.InitialExpr
@@ -242,9 +241,7 @@ func RenderSnapshot(root interface{}, cfg Config) string {
 		if cfg.AutoDecode != "" {
 			m.AutoDecode = cfg.AutoDecode
 		}
-		if cfg.DisplaySchema != nil {
-			m.DisplaySchema = cfg.DisplaySchema
-		}
+		applyColumnHintsToModel(m, cfg)
 		if cfg.Done != nil {
 			m.DoneChan = cfg.Done
 		}
@@ -263,6 +260,15 @@ func RenderSnapshot(root interface{}, cfg Config) string {
 	}
 
 	return ui.RenderModelSnapshot(root, snapCfg)
+}
+
+func applyColumnHintsToModel(m *ui.Model, cfg Config) {
+	if len(cfg.ColumnHints) > 0 {
+		m.ColumnHints = toFormatterHints(cfg.ColumnHints)
+	}
+	if cfg.DisplaySchema != nil {
+		m.DisplaySchema = ui.MergeDisplaySchemaColumnHints(cfg.DisplaySchema, m.ColumnHints)
+	}
 }
 
 // WithIO returns tea.ProgramOptions to set custom input/output.
