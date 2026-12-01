@@ -132,9 +132,14 @@ func buildDetailSections(obj map[string]any, schema *DisplaySchema, contentWidth
 		titleText = formatter.Stringify(obj[schema.Detail.TitleField])
 	}
 
-	hiddenSet := make(map[string]bool, len(schema.Detail.HiddenFields)+1)
+	hiddenSet := make(map[string]bool, len(schema.Detail.HiddenFields))
 	for _, h := range schema.Detail.HiddenFields {
 		hiddenSet[h] = true
+	}
+	for name, hint := range cfg.ColumnHints {
+		if hint.Hidden {
+			hiddenSet[name] = true
+		}
 	}
 	if schema.Detail.TitleField != "" {
 		hiddenSet[schema.Detail.TitleField] = true
@@ -192,7 +197,7 @@ func RenderDetailCard(node any, schema *DisplaySchema, opts StaticCardOptions) s
 
 	var mergedHints map[string]formatter.ColumnHint
 	if len(schema.ColumnHints) > 0 || len(opts.ColumnHints) > 0 {
-		mergedHints = make(map[string]formatter.ColumnHint, len(schema.ColumnHints)+len(opts.ColumnHints))
+		mergedHints = make(map[string]formatter.ColumnHint, len(schema.ColumnHints))
 		maps.Copy(mergedHints, schema.ColumnHints)
 		maps.Copy(mergedHints, opts.ColumnHints)
 	}

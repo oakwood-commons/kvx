@@ -861,3 +861,31 @@ func TestRenderDetailCard_CodePreservesEscapedNewlinesAndSignificantSpaces(t *te
 	})
 	assert.Contains(t, unclosedColored, lipgloss.NewStyle().Bold(true).Foreground(th.StatusSuccess).Render("demo"))
 }
+
+func TestRenderDetailCard_HonorsHiddenColumnHints(t *testing.T) {
+	schema := &DisplaySchema{
+		Detail: &DetailDisplayConfig{
+			TitleField: "name",
+			Sections: []DetailSection{
+				{Title: "Summary", Fields: []string{"visible", "secret_explicit"}, Layout: DisplayLayoutTable},
+			},
+		},
+	}
+	node := map[string]any{
+		"name":            "svc-a",
+		"visible":         "shown-val",
+		"secret_explicit": "hidden-in-section",
+		"secret_extra":    "hidden-in-remaining",
+	}
+	out := RenderDetailCard(node, schema, StaticCardOptions{
+		Width:   72,
+		NoColor: true,
+		ColumnHints: map[string]formatter.ColumnHint{
+			"secret_explicit": {Hidden: true},
+			"secret_extra":    {Hidden: true},
+		},
+	})
+	assert.Contains(t, out, "shown-val")
+	assert.NotContains(t, out, "hidden-in-section")
+	assert.NotContains(t, out, "hidden-in-remaining")
+}

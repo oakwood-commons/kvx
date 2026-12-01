@@ -298,3 +298,31 @@ func TestParseSchema_SemanticFormatAndBounds(t *testing.T) {
 	require.NotEmpty(t, ds.ColumnHints)
 	assert.Equal(t, "bar", ds.ColumnHints["cpu"].Format)
 }
+
+func TestParseSchema_SemanticFormatClearsRawMaxWidthCap(t *testing.T) {
+	schemaJSON := []byte(`{
+		"type": "object",
+		"properties": {
+			"load": {
+				"type": "integer",
+				"enum": [0, 50, 100],
+				"minimum": 0,
+				"maximum": 100,
+				"x-kvx-format": "bar"
+			}
+		}
+	}`)
+	hints, err := ParseSchema(schemaJSON)
+	require.NoError(t, err)
+	assert.Equal(t, "bar", hints["load"].Format)
+	assert.Equal(t, 0, hints["load"].MaxWidth, "expanding semantic format must not inherit narrow raw enum cap")
+	assert.False(t, hints["load"].Flex)
+
+	rendered := RenderTable([]map[string]any{{"load": 50}}, TableOptions{
+		Width:       80,
+		NoColor:     true,
+		ColumnHints: hints,
+	})
+	assert.Contains(t, rendered, "50%")
+	assert.NotContains(t, rendered, "#...")
+}

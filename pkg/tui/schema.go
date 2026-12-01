@@ -203,9 +203,13 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 			hint.Hidden = true
 		}
 
-		// x-kvx-format → Format; minimum/maximum → Min/Max
+		// x-kvx-format → Format; minimum/maximum → Min/Max.
+		// Semantic formats ("bar", "status", "duration", "relative-time") expand or
+		// rewrite raw values at render time, so raw maxLength/enum/format caps do
+		// not reflect the rendered cell width.
 		if xf, ok := propMap["x-kvx-format"].(string); ok && xf != "" {
 			hint.Format = xf
+			hint.MaxWidth = 0
 		}
 		if minVal, ok := toFloat64(propMap["minimum"]); ok {
 			v := minVal

@@ -280,7 +280,7 @@ func mergedFormatterHints(opts TableOptions) map[string]formatter.ColumnHint {
 	if len(optHints) == 0 {
 		return schemaHints
 	}
-	merged := make(map[string]formatter.ColumnHint, len(schemaHints)+len(optHints))
+	merged := make(map[string]formatter.ColumnHint, len(schemaHints))
 	maps.Copy(merged, schemaHints)
 	maps.Copy(merged, optHints)
 	return merged
@@ -596,7 +596,7 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 	}
 
 	// Merge hidden columns from options, SelectColumns, and ColumnHints.
-	hiddenCols := make([]string, 0, len(opts.HiddenColumns)+len(opts.ColumnHints))
+	hiddenCols := make([]string, 0, len(opts.HiddenColumns))
 	hiddenSet := make(map[string]bool, len(opts.HiddenColumns))
 	for _, col := range opts.HiddenColumns {
 		if !hiddenSet[col] {

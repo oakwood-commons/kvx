@@ -49,7 +49,7 @@ func MergeColumnHints(base, explicit map[string]ColumnHint) map[string]ColumnHin
 	if len(base) == 0 && len(explicit) == 0 {
 		return nil
 	}
-	merged := make(map[string]ColumnHint, len(base)+len(explicit))
+	merged := make(map[string]ColumnHint, len(base))
 	for k, v := range base {
 		merged[k] = v
 	}
