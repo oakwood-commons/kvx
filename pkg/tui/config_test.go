@@ -223,4 +223,7 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.Theme == (ui.Theme{}) {
 		t.Error("DefaultConfig Theme should be non-zero")
 	}
+	if cfg.SplitPreview != SplitPreviewAuto {
+		t.Errorf("DefaultConfig SplitPreview = %q, want %q", cfg.SplitPreview, SplitPreviewAuto)
+	}
 }

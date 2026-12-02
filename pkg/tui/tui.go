@@ -173,6 +173,12 @@ func Run(root interface{}, cfg Config, opts ...tea.ProgramOption) error {
 		if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
 			m.KeyMode = ui.KeyMode(cfg.KeyMode)
 		}
+		if cfg.SplitPreview != "" {
+			m.SplitPreviewMode = cfg.SplitPreview
+		}
+		if cfg.SplitRatio > 0 {
+			m.SplitLeftRatio = cfg.SplitRatio
+		}
 	}
 
 	return ui.RunModel(appName, root, helpTitle, helpText, cfg.DebugEnabled, cfg.DebugSink, cfg.InitialExpr, cfg.Width, cfg.Height, cfg.StartKeys, cfg.NoColor, cfg.ExprModeEntryHelp, cfg.FunctionHelpOverrides, configure, opts...)
@@ -256,6 +262,12 @@ func RenderSnapshot(root interface{}, cfg Config) string {
 		}
 		if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
 			m.KeyMode = ui.KeyMode(cfg.KeyMode)
+		}
+		if cfg.SplitPreview != "" {
+			m.SplitPreviewMode = cfg.SplitPreview
+		}
+		if cfg.SplitRatio > 0 {
+			m.SplitLeftRatio = cfg.SplitRatio
 		}
 	}
 

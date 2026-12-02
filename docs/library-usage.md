@@ -242,11 +242,12 @@ Render a deterministic full-screen TUI frame (including scripted startup keys) w
 ```go
 root, _ := core.LoadObject(mySlice) // always normalize typed Go slices via LoadObject first
 cfg := tui.DefaultConfig()
-cfg.Width = 92
+cfg.Width = 120
 cfg.Height = 24
 cfg.ThemeName = "midnight"
+cfg.SplitPreview = tui.SplitPreviewAuto // "auto" (default), "always", or "off"; optional cfg.SplitRatio (0.2..0.8)
 cfg.DisplaySchema = displaySchema
-cfg.StartKeys = []string{"j", "<Enter>"}
+cfg.StartKeys = []string{"j", "<Tab>", "<PgDn>"}
 
 frame := tui.RenderSnapshot(root, cfg)
 fmt.Print(frame)

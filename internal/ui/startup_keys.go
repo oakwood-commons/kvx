@@ -134,6 +134,12 @@ func keyMsgsFromToken(token string) ([]tea.KeyPressMsg, bool) {
 			return []tea.KeyPressMsg{{Code: tea.KeyEnter}}, true
 		case "tab":
 			return []tea.KeyPressMsg{{Code: tea.KeyTab}}, true
+		case "s-tab", "shift+tab", "backtab":
+			return []tea.KeyPressMsg{{Code: tea.KeyTab, Mod: tea.ModShift}}, true
+		case "pgup", "pageup":
+			return []tea.KeyPressMsg{{Code: tea.KeyPgUp}}, true
+		case "pgdn", "pagedown":
+			return []tea.KeyPressMsg{{Code: tea.KeyPgDown}}, true
 		case "space":
 			return []tea.KeyPressMsg{{Code: ' ', Text: " "}}, true
 		case "bs", "backspace":

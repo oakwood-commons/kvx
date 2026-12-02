@@ -102,9 +102,11 @@ func main() {
 	//   go run ./examples/display_schema
 	//
 	// The TUI will show a card list with title, subtitle, and badges
-	// for each provider. Press Right/Enter to see the detail view
-	// with sectioned layout (inline header, description paragraph,
-	// tags, details table, dependencies).
+	// for each provider. On terminals >= 110 columns wide, a side-by-side
+	// master-detail split preview renders the highlighted provider's
+	// sectioned detail card on the right (toggle with s / Alt+s / F7,
+	// switch pane focus to scroll with Tab, return with Esc/h). On narrower
+	// terminals, press Right/Enter to open the full-screen detail view.
 	//
 	// To run as a snapshot (non-interactive):
 	//   go run ./examples/display_schema --snapshot

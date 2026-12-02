@@ -6,8 +6,11 @@ import (
 	"image/color"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 	"golang.org/x/term"
@@ -60,6 +63,7 @@ type RenderStyles struct {
 	StatusColor, StatusError, StatusSuccess, DebugColor lipgloss.Style
 	MaxValueLines                                       int
 	ColumnHints                                         map[string]ColumnHint
+	EscapeControls                                      bool
 }
 
 // CurrentRenderStyles returns a snapshot of the current package-level default
@@ -267,6 +271,43 @@ func StringifyPreserveNewlines(v any) string {
 	}
 }
 
+// EscapeControlChars escapes C0/C1 terminal control characters and invalid
+// UTF-8 byte sequences into visible Go-style escape tokens.
+func EscapeControlChars(s string) string {
+	needsEscape := !utf8.ValidString(s)
+	if !needsEscape {
+		for _, r := range s {
+			if unicode.IsControl(r) {
+				needsEscape = true
+				break
+			}
+		}
+	}
+	if !needsEscape {
+		return s
+	}
+
+	var b strings.Builder
+	b.Grow(len(s) + 8)
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+			i++
+			continue
+		}
+		if unicode.IsControl(r) {
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+			i += size
+			continue
+		}
+		b.WriteRune(r)
+		i += size
+	}
+	return b.String()
+}
+
 // escapeScalarString flattens control characters in scalar strings so table rows stay single-line.
 func escapeScalarString(s string) string {
 	return normalizeScalarString(s, true, false)
@@ -371,7 +412,11 @@ func CalculateNaturalTableWidthWith(rows [][]string, styles RenderStyles) int {
 
 	for _, row := range rows {
 		if len(row) > 0 {
-			w := lipgloss.Width(row[0])
+			displayKey := row[0]
+			if styles.EscapeControls {
+				displayKey = EscapeControlChars(displayKey)
+			}
+			w := lipgloss.Width(displayKey)
 			if w > maxKeyWidth {
 				maxKeyWidth = w
 			}
@@ -447,7 +492,11 @@ func RenderTableFitContentWith(rows [][]string, noColor bool, maxWidth int, colu
 
 	for _, row := range rows {
 		if len(row) > 0 {
-			w := lipgloss.Width(row[0])
+			displayKey := row[0]
+			if styles.EscapeControls {
+				displayKey = EscapeControlChars(displayKey)
+			}
+			w := lipgloss.Width(displayKey)
 			if w > maxKeyWidth {
 				maxKeyWidth = w
 			}
@@ -524,7 +573,11 @@ func RenderTableFitContentWith(rows [][]string, noColor bool, maxWidth int, colu
 		if len(styles.ColumnHints) > 0 {
 			hint = styles.ColumnHints[key]
 		}
-		keyStr := padRight(truncate(key, keyWidth), keyWidth)
+		displayKey := key
+		if styles.EscapeControls {
+			displayKey = EscapeControlChars(displayKey)
+		}
+		keyStr := padRight(truncate(displayKey, keyWidth), keyWidth)
 		renderMultilineRowWithHint(&b, keyStr, val, hint, keyWidth, valueWidth, noColor, sep, styles)
 	}
 
@@ -594,7 +647,11 @@ func RenderTableWith(node any, noColor bool, keyColWidth, valueColWidth int, col
 			if len(styles.ColumnHints) > 0 {
 				hint = styles.ColumnHints[k]
 			}
-			keyStr := padRight(truncate(k, keyWidth), keyWidth)
+			displayKey := k
+			if styles.EscapeControls {
+				displayKey = EscapeControlChars(displayKey)
+			}
+			keyStr := padRight(truncate(displayKey, keyWidth), keyWidth)
 			valRaw := StringifyPreserveNewlines(v)
 			renderMultilineRowWithHint(&b, keyStr, valRaw, hint, keyWidth, valueWidth, noColor, sep, styles)
 		}
@@ -681,7 +738,11 @@ func RenderRowsWith(rows [][]string, noColor bool, keyColWidth, valueColWidth in
 		if len(row) > 1 {
 			val = row[1]
 		}
-		keyStr := padRight(truncate(key, keyWidth), keyWidth)
+		displayKey := key
+		if styles.EscapeControls {
+			displayKey = EscapeControlChars(displayKey)
+		}
+		keyStr := padRight(truncate(displayKey, keyWidth), keyWidth)
 		renderMultilineRowWith(&b, keyStr, val, keyWidth, valueWidth, noColor, sep, styles)
 	}
 
@@ -702,10 +763,17 @@ func naturalValueWidth(val string) int {
 // and reads no global state.
 func naturalValueWidthWith(val string, styles RenderStyles) int {
 	if styles.MaxValueLines == 0 {
-		return lipgloss.Width(escapeScalarString(val))
+		flat := escapeScalarString(val)
+		if styles.EscapeControls {
+			flat = EscapeControlChars(flat)
+		}
+		return lipgloss.Width(flat)
 	}
 	best := 0
 	for _, line := range strings.Split(val, "\n") {
+		if styles.EscapeControls {
+			line = EscapeControlChars(line)
+		}
 		if w := lipgloss.Width(line); w > best {
 			best = w
 		}
@@ -753,6 +821,9 @@ func renderMultilineRowWith(b *strings.Builder, keyStr, valRaw string, keyWidth,
 func renderMultilineRowWithHint(b *strings.Builder, keyStr, valRaw string, hint ColumnHint, keyWidth, valueWidth int, noColor bool, sep string, styles RenderStyles) {
 	if hint.Format != "" {
 		formatted := FormatSemanticValue(escapeScalarString(valRaw), hint, noColor)
+		if styles.EscapeControls {
+			formatted = EscapeControlChars(formatted)
+		}
 		valFlat := padRight(truncate(formatted, valueWidth), valueWidth)
 		k := keyStr
 		if !noColor {
@@ -765,7 +836,11 @@ func renderMultilineRowWithHint(b *strings.Builder, keyStr, valRaw string, hint 
 
 	// When multi-line rendering is disabled (maxValueLines == 0), flatten to single line.
 	if styles.MaxValueLines == 0 {
-		valFlat := padRight(truncate(escapeScalarString(valRaw), valueWidth), valueWidth)
+		flat := escapeScalarString(valRaw)
+		if styles.EscapeControls {
+			flat = EscapeControlChars(flat)
+		}
+		valFlat := padRight(truncate(flat, valueWidth), valueWidth)
 		k := keyStr
 		if !noColor {
 			k = styles.Key.Render(k)
@@ -794,6 +869,9 @@ func renderMultilineRowWithHint(b *strings.Builder, keyStr, valRaw string, hint 
 			k = keyStr
 		} else {
 			k = padRight("", keyWidth)
+		}
+		if styles.EscapeControls {
+			line = EscapeControlChars(line)
 		}
 		v := padRight(truncate(line, valueWidth), valueWidth)
 		if !noColor {

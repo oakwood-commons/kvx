@@ -18,8 +18,8 @@ Interactive terminal UI, schema-driven explorer, and [CEL](https://cel.dev/) que
 
 ## Highlights
 
-- **Interactive TUI (`-i`)**: Navigate deeply nested trees (`j`/`k`/`l`/`h`), filter keys as you type, run deep recursive searches (`/`), copy highlighted CEL paths immediately with `y` (`Alt+w` / `F5`), or copy values with `Y` (`Alt+W`) as raw scalars or pretty-printed JSON.
-- **Schema-Driven Views (`--schema`)**: Render arrays and objects as scrollable Card Lists (`x-kvx-list`), Sectioned Detail views (`x-kvx-detail` with newline-preserving paragraphs and typed-slice pill badges), or Async Waiting Screens (`x-kvx-status` with hotkeys and masked inline input), and press `v` (`Alt+v` / `F2`) on any schema view to toggle the raw table.
+- **Interactive TUI (`-i`)**: Navigate deeply nested trees (`j`/`k`/`l`/`h`), browse side-by-side Master-Detail Split Previews (`s` / `Alt+s` / `F7` + `Tab` pane focus), filter keys as you type, run deep recursive searches (`/`), copy highlighted CEL paths immediately with `y` (`Alt+w` / `F5`), or copy values with `Y` (`Alt+W`) as raw scalars or pretty-printed JSON.
+- **Schema-Driven Views (`--schema`)**: Render arrays and objects as scrollable Card Lists (`x-kvx-list`), Sectioned Detail views (`x-kvx-detail` with newline-preserving paragraphs, typed-slice pill badges, and automatic side-by-side split preview on wide `>= 110`-column terminals), or Async Waiting Screens (`x-kvx-status` with hotkeys and masked inline input), and press `v` (`Alt+v` / `F2`) on any schema view to toggle the raw table.
 - **JWT & Nested String Decoding**: Auto-detect 6 input formats including `Bearer` JWT tokens, press `Enter` on any serialized JSON/YAML/TOML/NDJSON/JWT string leaf to expand it in place, or pass `--auto-decode lazy|eager` on the CLI.
 - **Structural Diff (`kvx diff` & `pkg/diff`)**: Compare across formats (`kvx diff a.yaml b.json`), match object arrays by identity (`--array-key name`), diff inside decoded JWT/JSON leaves (`--auto-decode eager`), gate CI pipelines with `--exit-code`, or explore side-by-side `Before | After` panes interactively (`-i`).
 - **CEL Querying & Function Palette**: Filter lists per item with `-w/--where`, transform data with `-e/--expression` or `:` in the TUI, accept inline ghost completions, and browse categorized CEL functions via `Ctrl+Space`.
@@ -151,6 +151,8 @@ Select your preferred keymap with `--keymap vim|emacs|function` (or `ui.features
 | Ascend to parent | `h` (`Left`) | `Ctrl+B` | `Left` |
 | Top / bottom | `gg` / `G` | `Alt+<` / `Alt+>` | `Home` / `End` |
 | Toggle schema view vs raw table | `v` | `Alt+v` | `F2` |
+| Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
+| Switch left / right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
 | Deep search (`keys` + `values`) | `/` (`n` / `N`) | `Ctrl+S` | `F3` |
 | Filter map keys | `f` | `Ctrl+L` | `F4` |
 | Copy path / Copy value | `y` / `Y` | `Alt+w` / `Alt+W` | `F5` / *(unbound)* |

@@ -22,16 +22,17 @@ type PanelLayoutInput interface {
 // PanelLayoutState captures the panel layout inputs without shell update logic.
 // This allows other models to drive the same layout while sharing rendering logic.
 type PanelLayoutState struct {
-	WinWidth       int
-	WinHeight      int
-	NoColor        bool
-	SnapshotHeader bool
-	DebugEnabled   bool
-	AllowEditInput bool
-	HideCopy       bool // Hide both copy path (y) and copy value (Y) from the footer
-	ShowViewToggle bool // Show the schema<->raw view toggle in the footer
-	HideFooter     bool // Hide the footer bar (for non-interactive display)
-	KeyMode        KeyMode
+	WinWidth        int
+	WinHeight       int
+	NoColor         bool
+	SnapshotHeader  bool
+	DebugEnabled    bool
+	AllowEditInput  bool
+	HideCopy        bool // Hide both copy path (y) and copy value (Y) from the footer
+	ShowViewToggle  bool // Show the schema<->raw view toggle in the footer
+	ShowSplitToggle bool // Show the split preview toggle in the footer
+	HideFooter      bool // Hide the footer bar (for non-interactive display)
+	KeyMode         KeyMode
 
 	HelpVisible bool
 	HelpTitle   string
@@ -73,32 +74,54 @@ type PanelLayoutState struct {
 	CustomFooterLabel string
 	// CustomFooter replaces the default footer bar when set (e.g. status view action bar).
 	CustomFooter string
+
+	// Master-detail split preview pane state (splitting only the main data panel region).
+	SplitActive           bool
+	SplitLeftRatio        float64
+	SplitFocusedRight     bool
+	SplitRightTitle       string
+	SplitRightContent     string
+	SplitRightFooterLeft  string
+	SplitRightFooterLabel string
 }
 
-// RenderPanelLayout renders the panel layout using precomputed state.
-func RenderPanelLayout(state PanelLayoutState) string {
-	if state.WinWidth <= 0 {
-		state.WinWidth = 80
+type panelLayoutMetrics struct {
+	winWidth          int
+	winHeight         int
+	panelWidth        int
+	bottomHeight      int
+	statusPanelWidth  int
+	statusPanelHeight int
+	inputPanelHeight  int
+	infoPanelHeight   int
+	helpPanelHeight   int
+	dataPanelHeight   int
+	helpContent       string
+	infoContent       string
+}
+
+func computePanelLayoutMetrics(state PanelLayoutState) panelLayoutMetrics {
+	winW := state.WinWidth
+	winH := state.WinHeight
+	if winW <= 0 {
+		winW = 80
 	}
-	if state.WinHeight <= 0 {
-		state.WinHeight = 24
+	if winH <= 0 {
+		winH = 24
 	}
-	// Clamp to a minimal canvas to avoid negative layouts
-	if state.WinHeight < 6 {
-		state.WinHeight = 6
+	if winH < 6 {
+		winH = 6
 	}
-	if state.WinWidth < 4 {
-		state.WinWidth = 4
+	if winW < 4 {
+		winW = 4
 	}
 
-	// Layout: optional info popup, data panel (bordered), optional help panel, status panel (borderless), optional input, footer.
 	bottomHeight := 1
-	statusPanelWidth := state.WinWidth
+	statusPanelWidth := winW
 	if statusPanelWidth < 1 {
 		statusPanelWidth = 1
 	}
 	statusPanelHeight := 0
-	// Show status panel in normal mode, or in snapshot mode if there's non-error info (like function help)
 	showStatusPanel := !state.SnapshotHeader || (strings.TrimSpace(state.InfoMessage) != "" && !state.InfoError)
 	if showStatusPanel {
 		wrappedInfo := wrapPlainText(strings.TrimRight(state.InfoMessage, "\n"), statusPanelWidth)
@@ -113,9 +136,9 @@ func RenderPanelLayout(state PanelLayoutState) string {
 	}
 	inputPanelHeight := 0
 	if state.InputVisible {
-		inputPanelHeight = 3 // border + single-line content
+		inputPanelHeight = 3
 	}
-	panelWidth := state.WinWidth
+	panelWidth := winW
 	if panelWidth < 4 {
 		panelWidth = 4
 	}
@@ -139,7 +162,7 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		infoContent = renderHelpMarkdown(infoContent, panelWidth-2, state.NoColor)
 	}
 
-	mainHeight := state.WinHeight - bottomHeight - statusPanelHeight - inputPanelHeight
+	mainHeight := winH - bottomHeight - statusPanelHeight - inputPanelHeight
 	if mainHeight < 3 {
 		mainHeight = 3
 	}
@@ -165,7 +188,7 @@ func RenderPanelLayout(state PanelLayoutState) string {
 	helpPanelHeight := 0
 	if state.HelpVisible {
 		helpLines := len(strings.Split(helpContent, "\n"))
-		helpPanelHeight = helpLines + 2 // borders + content
+		helpPanelHeight = helpLines + 2
 		if helpPanelHeight > remainingHeight-minDataPanelHeight {
 			helpPanelHeight = intMax(3, remainingHeight-minDataPanelHeight)
 		}
@@ -178,24 +201,71 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		dataPanelHeight = minDataPanelHeight
 	}
 
+	return panelLayoutMetrics{
+		winWidth:          winW,
+		winHeight:         winH,
+		panelWidth:        panelWidth,
+		bottomHeight:      bottomHeight,
+		statusPanelWidth:  statusPanelWidth,
+		statusPanelHeight: statusPanelHeight,
+		inputPanelHeight:  inputPanelHeight,
+		infoPanelHeight:   infoPanelHeight,
+		helpPanelHeight:   helpPanelHeight,
+		dataPanelHeight:   dataPanelHeight,
+		helpContent:       helpContent,
+		infoContent:       infoContent,
+	}
+}
+
+// RenderPanelLayout renders the panel layout using precomputed state.
+func RenderPanelLayout(state PanelLayoutState) string {
+	metrics := computePanelLayoutMetrics(state)
+	state.WinWidth = metrics.winWidth
+	state.WinHeight = metrics.winHeight
+	statusPanelWidth := metrics.statusPanelWidth
+	statusPanelHeight := metrics.statusPanelHeight
+	inputPanelHeight := metrics.inputPanelHeight
+	panelWidth := metrics.panelWidth
+	helpContent := metrics.helpContent
+	infoContent := metrics.infoContent
+	infoPanelHeight := metrics.infoPanelHeight
+	helpPanelHeight := metrics.helpPanelHeight
+	dataPanelHeight := metrics.dataPanelHeight
+
 	th := CurrentTheme()
 	panelBorder := borderForTheme(th)
 	highlightRows := true
 
-	// Render a table of the root data for the first panel (clamped to panel width)
+	leftPaneWidth := panelWidth
+	rightPaneWidth := 0
+	splitActive := state.SplitActive && panelWidth >= DefaultSplitMinWidth
+	if splitActive {
+		leftPaneWidth, rightPaneWidth = computeSplitPaneWidths(panelWidth, state.SplitLeftRatio)
+		if leftPaneWidth < MinSplitPaneWidth || rightPaneWidth < MinSplitPaneWidth {
+			splitActive = false
+			leftPaneWidth = panelWidth
+			rightPaneWidth = 0
+		}
+	}
+
+	// Render a table of the root data for the left/main panel (clamped to pane width)
 	keyColWidth := state.KeyColWidth
 	if keyColWidth <= 0 {
 		keyColWidth = DefaultKeyColWidth
 	}
 	// Reserve the separator width (2 spaces) between columns to align with formatter.RenderTable
-	availableForValues := panelWidth - keyColWidth - 4 // allow space for padding without wrapping
+	availableForValues := leftPaneWidth - keyColWidth - 4 // allow space for padding without wrapping
 	if availableForValues < 10 {
 		// Narrow layouts: shrink key column to leave room for values
-		keyColWidth = panelWidth / 2
+		keyColWidth = leftPaneWidth / 2
 		if keyColWidth < 8 {
 			keyColWidth = 8
 		}
-		availableForValues = panelWidth - keyColWidth - 2
+		if splitActive {
+			availableForValues = leftPaneWidth - keyColWidth - 4
+		} else {
+			availableForValues = leftPaneWidth - keyColWidth - 2
+		}
 	}
 	if availableForValues < 10 {
 		availableForValues = 10
@@ -209,7 +279,7 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		selectedRow = rowCount - 1
 	}
 
-	innerPanelWidth := panelWidth - 2
+	innerPanelWidth := leftPaneWidth - 2
 	if innerPanelWidth < 1 {
 		innerPanelWidth = 1
 	}
@@ -228,7 +298,7 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		var windowSelected int
 		tableText, windowSelected = windowTable(tableText, selectedRow, dataPanelHeight-2)
 		if highlightRows {
-			tableText = highlightTableRow(tableText, windowSelected, panelWidth-2, state.NoColor)
+			tableText = highlightTableRow(tableText, windowSelected, leftPaneWidth-2, state.NoColor)
 		}
 		// Clamp after highlighting to ensure ANSI codes don't trigger wrapping
 		tableText = clampANSITextWidth(tableText, innerPanelWidth+2)
@@ -256,7 +326,7 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		var windowSelected int
 		tableText, windowSelected = windowTable(tableText, selectedRow, dataPanelHeight-2)
 		if highlightRows {
-			tableText = highlightTableRow(tableText, windowSelected, panelWidth-2, state.NoColor)
+			tableText = highlightTableRow(tableText, windowSelected, leftPaneWidth-2, state.NoColor)
 		}
 		// Final clamp after highlighting so ANSI styling cannot cause wrapping
 		tableText = clampANSITextWidth(tableText, innerPanelWidth+2)
@@ -269,31 +339,81 @@ func RenderPanelLayout(state PanelLayoutState) string {
 	if dataPanelTitle == "" {
 		dataPanelTitle = "kvx"
 	}
-	dataPanel := strings.TrimRight(panelWithTitle(dataPanelTitle, tableText, panelWidth, dataPanelHeight, panelBorder, state.NoColor), "\n")
-	pathLabel := state.PathLabel
-	if state.CustomFooterLabel != "" {
-		// Custom view mode (list/detail) provides its own footer label
-		dataPanel = addBottomLabel(dataPanel, strings.TrimSpace(pathLabel)+" ", state.CustomFooterLabel, state.WinWidth)
-	} else if totalRows > 0 {
-		selectedDisplay := selectedRow + 1
-		if selectedDisplay < 1 {
-			selectedDisplay = 1
+
+	leftBorderColor := th.SeparatorColor
+	rightBorderColor := th.SeparatorColor
+	if splitActive {
+		if state.SplitFocusedRight {
+			rightBorderColor = th.HeaderFG
+		} else {
+			leftBorderColor = th.HeaderFG
 		}
-		if selectedDisplay > totalRows {
-			selectedDisplay = totalRows
-		}
-		// Include node type in the label (e.g., "map: 1/10")
-		typeStr := ""
-		if state.Node != nil {
-			typeStr = nodeTypeLabel(state.Node)
-			if typeStr != "" && typeStr != "any" {
-				typeStr += ": "
-			} else {
-				typeStr = ""
+	}
+
+	var dataPanel string
+	if splitActive {
+		leftPanel := strings.TrimRight(panelWithTitleAndBorderColor(dataPanelTitle, tableText, leftPaneWidth, dataPanelHeight, panelBorder, leftBorderColor, state.NoColor), "\n")
+		pathLabel := state.PathLabel
+		if state.CustomFooterLabel != "" {
+			leftPanel = addBottomLabelWithBorderColor(leftPanel, strings.TrimSpace(pathLabel)+" ", state.CustomFooterLabel, leftPaneWidth, leftBorderColor)
+		} else if totalRows > 0 {
+			selectedDisplay := selectedRow + 1
+			if selectedDisplay < 1 {
+				selectedDisplay = 1
 			}
+			if selectedDisplay > totalRows {
+				selectedDisplay = totalRows
+			}
+			typeStr := ""
+			if state.Node != nil {
+				typeStr = nodeTypeLabel(state.Node)
+				if typeStr != "" && typeStr != "any" {
+					typeStr += ": "
+				} else {
+					typeStr = ""
+				}
+			}
+			label := fmt.Sprintf("%s%d/%d", typeStr, selectedDisplay, totalRows)
+			leftPanel = addBottomLabelWithBorderColor(leftPanel, strings.TrimSpace(pathLabel)+" ", label, leftPaneWidth, leftBorderColor)
 		}
-		label := fmt.Sprintf("%s%d/%d", typeStr, selectedDisplay, totalRows)
-		dataPanel = addBottomLabel(dataPanel, strings.TrimSpace(pathLabel)+" ", label, state.WinWidth)
+
+		rightTitle := strings.TrimSpace(state.SplitRightTitle)
+		if rightTitle == "" {
+			rightTitle = "Preview"
+		}
+		rightContent := clampANSITextHeight(state.SplitRightContent, dataPanelHeight-2)
+		rightPanel := strings.TrimRight(panelWithTitleAndBorderColor(rightTitle, rightContent, rightPaneWidth, dataPanelHeight, panelBorder, rightBorderColor, state.NoColor), "\n")
+		if state.SplitRightFooterLeft != "" || state.SplitRightFooterLabel != "" {
+			rightPanel = addBottomLabelWithBorderColor(rightPanel, state.SplitRightFooterLeft, state.SplitRightFooterLabel, rightPaneWidth, rightBorderColor)
+		}
+		dataPanel = strings.TrimRight(lipgloss.JoinHorizontal(lipgloss.Top, leftPanel, rightPanel), "\n")
+	} else {
+		dataPanel = strings.TrimRight(panelWithTitle(dataPanelTitle, tableText, panelWidth, dataPanelHeight, panelBorder, state.NoColor), "\n")
+		pathLabel := state.PathLabel
+		if state.CustomFooterLabel != "" {
+			// Custom view mode (list/detail) provides its own footer label
+			dataPanel = addBottomLabel(dataPanel, strings.TrimSpace(pathLabel)+" ", state.CustomFooterLabel, state.WinWidth)
+		} else if totalRows > 0 {
+			selectedDisplay := selectedRow + 1
+			if selectedDisplay < 1 {
+				selectedDisplay = 1
+			}
+			if selectedDisplay > totalRows {
+				selectedDisplay = totalRows
+			}
+			// Include node type in the label (e.g., "map: 1/10")
+			typeStr := ""
+			if state.Node != nil {
+				typeStr = nodeTypeLabel(state.Node)
+				if typeStr != "" && typeStr != "any" {
+					typeStr += ": "
+				} else {
+					typeStr = ""
+				}
+			}
+			label := fmt.Sprintf("%s%d/%d", typeStr, selectedDisplay, totalRows)
+			dataPanel = addBottomLabel(dataPanel, strings.TrimSpace(pathLabel)+" ", label, state.WinWidth)
+		}
 	}
 
 	helpPanel := ""
@@ -504,7 +624,14 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		return strings.Join(lines, "\n")
 	}
 
-	dataPanel = normalizePanel(dataPanel, dataPanelHeight)
+	if !splitActive {
+		dataPanel = normalizePanel(dataPanel, dataPanelHeight)
+	} else if dataPanelHeight > 0 {
+		splitLines := strings.Split(strings.TrimRight(dataPanel, "\n"), "\n")
+		if len(splitLines) > dataPanelHeight {
+			dataPanel = strings.Join(splitLines[:dataPanelHeight], "\n")
+		}
+	}
 	helpPanel = normalizePanel(helpPanel, helpPanelHeight)
 	infoPanel = normalizePanel(infoPanel, infoPanelHeight)
 	// Status panel is borderless; ensure content is trimmed and optional.
@@ -546,7 +673,7 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		if state.CustomFooter != "" {
 			leftFooter = state.CustomFooter
 		} else {
-			leftFooter = renderFooter(state.NoColor, state.AllowEditInput, state.HideCopy, state.ShowViewToggle, state.ExprMode, bottomWidth, state.KeyMode)
+			leftFooter = renderFooterWithSplit(state.NoColor, state.AllowEditInput, state.HideCopy, state.ShowViewToggle, state.ShowSplitToggle, state.ExprMode, bottomWidth, state.KeyMode)
 		}
 		if strings.TrimSpace(leftFooter) == "" {
 			leftFooter = "F1 help"

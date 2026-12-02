@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image/color"
 	"os"
 	"regexp"
 	"strings"
@@ -688,14 +689,22 @@ func leftTruncateANSI(s string, maxWidth int) string {
 
 // addBottomLabel injects a left-justified path and right-aligned label into the bottom border of a bordered panel.
 func addBottomLabel(panel string, leftText string, label string, targetWidth int) string {
+	return addBottomLabelWithBorderColor(panel, leftText, label, targetWidth, CurrentTheme().SeparatorColor)
+}
+
+// addBottomLabelWithBorderColor injects a left-justified path and right-aligned label into the bottom border using borderColor.
+func addBottomLabelWithBorderColor(panel string, leftText string, label string, targetWidth int, borderColor color.Color) string {
 	if strings.TrimSpace(panel) == "" {
 		return panel
 	}
 	th := CurrentTheme()
+	if borderColor == nil {
+		borderColor = th.SeparatorColor
+	}
 	border := borderForTheme(th)
 	leftStyle := lipgloss.NewStyle().Foreground(th.StatusColor)
 	rightStyle := lipgloss.NewStyle().Foreground(th.StatusSuccess)
-	borderStyle := lipgloss.NewStyle().Foreground(th.SeparatorColor)
+	borderStyle := lipgloss.NewStyle().Foreground(borderColor)
 
 	lines := strings.Split(strings.TrimRight(panel, "\n"), "\n")
 	if len(lines) == 0 {
@@ -721,17 +730,21 @@ func addBottomLabel(panel string, leftText string, label string, targetWidth int
 	}
 
 	inner := width - runewidth.StringWidth(leftCorner) - runewidth.StringWidth(rightCorner)
-	left := strings.TrimSpace(leftText)
+	left := strings.TrimSpace(escapeDiffControlChars(leftText))
 	if left != "" {
 		left = " " + left + " "
 	}
-	right := strings.TrimSpace(label)
+	right := strings.TrimSpace(escapeDiffControlChars(label))
 	if right != "" {
 		right = " " + right + " "
 	}
 
 	leftW := runewidth.StringWidth(left)
 	rightW := runewidth.StringWidth(right)
+	if rightW > inner {
+		right = runewidth.Truncate(right, inner, "")
+		rightW = runewidth.StringWidth(right)
+	}
 	if leftW+rightW > inner {
 		avail := inner - rightW
 		if avail < 0 {
@@ -756,6 +769,11 @@ func addBottomLabel(panel string, leftText string, label string, targetWidth int
 
 // panelWithTitle renders a bordered panel with a title inserted into the top border.
 func panelWithTitle(title string, content string, width int, height int, border lipgloss.Border, noColor bool) string {
+	return panelWithTitleAndBorderColor(title, content, width, height, border, CurrentTheme().SeparatorColor, noColor)
+}
+
+// panelWithTitleAndBorderColor renders a bordered panel with a title inserted into the top border using borderColor.
+func panelWithTitleAndBorderColor(title string, content string, width int, height int, border lipgloss.Border, borderColor color.Color, noColor bool) string {
 	if width < 4 {
 		width = 4
 	}
@@ -764,9 +782,12 @@ func panelWithTitle(title string, content string, width int, height int, border 
 	}
 
 	th := CurrentTheme()
+	if borderColor == nil {
+		borderColor = th.SeparatorColor
+	}
 	borderStyle := lipgloss.NewStyle().Border(border)
 	if !noColor {
-		borderStyle = borderStyle.BorderForeground(th.SeparatorColor)
+		borderStyle = borderStyle.BorderForeground(borderColor)
 	}
 
 	// Manually pad content to exact height without using lipgloss .Height()
@@ -818,7 +839,8 @@ func panelWithTitle(title string, content string, width int, height int, border 
 	}
 
 	// Build new top border with a centered title: "┌─ Title ─────┐"
-	titleWithSpace := " " + title + " "
+	cleanTitle := escapeDiffControlChars(title)
+	titleWithSpace := " " + cleanTitle + " "
 
 	plainTopWidth := runewidth.StringWidth(plainTop)
 	leftWidth := runewidth.StringWidth(topLeft)
@@ -855,7 +877,6 @@ func panelWithTitle(title string, content string, width int, height int, border 
 	}
 	rightPad := titleInnerWidth - leftPad - titleWidth
 
-	borderColor := th.SeparatorColor
 	borderPaint := lipgloss.NewStyle().Foreground(borderColor).Render
 	titlePaint := lipgloss.NewStyle().Foreground(th.HeaderFG).Bold(true).Render
 	newTopBorder := borderPaint(topLeft) + borderPaint(repeatToWidth(border.Top, leftPad)) + titlePaint(string(trimmed)) + borderPaint(repeatToWidth(border.Top, rightPad)) + borderPaint(topRight)

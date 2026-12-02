@@ -61,6 +61,8 @@ ui:
     # mouse_enabled: false  # Enable mouse support for clicking/selecting
     # keyboard_shortcuts: true  # Enable keyboard shortcuts
     # auto_complete: true  # Enable auto-completion
+  # Master-detail split preview mode: auto (default, >= 110 cols on list/object-array), always (>= 90 cols), or off
+  split_preview: auto
   # Intellisense settings for expression mode
   intellisense:
     max_suggestions: 10  # Maximum number of suggestions to show in status panel
@@ -684,6 +686,15 @@ ui:
         function: f2
         vim: "v"
         emacs: alt+v
+
+    split_toggle:
+      label: split
+      enabled: true
+      help_text: Toggle master-detail split preview
+      keys:
+        function: f7
+        vim: "s"
+        emacs: alt+s
 
     expr:
       label: expr

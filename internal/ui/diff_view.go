@@ -7,8 +7,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -399,6 +397,8 @@ func resolveDiffMenuKeyAction(keyStr string) VimAction {
 		return VimActionFilter
 	case "view_toggle":
 		return VimActionToggleView
+	case "split_toggle":
+		return VimActionToggleSplit
 	case "quit":
 		return VimActionQuit
 	case "help":
@@ -496,6 +496,8 @@ func (m *Model) handleDiffViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, m, nil
 	case VimActionToggleView:
 		return true, m, menuActionToggleView(m)
+	case VimActionToggleSplit:
+		return true, m, nil
 	case VimActionSearch:
 		m.ListPanelMode = ListPanelModeSearch
 		m.AdvancedSearchActive = true
@@ -1171,36 +1173,5 @@ func formatDiffPaneLines(val any, present bool) []string {
 }
 
 func escapeDiffControlChars(s string) string {
-	needsEscape := !utf8.ValidString(s)
-	if !needsEscape {
-		for _, r := range s {
-			if unicode.IsControl(r) {
-				needsEscape = true
-				break
-			}
-		}
-	}
-	if !needsEscape {
-		return s
-	}
-
-	var b strings.Builder
-	b.Grow(len(s) + 8)
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && size == 1 {
-			fmt.Fprintf(&b, "\\x%02x", s[i])
-			i++
-			continue
-		}
-		if unicode.IsControl(r) {
-			q := strconv.QuoteRune(r)
-			b.WriteString(q[1 : len(q)-1])
-			i += size
-			continue
-		}
-		b.WriteRune(r)
-		i += size
-	}
-	return b.String()
+	return formatter.EscapeControlChars(s)
 }

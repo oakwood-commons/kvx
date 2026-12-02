@@ -55,6 +55,13 @@ const (
 	DoneBehaviorWaitForKey     = ui.DoneBehaviorWaitForKey
 )
 
+// SplitPreview mode constants for ListDisplayConfig and Config.
+const (
+	SplitPreviewAuto   = ui.SplitPreviewAuto
+	SplitPreviewAlways = ui.SplitPreviewAlways
+	SplitPreviewOff    = ui.SplitPreviewOff
+)
+
 // Layout constants for DetailSection.
 const (
 	DisplaySchemaLayoutInline    = ui.DisplayLayoutInline
@@ -97,6 +104,18 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 	var ds DisplaySchema
 	if err := json.Unmarshal(data, &ds); err != nil {
 		return nil, fmt.Errorf("invalid display schema: %w", err)
+	}
+
+	if listRaw, ok := probe["list"].(map[string]any); ok {
+		if v, exists := listRaw["splitRatio"]; exists && v != nil {
+			f, ok := toFloat64(v)
+			if !ok {
+				return nil, fmt.Errorf("display schema: list.splitRatio must be a finite number, got %T", v)
+			}
+			if f < 0.2 || f > 0.8 {
+				return nil, fmt.Errorf("display schema: list.splitRatio must be between 0.2 and 0.8 (got %v)", f)
+			}
+		}
 	}
 
 	// Parse x-kvx-status from the raw map (not in the base struct JSON tags)
@@ -184,6 +203,23 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		}
 		if v, ok := listRaw["arrayStyle"].(string); ok {
 			list.ArrayStyle = v
+		}
+		if v, exists := listRaw["splitPreview"]; exists && v != nil {
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("display schema: list.splitPreview must be a string, got %T", v)
+			}
+			list.SplitPreview = s
+		}
+		if v, exists := listRaw["splitRatio"]; exists && v != nil {
+			f, ok := toFloat64(v)
+			if !ok {
+				return nil, fmt.Errorf("display schema: list.splitRatio must be a finite number, got %T", v)
+			}
+			if f < 0.2 || f > 0.8 {
+				return nil, fmt.Errorf("display schema: list.splitRatio must be between 0.2 and 0.8 (got %v)", f)
+			}
+			list.SplitRatio = f
 		}
 		ds.List = list
 	}
@@ -458,8 +494,21 @@ func parseNonNegativeSchemaInt(field string, v any) (int, error) {
 
 // validateDisplaySchema checks that a display schema has the minimum required fields.
 func validateDisplaySchema(ds *DisplaySchema) error {
-	if ds.List != nil && ds.List.TitleField == "" {
-		return fmt.Errorf("display schema: list.titleField is required")
+	if ds.List != nil {
+		if ds.List.TitleField == "" {
+			return fmt.Errorf("display schema: list.titleField is required")
+		}
+		switch ds.List.SplitPreview {
+		case "", SplitPreviewAuto, SplitPreviewAlways, SplitPreviewOff:
+			// valid
+		default:
+			return fmt.Errorf("display schema: list.splitPreview: unknown mode %q (expected %q, %q, or %q)", ds.List.SplitPreview, SplitPreviewAuto, SplitPreviewAlways, SplitPreviewOff)
+		}
+		if ds.List.SplitRatio != 0 {
+			if math.IsNaN(ds.List.SplitRatio) || math.IsInf(ds.List.SplitRatio, 0) || ds.List.SplitRatio < 0.2 || ds.List.SplitRatio > 0.8 {
+				return fmt.Errorf("display schema: list.splitRatio must be between 0.2 and 0.8 (got %v)", ds.List.SplitRatio)
+			}
+		}
 	}
 	if ds.Detail != nil {
 		for i, s := range ds.Detail.Sections {

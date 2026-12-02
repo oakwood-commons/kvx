@@ -419,3 +419,73 @@ func TestSnapshotDetailParagraphPreservesNewlines(t *testing.T) {
 		t.Errorf("expected changelog entries on separate lines, but both appeared on line %d", raceLine)
 	}
 }
+
+func TestSnapshotCLISplitPreviewToggleScrollAndNarrow(t *testing.T) {
+	// 1. Wide terminal (120x28) with x-kvx-list + x-kvx-detail auto-activates split preview
+	// and updates right pane immediately when selection moves down ('j').
+	autoSplit := runSnapshotCLI(t, "examples/data/demo_services.json",
+		"--schema", "examples/data/demo_services_schema.json",
+		"--no-color",
+		"--width", "120",
+		"--height", "28",
+		"--press", "j",
+	)
+	if !strings.Contains(autoSplit, "Services") || !strings.Contains(autoSplit, "Auth Token Issuer") {
+		t.Fatalf("expected wide auto-split preview with second service detail, got:\n%s", autoSplit)
+	}
+	splitLines := strings.Split(strings.TrimRight(autoSplit, "\n"), "\n")
+	if len(splitLines) == 0 || strings.Count(splitLines[0], "╭") != 2 {
+		t.Fatalf("expected two side-by-side top borders at width 120, got top line: %q", splitLines[0])
+	}
+
+	// 2. Tab focuses right pane, PgDn scrolls vertically, and Esc returns focus cleanly to left list.
+	scrolled := runSnapshotCLI(t, "examples/display_schema/providers.json",
+		"--schema", "examples/display_schema/provider_schema.json",
+		"--no-color",
+		"--width", "120",
+		"--height", "18",
+		"--press", "<Tab><PgDn>",
+	)
+	if !strings.Contains(scrolled, "Esc: list") || strings.Contains(scrolled, " 1-") {
+		t.Fatalf("expected focused right-pane indicator and advanced scroll after <Tab><PgDn>, got:\n%s", scrolled)
+	}
+
+	returned := runSnapshotCLI(t, "examples/display_schema/providers.json",
+		"--schema", "examples/display_schema/provider_schema.json",
+		"--no-color",
+		"--width", "120",
+		"--height", "18",
+		"--press", "<Tab><PgDn><Esc>j",
+	)
+	if strings.Contains(returned, "Esc: list") || !strings.Contains(returned, "Debug Provider") {
+		t.Fatalf("expected Esc to return focus cleanly to left list and j to select Debug Provider, got:\n%s", returned)
+	}
+
+	// 3. Pressing 's' on a map node toggles live right-hand preview pane.
+	mapSplit := runSnapshotCLI(t, "tests/sample.yaml",
+		"--no-color",
+		"--width", "120",
+		"--height", "24",
+		"--press", "sjj",
+	)
+	mapLines := strings.Split(strings.TrimRight(mapSplit, "\n"), "\n")
+	if len(mapLines) == 0 || strings.Count(mapLines[0], "╭") != 2 {
+		t.Fatalf("expected pressing 's' on map at 120 cols to open split preview, got:\n%s", mapSplit)
+	}
+	if !strings.Contains(mapSplit, "chamomile") {
+		t.Fatalf("expected right pane sub-table preview for _.items, got:\n%s", mapSplit)
+	}
+
+	// 4. Narrow terminal (< 90 cols) degrades gracefully to single-pane without clipped borders.
+	narrow := runSnapshotCLI(t, "examples/data/demo_services.json",
+		"--schema", "examples/data/demo_services_schema.json",
+		"--no-color",
+		"--width", "80",
+		"--height", "24",
+		"--press", "sj",
+	)
+	narrowLines := strings.Split(strings.TrimRight(narrow, "\n"), "\n")
+	if len(narrowLines) == 0 || strings.Count(narrowLines[0], "╭") != 1 {
+		t.Fatalf("expected narrow width 80 to degrade gracefully to single-pane, got:\n%s", narrow)
+	}
+}

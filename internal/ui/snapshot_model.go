@@ -46,6 +46,10 @@ func renderModelLayoutSnapshot(node interface{}, cfg ModelSnapshotConfig) string
 	}
 	m.NoColor = cfg.NoColor
 	m.HelpVisible = cfg.HelpVisible
+	m.SnapshotMode = true
+	if len(cfg.ColumnHints) > 0 && len(m.ColumnHints) == 0 {
+		m.ColumnHints = cfg.ColumnHints
+	}
 	// Disable debouncing in snapshot mode so search results appear immediately
 	m.SearchDebounceMs = 0
 	if cfg.Width > 0 {
@@ -66,6 +70,7 @@ func renderModelLayoutSnapshot(node interface{}, cfg ModelSnapshotConfig) string
 	}
 	// Trigger custom view mode detection (list/detail) now that DisplaySchema may be set.
 	m.updateViewMode(node)
+	m.syncSplitWidthState(m.WinWidth)
 	// Eager auto-decode: recursively decode all serialized scalars at load time
 	if m.AllowDecode && m.AutoDecode == "eager" {
 		m.Root = loader.RecursiveDecode(m.Root)

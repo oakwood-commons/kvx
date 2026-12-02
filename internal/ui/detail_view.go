@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -17,10 +18,37 @@ import (
 
 // DetailRenderConfig holds explicit theme, color, and column-hint settings so
 // detail section renderers never mutate or race on process-global state.
+// Positive MaxCollectionItems / MaxTextLines bound collection and text work for
+// split-pane previews; zero leaves full-screen detail views and static cards unlimited.
 type DetailRenderConfig struct {
-	Theme       Theme
-	NoColor     bool
-	ColumnHints map[string]formatter.ColumnHint
+	Theme              Theme
+	NoColor            bool
+	ColumnHints        map[string]formatter.ColumnHint
+	MaxCollectionItems int
+	MaxTextLines       int
+	EscapeControls     bool
+}
+
+func renderDetailTruncatedNotice(remaining int, noun string, cfg DetailRenderConfig) string {
+	msg := fmt.Sprintf("... (%d more %s)", remaining, noun)
+	if cfg.NoColor {
+		return msg
+	}
+	if cfg.Theme.DebugColor != nil {
+		return lipgloss.NewStyle().Foreground(cfg.Theme.DebugColor).Render(msg)
+	}
+	return msg
+}
+
+func clampPreviewBytes(s string) (string, int) {
+	if len(s) <= maxDecodePreviewBytes {
+		return s, 0
+	}
+	cut := maxDecodePreviewBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut], len(s) - cut
 }
 
 // StaticCardOptions configures unclipped static detail-card rendering.
@@ -130,6 +158,9 @@ func buildDetailSections(obj map[string]any, schema *DisplaySchema, contentWidth
 	var titleText string
 	if schema.Detail.TitleField != "" {
 		titleText = formatter.Stringify(obj[schema.Detail.TitleField])
+		if cfg.EscapeControls {
+			titleText = escapeDiffControlChars(titleText)
+		}
 	}
 
 	hiddenSet := make(map[string]bool, len(schema.Detail.HiddenFields))
@@ -467,8 +498,12 @@ func renderBorderedStaticCard(headerTitle string, sections []renderedSection, wi
 }
 
 func renderDetailSectionWith(obj map[string]interface{}, section DetailSection, width int, hidden map[string]bool, cfg DetailRenderConfig) renderedSection {
+	secTitle := section.Title
+	if cfg.EscapeControls && secTitle != "" {
+		secTitle = escapeDiffControlChars(secTitle)
+	}
 	rs := renderedSection{
-		Title:  section.Title,
+		Title:  secTitle,
 		Layout: section.Layout,
 	}
 
@@ -498,6 +533,79 @@ func renderInlineSection(obj map[string]interface{}, fields []string, width int,
 	return renderInlineSectionWith(obj, fields, width, hidden, DetailRenderConfig{Theme: CurrentTheme()})
 }
 
+func boundInlinePreviewValue(v any, maxItems int, depth int) (any, int) {
+	if v == nil || maxItems <= 0 {
+		return v, 0
+	}
+	if depth > 4 {
+		return "...", 0
+	}
+	switch val := v.(type) {
+	case string:
+		if len(val) > maxDecodePreviewBytes {
+			trimmed, _ := clampPreviewBytes(val)
+			return trimmed, 0
+		}
+		return val, 0
+	case []interface{}:
+		extra := 0
+		limit := len(val)
+		if limit > maxItems {
+			extra += limit - maxItems
+			limit = maxItems
+		}
+		out := make([]interface{}, limit)
+		for i := range limit {
+			elem, subExtra := boundInlinePreviewValue(val[i], maxItems, depth+1)
+			out[i] = elem
+			extra += subExtra
+		}
+		return out, extra
+	default:
+		if m, isMap := coerceDetailMap(v); isMap {
+			extra := 0
+			keys := make([]string, 0, len(m))
+			for k := range m {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			limit := len(keys)
+			if limit > maxItems {
+				extra += limit - maxItems
+				limit = maxItems
+			}
+			out := make(map[string]interface{}, limit)
+			for _, k := range keys[:limit] {
+				elem, subExtra := boundInlinePreviewValue(m[k], maxItems, depth+1)
+				out[k] = elem
+				extra += subExtra
+			}
+			return out, extra
+		}
+		rv := reflect.ValueOf(v)
+		if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) {
+			extra := 0
+			limit := rv.Len()
+			if limit > maxItems {
+				extra += limit - maxItems
+				limit = maxItems
+			}
+			out := make([]interface{}, limit)
+			for i := range limit {
+				elem, subExtra := boundInlinePreviewValue(rv.Index(i).Interface(), maxItems, depth+1)
+				out[i] = elem
+				extra += subExtra
+			}
+			return out, extra
+		}
+		if rv.IsValid() && rv.Kind() == reflect.String && rv.Len() > maxDecodePreviewBytes {
+			trimmed, _ := clampPreviewBytes(rv.String())
+			return trimmed, 0
+		}
+		return v, 0
+	}
+}
+
 func renderInlineSectionWith(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, cfg DetailRenderConfig) []string {
 	type inlinePart struct {
 		raw       string
@@ -506,6 +614,7 @@ func renderInlineSectionWith(obj map[string]interface{}, fields []string, width 
 	}
 
 	var parts []inlinePart
+	extraItems := 0
 	for _, f := range fields {
 		if hidden[f] {
 			continue
@@ -513,6 +622,20 @@ func renderInlineSectionWith(obj map[string]interface{}, fields []string, width 
 		v := obj[f]
 		if v == nil {
 			continue
+		}
+		if cfg.MaxCollectionItems > 0 && len(parts) >= cfg.MaxCollectionItems {
+			extraItems++
+			continue
+		}
+		if cfg.MaxCollectionItems > 0 {
+			bounded, trimmedCount := boundInlinePreviewValue(v, cfg.MaxCollectionItems, 0)
+			v = bounded
+			extraItems += trimmedCount
+		} else if cfg.MaxTextLines > 0 {
+			if str, ok := v.(string); ok && len(str) > maxDecodePreviewBytes {
+				trimmed, _ := clampPreviewBytes(str)
+				v = trimmed
+			}
 		}
 		raw := formatter.Stringify(v)
 		if raw == "" {
@@ -522,6 +645,9 @@ func renderInlineSectionWith(obj map[string]interface{}, fields []string, width 
 		formatted := raw
 		if hint.Format != "" {
 			formatted = formatter.FormatSemanticValue(raw, hint, cfg.NoColor)
+		}
+		if cfg.EscapeControls {
+			formatted = escapeDiffControlChars(formatted)
 		}
 		parts = append(parts, inlinePart{raw: raw, formatted: formatted, hint: hint})
 	}
@@ -535,6 +661,7 @@ func renderInlineSectionWith(obj map[string]interface{}, fields []string, width 
 	}
 	plainLine := strings.Join(plainParts, " · ")
 
+	var out []string
 	if cfg.NoColor {
 		if runewidth.StringWidth(plainLine) > width {
 			if width <= 3 {
@@ -543,24 +670,28 @@ func renderInlineSectionWith(obj map[string]interface{}, fields []string, width 
 				plainLine = runewidth.Truncate(plainLine, width-3, "") + "..."
 			}
 		}
-		return []string{plainLine}
-	}
-
-	styles := formatter.StylesFromColors(TableColorsFromTheme(cfg.Theme))
-	styledParts := make([]string, len(parts))
-	for i, p := range parts {
-		if p.hint.Format != "" {
-			styledParts[i] = formatter.StyleSemanticCell(p.formatted, p.raw, p.hint, false, styles)
-		} else {
-			styledParts[i] = styles.Value.Render(p.formatted)
+		out = []string{plainLine}
+	} else {
+		styles := formatter.StylesFromColors(TableColorsFromTheme(cfg.Theme))
+		styledParts := make([]string, len(parts))
+		for i, p := range parts {
+			if p.hint.Format != "" {
+				styledParts[i] = formatter.StyleSemanticCell(p.formatted, p.raw, p.hint, false, styles)
+			} else {
+				styledParts[i] = styles.Value.Render(p.formatted)
+			}
 		}
+		sep := styles.Separator.Render(" · ")
+		line := strings.Join(styledParts, sep)
+		if runewidth.StringWidth(plainLine) > width {
+			line = clampANSITextWidth(line, width)
+		}
+		out = []string{line}
 	}
-	sep := styles.Separator.Render(" · ")
-	line := strings.Join(styledParts, sep)
-	if runewidth.StringWidth(plainLine) > width {
-		line = clampANSITextWidth(line, width)
+	if extraItems > 0 {
+		out = append(out, renderDetailTruncatedNotice(extraItems, "items", cfg))
 	}
-	return []string{line}
+	return out
 }
 
 // renderParagraphSection renders fields as wrapped text paragraphs.
@@ -600,6 +731,8 @@ func stringifyParagraphValue(v any) string {
 
 func renderParagraphSectionWith(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, cfg DetailRenderConfig) []string {
 	var lines []string
+	extraLines := 0
+	byteTruncated := 0
 	for _, f := range fields {
 		if hidden[f] {
 			continue
@@ -608,50 +741,171 @@ func renderParagraphSectionWith(obj map[string]interface{}, fields []string, wid
 		if v == nil {
 			continue
 		}
+		if cfg.MaxTextLines > 0 {
+			if str, ok := v.(string); ok {
+				trimmed, cutBytes := clampPreviewBytes(str)
+				byteTruncated += cutBytes
+				v = trimmed
+			} else if rv := reflect.ValueOf(v); rv.Kind() == reflect.String {
+				trimmed, cutBytes := clampPreviewBytes(rv.String())
+				byteTruncated += cutBytes
+				v = trimmed
+			}
+		}
 		text := stringifyParagraphValue(v)
 		if text == "" {
 			continue
 		}
-		for _, paragraph := range strings.Split(text, "\n") {
-			lines = append(lines, wrapParagraphWithInlineCode(paragraph, width, cfg)...)
+		paragraphs := strings.Split(text, "\n")
+		for pIdx, paragraph := range paragraphs {
+			if cfg.MaxTextLines > 0 && len(lines) >= cfg.MaxTextLines {
+				extraLines += len(paragraphs) - pIdx
+				break
+			}
+			if cfg.EscapeControls {
+				paragraph = escapeDiffControlChars(paragraph)
+			}
+			if cfg.MaxTextLines > 0 {
+				budget := cfg.MaxTextLines - len(lines)
+				wrapped, remLines := wrapParagraphWithInlineCodeLimited(paragraph, width, cfg, budget)
+				lines = append(lines, wrapped...)
+				extraLines += remLines
+			} else {
+				lines = append(lines, wrapParagraphWithInlineCode(paragraph, width, cfg)...)
+			}
 		}
+	}
+	if extraLines > 0 {
+		lines = append(lines, renderDetailTruncatedNotice(extraLines, "lines", cfg))
+	} else if byteTruncated > 0 {
+		lines = append(lines, renderDetailTruncatedNotice(byteTruncated, "bytes", cfg))
 	}
 	return lines
 }
 
-type inlineSpan struct {
-	text   string
-	isCode bool
+func estimateRemainingWrappedLines(remWidth, lineWidth int) int {
+	if remWidth <= 0 {
+		return 0
+	}
+	if lineWidth < 1 {
+		lineWidth = 1
+	}
+	n := (remWidth + lineWidth - 1) / lineWidth
+	if n < 1 {
+		return 1
+	}
+	return n
 }
 
-type styledWord struct {
-	spans []inlineSpan
-	width int
+func wrapPlainWithHardBreakLimited(text string, width int, maxLines int) ([]string, int) {
+	if width <= 0 || runewidth.StringWidth(text) <= width {
+		return []string{text}, 0
+	}
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return []string{text}, 0
+	}
+	remWordsWidth := func(startIdx int) int {
+		total := 0
+		for _, w := range words[startIdx:] {
+			if total > 0 {
+				total++
+			}
+			total += runewidth.StringWidth(w)
+		}
+		return total
+	}
+	var lines []string
+	current := ""
+	for wIdx, word := range words {
+		if runewidth.StringWidth(word) > width {
+			if current != "" {
+				lines = append(lines, current)
+				current = ""
+				if maxLines > 0 && len(lines) >= maxLines {
+					return lines, estimateRemainingWrappedLines(remWordsWidth(wIdx), width)
+				}
+			}
+			chunks := hardBreakPlainString(word, width)
+			for cIdx, ch := range chunks {
+				if maxLines > 0 && len(lines) >= maxLines {
+					return lines, (len(chunks) - cIdx) + estimateRemainingWrappedLines(remWordsWidth(wIdx+1), width)
+				}
+				lines = append(lines, ch)
+			}
+			continue
+		}
+		if current == "" {
+			current = word
+			continue
+		}
+		candidate := current + " " + word
+		if runewidth.StringWidth(candidate) > width {
+			lines = append(lines, current)
+			if maxLines > 0 && len(lines) >= maxLines {
+				return lines, estimateRemainingWrappedLines(remWordsWidth(wIdx), width)
+			}
+			current = word
+		} else {
+			current = candidate
+		}
+	}
+	if current != "" {
+		if maxLines > 0 && len(lines) >= maxLines {
+			return lines, 1
+		}
+		lines = append(lines, current)
+	}
+	return lines, 0
 }
 
 func wrapParagraphWithInlineCode(paragraph string, width int, cfg DetailRenderConfig) []string {
+	out, _ := wrapParagraphWithInlineCodeLimited(paragraph, width, cfg, 0)
+	return out
+}
+
+func wrapParagraphWithInlineCodeLimited(paragraph string, width int, cfg DetailRenderConfig, maxLines int) ([]string, int) {
 	if paragraph == "" {
-		return []string{""}
+		return []string{""}, 0
 	}
 	if !strings.ContainsRune(paragraph, '`') {
-		wrapped := wrapPlainWithHardBreak(paragraph, width)
-		return strings.Split(wrapped, "\n")
+		return wrapPlainWithHardBreakLimited(paragraph, width, maxLines)
 	}
 
 	spans := parseInlineCodeSpans(paragraph)
 	words := tokenizeStyledWords(spans)
 	if len(words) == 0 {
-		return []string{""}
+		return []string{""}, 0
 	}
 
 	var wrappedLines [][]styledWord
 	var current []styledWord
 	currentWidth := 0
+	remLines := 0
 
-	for _, w := range words {
+	remWordsWidth := func(startIdx int) int {
+		total := 0
+		for _, rw := range words[startIdx:] {
+			if total > 0 {
+				total++
+			}
+			total += rw.width
+		}
+		return total
+	}
+
+	for wIdx, w := range words {
 		if width > 0 && w.width > width && len(current) == 0 {
-			for _, chunk := range splitOversizedStyledWord(w, width) {
+			chunks := splitOversizedStyledWord(w, width)
+			for cIdx, chunk := range chunks {
+				if maxLines > 0 && len(wrappedLines) >= maxLines {
+					remLines = (len(chunks) - cIdx) + estimateRemainingWrappedLines(remWordsWidth(wIdx+1), width)
+					break
+				}
 				wrappedLines = append(wrappedLines, []styledWord{chunk})
+			}
+			if remLines > 0 {
+				break
 			}
 			continue
 		}
@@ -663,9 +917,21 @@ func wrapParagraphWithInlineCode(paragraph string, width int, cfg DetailRenderCo
 			wrappedLines = append(wrappedLines, current)
 			current = nil
 			currentWidth = 0
+			if maxLines > 0 && len(wrappedLines) >= maxLines {
+				remLines = estimateRemainingWrappedLines(remWordsWidth(wIdx), width)
+				break
+			}
 			if w.width > width {
-				for _, chunk := range splitOversizedStyledWord(w, width) {
+				chunks := splitOversizedStyledWord(w, width)
+				for cIdx, chunk := range chunks {
+					if maxLines > 0 && len(wrappedLines) >= maxLines {
+						remLines = (len(chunks) - cIdx) + estimateRemainingWrappedLines(remWordsWidth(wIdx+1), width)
+						break
+					}
 					wrappedLines = append(wrappedLines, []styledWord{chunk})
+				}
+				if remLines > 0 {
+					break
 				}
 				continue
 			}
@@ -677,7 +943,11 @@ func wrapParagraphWithInlineCode(paragraph string, width int, cfg DetailRenderCo
 		currentWidth += w.width
 	}
 	if len(current) > 0 {
-		wrappedLines = append(wrappedLines, current)
+		if maxLines > 0 && len(wrappedLines) >= maxLines {
+			remLines++
+		} else {
+			wrappedLines = append(wrappedLines, current)
+		}
 	}
 
 	codeStyle := lipgloss.NewStyle().Bold(true)
@@ -691,43 +961,21 @@ func wrapParagraphWithInlineCode(paragraph string, width int, cfg DetailRenderCo
 	for _, lineWords := range wrappedLines {
 		out = append(out, renderStyledWordLine(lineWords, cfg.NoColor, codeStyle))
 	}
-	return out
+	return out, remLines
+}
+
+type inlineSpan struct {
+	text   string
+	isCode bool
+}
+
+type styledWord struct {
+	spans []inlineSpan
+	width int
 }
 
 func wrapPlainWithHardBreak(text string, width int) string {
-	if width <= 0 || runewidth.StringWidth(text) <= width {
-		return text
-	}
-	words := strings.Fields(text)
-	if len(words) == 0 {
-		return text
-	}
-	var lines []string
-	current := ""
-	for _, word := range words {
-		if runewidth.StringWidth(word) > width {
-			if current != "" {
-				lines = append(lines, current)
-				current = ""
-			}
-			lines = append(lines, hardBreakPlainString(word, width)...)
-			continue
-		}
-		if current == "" {
-			current = word
-			continue
-		}
-		candidate := current + " " + word
-		if runewidth.StringWidth(candidate) > width {
-			lines = append(lines, current)
-			current = word
-		} else {
-			current = candidate
-		}
-	}
-	if current != "" {
-		lines = append(lines, current)
-	}
+	lines, _ := wrapPlainWithHardBreakLimited(text, width, 0)
 	return strings.Join(lines, "\n")
 }
 
@@ -984,6 +1232,19 @@ func stringifyCodeBlockValue(v any) string {
 // When cfg.NoColor is true, zero ANSI escape sequences are emitted.
 func renderCodeSectionWith(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, cfg DetailRenderConfig) []string {
 	var rawBlocks []string
+	extraLines := 0
+	byteTruncated := 0
+	collectedRawLines := 0
+
+	clampBlock := func(s string) string {
+		if cfg.MaxTextLines > 0 && len(s) > maxDecodePreviewBytes {
+			trimmed, cutBytes := clampPreviewBytes(s)
+			byteTruncated += cutBytes
+			return trimmed
+		}
+		return s
+	}
+
 	for _, f := range fields {
 		if hidden[f] {
 			continue
@@ -992,40 +1253,60 @@ func renderCodeSectionWith(obj map[string]interface{}, fields []string, width in
 		if val == nil {
 			continue
 		}
+		if cfg.MaxTextLines > 0 && collectedRawLines >= cfg.MaxTextLines {
+			extraLines++
+			continue
+		}
 		switch v := val.(type) {
 		case string:
-			s := stringifyCodeBlockValue(v)
+			s := stringifyCodeBlockValue(clampBlock(v))
 			if s != "" {
 				rawBlocks = append(rawBlocks, s)
+				collectedRawLines += strings.Count(s, "\n") + 1
 			}
 		case []any:
 			var elemLines []string
-			for _, elem := range v {
+			for idx, elem := range v {
+				if cfg.MaxTextLines > 0 && collectedRawLines+len(elemLines) >= cfg.MaxTextLines {
+					extraLines += len(v) - idx
+					break
+				}
 				s := stringifyCodeBlockValue(elem)
 				if s != "" {
+					s = clampBlock(s)
 					elemLines = append(elemLines, s)
 				}
 			}
 			if len(elemLines) > 0 {
-				rawBlocks = append(rawBlocks, strings.Join(elemLines, "\n"))
+				joined := strings.Join(elemLines, "\n")
+				rawBlocks = append(rawBlocks, joined)
+				collectedRawLines += strings.Count(joined, "\n") + 1
 			}
 		default:
 			rv := reflect.ValueOf(val)
 			if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
 				var elemLines []string
 				for i := range rv.Len() {
+					if cfg.MaxTextLines > 0 && collectedRawLines+len(elemLines) >= cfg.MaxTextLines {
+						extraLines += rv.Len() - i
+						break
+					}
 					s := stringifyCodeBlockValue(rv.Index(i).Interface())
 					if s != "" {
+						s = clampBlock(s)
 						elemLines = append(elemLines, s)
 					}
 				}
 				if len(elemLines) > 0 {
-					rawBlocks = append(rawBlocks, strings.Join(elemLines, "\n"))
+					joined := strings.Join(elemLines, "\n")
+					rawBlocks = append(rawBlocks, joined)
+					collectedRawLines += strings.Count(joined, "\n") + 1
 				}
 			} else {
-				s := stringifyCodeBlockValue(val)
+				s := clampBlock(stringifyCodeBlockValue(val))
 				if s != "" {
 					rawBlocks = append(rawBlocks, s)
+					collectedRawLines += strings.Count(s, "\n") + 1
 				}
 			}
 		}
@@ -1066,21 +1347,43 @@ func renderCodeSectionWith(obj map[string]interface{}, fields []string, width in
 	}
 
 	var out []string
+	emittedLines := 0
 	for blockIdx, block := range rawBlocks {
+		if cfg.MaxTextLines > 0 && emittedLines >= cfg.MaxTextLines {
+			extraLines += strings.Count(block, "\n") + 1
+			continue
+		}
 		if blockIdx > 0 {
 			out = append(out, "")
 		}
-		for _, rawLine := range strings.Split(block, "\n") {
+		rawLines := strings.Split(block, "\n")
+		for lineIdx, rawLine := range rawLines {
+			if cfg.MaxTextLines > 0 && emittedLines >= cfg.MaxTextLines {
+				extraLines += len(rawLines) - lineIdx
+				break
+			}
 			if strings.TrimSpace(rawLine) == "" {
 				out = append(out, "")
+				emittedLines++
 				continue
 			}
+			if cfg.EscapeControls {
+				rawLine = escapeDiffControlChars(rawLine)
+			}
 			wrapped := wrapCodeLine(rawLine, codeWidth)
+			if cfg.MaxTextLines > 0 {
+				budget := cfg.MaxTextLines - emittedLines
+				if len(wrapped) > budget {
+					extraLines += len(wrapped) - budget
+					wrapped = wrapped[:budget]
+				}
+			}
 			trimmedFirst := strings.TrimLeft(rawLine, " \t")
 			isComment := strings.HasPrefix(trimmedFirst, "#")
 			isCommand := strings.HasPrefix(trimmedFirst, "$ ") || trimmedFirst == "$"
 
 			for segIdx, seg := range wrapped {
+				emittedLines++
 				if cfg.NoColor {
 					out = append(out, indent+seg)
 					continue
@@ -1104,6 +1407,11 @@ func renderCodeSectionWith(obj map[string]interface{}, fields []string, width in
 				}
 			}
 		}
+	}
+	if extraLines > 0 {
+		out = append(out, renderDetailTruncatedNotice(extraLines, "lines", cfg))
+	} else if byteTruncated > 0 {
+		out = append(out, renderDetailTruncatedNotice(byteTruncated, "bytes", cfg))
 	}
 	return out
 }
@@ -1257,6 +1565,9 @@ func renderTagsSectionWith(obj map[string]interface{}, fields []string, width in
 		PaddingRight(1)
 
 	renderBadge := func(s string) string {
+		if cfg.EscapeControls {
+			s = escapeDiffControlChars(s)
+		}
 		if cfg.NoColor {
 			return " " + s + " "
 		}
@@ -1264,28 +1575,45 @@ func renderTagsSectionWith(obj map[string]interface{}, fields []string, width in
 	}
 
 	var badges []string
+	extraItems := 0
 	for _, f := range fields {
 		if hidden[f] {
 			continue
 		}
 		val := obj[f]
+		if val == nil {
+			continue
+		}
 		switch v := val.(type) {
 		case []interface{}:
-			for _, elem := range v {
+			for idx, elem := range v {
+				if cfg.MaxCollectionItems > 0 && len(badges) >= cfg.MaxCollectionItems {
+					extraItems += len(v) - idx
+					break
+				}
 				badges = append(badges, renderBadge(formatter.Stringify(elem)))
 			}
 		case string:
+			if cfg.MaxCollectionItems > 0 && len(badges) >= cfg.MaxCollectionItems {
+				extraItems++
+				continue
+			}
 			badges = append(badges, renderBadge(v))
 		default:
-			if val == nil {
-				break
-			}
 			rv := reflect.ValueOf(val)
 			if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
 				for i := range rv.Len() {
+					if cfg.MaxCollectionItems > 0 && len(badges) >= cfg.MaxCollectionItems {
+						extraItems += rv.Len() - i
+						break
+					}
 					badges = append(badges, renderBadge(formatter.Stringify(rv.Index(i).Interface())))
 				}
 			} else {
+				if cfg.MaxCollectionItems > 0 && len(badges) >= cfg.MaxCollectionItems {
+					extraItems++
+					continue
+				}
 				badges = append(badges, renderBadge(formatter.Stringify(val)))
 			}
 		}
@@ -1319,6 +1647,9 @@ func renderTagsSectionWith(obj map[string]interface{}, fields []string, width in
 	if currentLine != "" {
 		lines = append(lines, currentLine)
 	}
+	if extraItems > 0 {
+		lines = append(lines, renderDetailTruncatedNotice(extraItems, "items", cfg))
+	}
 	return lines
 }
 
@@ -1336,14 +1667,27 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 		keyStyle = keyStyle.Foreground(cfg.Theme.KeyColor)
 	}
 
-	maxKeyLen := 0
+	visibleFields := make([]string, 0, len(fields))
+	extraFields := 0
 	for _, f := range fields {
-		if hidden[f] {
+		if hidden[f] || obj[f] == nil {
 			continue
 		}
+		if cfg.MaxCollectionItems > 0 && len(visibleFields) >= cfg.MaxCollectionItems {
+			extraFields++
+			continue
+		}
+		visibleFields = append(visibleFields, f)
+	}
+
+	maxKeyLen := 0
+	for _, f := range visibleFields {
 		label := f
 		if h, ok := cfg.ColumnHints[f]; ok && h.DisplayName != "" {
 			label = h.DisplayName
+		}
+		if cfg.EscapeControls {
+			label = escapeDiffControlChars(label)
 		}
 		if w := runewidth.StringWidth(label); w > maxKeyLen {
 			maxKeyLen = w
@@ -1354,24 +1698,24 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 	}
 
 	var lines []string
-	for _, f := range fields {
-		if hidden[f] {
-			continue
-		}
+	for _, f := range visibleFields {
 		v := obj[f]
-		if v == nil {
-			continue
-		}
 
-		if rows, cols := extractNestedTable(v, columnOrder); rows != nil {
+		if rows, cols, extraNestedRows := extractNestedTableLimited(v, columnOrder, cfg.MaxCollectionItems); rows != nil {
 			tbl := renderInlineColumnarTableWith(cols, rows, width, cfg)
 			lines = append(lines, tbl...)
+			if extraNestedRows > 0 {
+				lines = append(lines, renderDetailTruncatedNotice(extraNestedRows, "items", cfg))
+			}
 			continue
 		}
 
 		key := f
 		if h, ok := cfg.ColumnHints[f]; ok && h.DisplayName != "" {
 			key = h.DisplayName
+		}
+		if cfg.EscapeControls {
+			key = escapeDiffControlChars(key)
 		}
 		if runewidth.StringWidth(key) > maxKeyLen {
 			key = truncatePlain(key, maxKeyLen)
@@ -1386,14 +1730,23 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 		}
 		hint := cfg.ColumnHints[f]
 		var val string
-		rawScalar := formatter.Stringify(v)
+		var rawScalar string
 		if hint.Format != "" {
+			if str, ok := v.(string); ok && len(str) > maxDecodePreviewBytes && (cfg.MaxCollectionItems > 0 || cfg.MaxTextLines > 0) {
+				trimmed, _ := clampPreviewBytes(str)
+				rawScalar = formatter.Stringify(trimmed)
+			} else {
+				rawScalar = formatter.Stringify(v)
+			}
 			val = formatter.FormatSemanticValue(rawScalar, hint, cfg.NoColor)
+			if cfg.EscapeControls {
+				val = escapeDiffControlChars(val)
+			}
 			if runewidth.StringWidth(val) > valMaxW {
-				val = runewidth.Truncate(val, valMaxW-3, "") + "..."
+				val = truncatePlain(val, valMaxW)
 			}
 		} else {
-			val = stringifyValue(v, valMaxW)
+			val = stringifyValueWithEscape(v, valMaxW, cfg.EscapeControls)
 		}
 
 		if cfg.NoColor {
@@ -1403,29 +1756,75 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 			lines = append(lines, keyStyle.Render(key)+"  "+styledVal)
 		}
 	}
+	if extraFields > 0 {
+		lines = append(lines, renderDetailTruncatedNotice(extraFields, "fields", cfg))
+	}
 	return lines
 }
 
 // stringifyValue converts a value to a display string with width limiting.
 func stringifyValue(v interface{}, maxWidth int) string {
+	return stringifyValueWithEscape(v, maxWidth, false)
+}
+
+func stringifyValueWithEscape(v interface{}, maxWidth int, escapeControls bool) string {
 	if maxWidth < 3 {
 		maxWidth = 3
 	}
+	formatSliceBounded := func(length int, elemAt func(int) interface{}) string {
+		var b strings.Builder
+		b.WriteByte('[')
+		curW := 1
+		for i := range length {
+			if i > 0 {
+				b.WriteString(", ")
+				curW += 2
+			}
+			elemStr := formatter.Stringify(elemAt(i))
+			if escapeControls {
+				elemStr = escapeDiffControlChars(elemStr)
+			}
+			b.WriteString(elemStr)
+			curW += runewidth.StringWidth(elemStr)
+			if curW > maxWidth {
+				return runewidth.Truncate(b.String(), maxWidth-3, "") + "..."
+			}
+		}
+		b.WriteByte(']')
+		s := b.String()
+		if runewidth.StringWidth(s) > maxWidth {
+			return runewidth.Truncate(s, maxWidth-3, "") + "..."
+		}
+		return s
+	}
+
 	switch val := v.(type) {
 	case []interface{}:
-		parts := make([]string, 0, len(val))
-		for _, elem := range val {
-			parts = append(parts, formatter.Stringify(elem))
+		return formatSliceBounded(len(val), func(i int) interface{} { return val[i] })
+	case map[string]interface{}:
+		return fmt.Sprintf("{%d keys}", len(val))
+	case string:
+		if len(val) > maxDecodePreviewBytes {
+			trimmed, _ := clampPreviewBytes(val)
+			val = trimmed
 		}
-		s := "[" + strings.Join(parts, ", ") + "]"
+		s := formatter.Stringify(val)
+		if escapeControls {
+			s = escapeDiffControlChars(s)
+		}
 		if runewidth.StringWidth(s) > maxWidth {
 			s = runewidth.Truncate(s, maxWidth-3, "") + "..."
 		}
 		return s
-	case map[string]interface{}:
-		return fmt.Sprintf("{%d keys}", len(val))
 	default:
+		rv := reflect.ValueOf(v)
+		if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) {
+			return formatSliceBounded(rv.Len(), func(i int) interface{} { return rv.Index(i).Interface() })
+		}
 		s := formatter.Stringify(v)
+		if escapeControls {
+			s = escapeDiffControlChars(s)
+		}
 		if runewidth.StringWidth(s) > maxWidth {
 			s = runewidth.Truncate(s, maxWidth-3, "") + "..."
 		}
@@ -1536,28 +1935,41 @@ func (dv *DetailViewModel) Update(_ tea.Msg) (CustomView, tea.Cmd) {
 // If so it returns the rows and an ordered list of column names, applying
 // columnOrder to put preferred columns first. Returns (nil, nil) otherwise.
 func extractNestedTable(v interface{}, columnOrder []string) ([]map[string]interface{}, []string) {
+	rows, cols, _ := extractNestedTableLimited(v, columnOrder, 0)
+	return rows, cols
+}
+
+func extractNestedTableLimited(v interface{}, columnOrder []string, maxRows int) ([]map[string]interface{}, []string, int) {
 	if v == nil {
-		return nil, nil
+		return nil, nil, 0
 	}
 	rv := reflect.ValueOf(v)
 	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
-		return nil, nil
+		return nil, nil, 0
 	}
-	if rv.Len() == 0 {
-		return nil, nil
+	totalLen := rv.Len()
+	if totalLen == 0 {
+		return nil, nil, 0
 	}
 
-	rows := make([]map[string]interface{}, 0, rv.Len())
+	limit := totalLen
+	extraRows := 0
+	if maxRows > 0 && limit > maxRows {
+		extraRows = limit - maxRows
+		limit = maxRows
+	}
+
+	rows := make([]map[string]interface{}, 0, limit)
 	colSet := map[string]bool{}
 
-	for i := range rv.Len() {
+	for i := range limit {
 		elem := rv.Index(i)
 		if !elem.IsValid() {
-			return nil, nil
+			return nil, nil, 0
 		}
 		m, mOK := coerceDetailMap(elem.Interface())
 		if !mOK {
-			return nil, nil
+			return nil, nil, 0
 		}
 		rows = append(rows, m)
 		for k := range m {
@@ -1565,7 +1977,7 @@ func extractNestedTable(v interface{}, columnOrder []string) ([]map[string]inter
 		}
 	}
 	if len(colSet) == 0 {
-		return nil, nil
+		return nil, nil, 0
 	}
 
 	var cols []string
@@ -1584,7 +1996,7 @@ func extractNestedTable(v interface{}, columnOrder []string) ([]map[string]inter
 	}
 	sort.Strings(remaining)
 	cols = append(cols, remaining...)
-	return rows, cols
+	return rows, cols, extraRows
 }
 
 // renderInlineColumnarTable renders a list of maps as a compact columnar table.
@@ -1613,6 +2025,9 @@ func renderInlineColumnarTableWith(cols []string, rows []map[string]interface{},
 		if h, ok := cfg.ColumnHints[c]; ok && h.DisplayName != "" {
 			hdr = h.DisplayName
 		}
+		if cfg.EscapeControls {
+			hdr = escapeDiffControlChars(hdr)
+		}
 		displayHeaders[i] = hdr
 		colWidths[i] = runewidth.StringWidth(hdr)
 	}
@@ -1624,18 +2039,35 @@ func renderInlineColumnarTableWith(cols []string, rows []map[string]interface{},
 		cellValues[r] = make([]string, len(cols))
 		for c, col := range cols {
 			var raw string
-			if row[col] != nil {
-				raw = formatter.Stringify(row[col])
+			if cellVal := row[col]; cellVal != nil {
+				if str, ok := cellVal.(string); ok && len(str) > maxDecodePreviewBytes && (cfg.MaxCollectionItems > 0 || cfg.MaxTextLines > 0) {
+					trimmed, _ := clampPreviewBytes(str)
+					cellVal = trimmed
+				}
+				raw = formatter.Stringify(cellVal)
 			}
 			rawCells[r][c] = raw
 			formatted := raw
 			if h, ok := cfg.ColumnHints[col]; ok && h.Format != "" {
 				formatted = formatter.FormatSemanticValue(raw, h, cfg.NoColor)
 			}
+			if cfg.EscapeControls {
+				formatted = escapeDiffControlChars(formatted)
+			}
 			cellValues[r][c] = formatted
 			if w := runewidth.StringWidth(formatted); w > colWidths[c] {
 				colWidths[c] = w
 			}
+		}
+	}
+
+	maxSingleColW := width
+	if maxSingleColW < 3 {
+		maxSingleColW = 3
+	}
+	for i, w := range colWidths {
+		if w > maxSingleColW {
+			colWidths[i] = maxSingleColW
 		}
 	}
 

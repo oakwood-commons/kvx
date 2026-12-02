@@ -48,6 +48,8 @@ type Config struct {
 	DisplaySchema              *DisplaySchema         // Optional display schema for rich TUI rendering (list/detail/status views)
 	ColumnHints                map[string]ColumnHint  // Optional per-property display and semantic format hints
 	KeyMode                    string                 // Keybinding mode: "vim" (default), "emacs", or "function"
+	SplitPreview               string                 // Master-detail split preview mode: "auto" (default), "always", or "off"
+	SplitRatio                 float64                // Left pane width fraction for split preview (0.2..0.8, default: 0.4)
 	Done                       <-chan StatusResult    // Optional channel for async completion in status view mode
 	OnStatusInput              StatusInputSubmitFunc  // Optional callback invoked when text is submitted from StatusDisplayConfig.Input
 	OpenURL                    func(url string) error // Optional custom URL opener for status "open-url" actions (falls back to ui.OpenURL when nil)
@@ -62,6 +64,7 @@ func DefaultConfig() Config {
 	allowSuggestions := true
 	allowIntel := true
 	allowDecode := true
+	splitPreview := SplitPreviewAuto
 	if err == nil {
 		if embedded.Features.AllowEditInput != nil {
 			allowEdit = *embedded.Features.AllowEditInput
@@ -74,6 +77,9 @@ func DefaultConfig() Config {
 		}
 		if embedded.Features.AllowIntellisense != nil {
 			allowIntel = *embedded.Features.AllowIntellisense
+		}
+		if embedded.SplitPreview != nil && strings.TrimSpace(*embedded.SplitPreview) != "" {
+			splitPreview = strings.TrimSpace(*embedded.SplitPreview)
 		}
 	}
 
@@ -98,6 +104,7 @@ func DefaultConfig() Config {
 		AllowDecode:          &allowDecode,
 		AllowSuggestions:     &allowSuggestions,
 		AllowIntellisense:    &allowIntel,
+		SplitPreview:         splitPreview,
 		KeyHeader:            "KEY",
 		ValueHeader:          "VALUE",
 		InputPromptUnfocused: "$ ",

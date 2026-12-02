@@ -240,18 +240,25 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		case "up":
 			if lv.Selected > 0 {
 				lv.Selected--
+				m.SplitRightScroll = 0
 			}
 			return true, m, nil
 		case "down":
 			if len(items) > 0 && lv.Selected < len(items)-1 {
 				lv.Selected++
+				m.SplitRightScroll = 0
 			}
 			return true, m, nil
 		case "right":
-			// Drill into selected item and close search
+			// Drill into selected item (or focus right split pane) and close search
 			if len(items) > 0 && lv.Selected < len(items) {
 				m.AdvancedSearchActive = false
 				m.SearchInput.Blur()
+				m.ListPanelMode = ""
+				if m.isSplitPreviewActive() && m.DisplaySchema != nil && m.DisplaySchema.Detail != nil {
+					m.SplitFocusedRight = true
+					return true, m, nil
+				}
 				item := items[lv.Selected]
 				m.DetailSourcePath = m.Path
 				m.storeCursorForPath(m.Path)
@@ -281,7 +288,7 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	// Resolve the key through the keymap system.
 	action := m.resolveViewAction(keyStr)
 
-	// When the list is empty, only allow quit, help, esc (clear filter), and back.
+	// When the list is empty, only allow quit, help, split/view toggle, esc (clear filter), and back.
 	if len(items) == 0 {
 		switch action { //nolint:exhaustive // only subset applies when list is empty
 		case VimActionQuit:
@@ -290,6 +297,10 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			m.HelpVisible = !m.HelpVisible
 			m.applyLayout(true)
 			return true, m, nil
+		case VimActionToggleSplit:
+			return true, m, menuActionToggleSplit(m)
+		case VimActionToggleView:
+			return true, m, menuActionToggleView(m)
 		case VimActionBack:
 			if lv.Filter != "" {
 				lv.Filter = ""
@@ -325,25 +336,33 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	case VimActionUp:
 		if lv.Selected > 0 {
 			lv.Selected--
+			m.SplitRightScroll = 0
 		}
 		return true, m, nil
 
 	case VimActionDown:
 		if lv.Selected < len(items)-1 {
 			lv.Selected++
+			m.SplitRightScroll = 0
 		}
 		return true, m, nil
 
 	case VimActionTop:
 		lv.Selected = 0
 		lv.ScrollTop = 0
+		m.SplitRightScroll = 0
 		return true, m, nil
 
 	case VimActionBottom:
 		lv.Selected = len(items) - 1
+		m.SplitRightScroll = 0
 		return true, m, nil
 
 	case VimActionForward, VimActionEnter:
+		if m.isSplitPreviewActive() && m.DisplaySchema != nil && m.DisplaySchema.Detail != nil {
+			m.SplitFocusedRight = true
+			return true, m, nil
+		}
 		// Drill into the selected item
 		if lv.Selected < len(items) {
 			item := items[lv.Selected]
@@ -410,6 +429,9 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 
 	case VimActionToggleView:
 		return true, m, menuActionToggleView(m)
+
+	case VimActionToggleSplit:
+		return true, m, menuActionToggleSplit(m)
 
 	case VimActionQuit:
 		return true, m, tea.Quit
@@ -502,6 +524,9 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 
 	case VimActionToggleView:
 		return true, m, menuActionToggleView(m)
+
+	case VimActionToggleSplit:
+		return true, m, menuActionToggleSplit(m)
 
 	case VimActionQuit:
 		return true, m, tea.Quit

@@ -1167,6 +1167,16 @@ func applySnapshotConfigToModel(m *ui.Model, cfg ui.ThemeConfigFile) {
 	if cfg.Display.KeyColWidth != nil {
 		m.ConfiguredKeyColWidth = *cfg.Display.KeyColWidth
 	}
+	if cfg.SplitPreview != nil && strings.TrimSpace(*cfg.SplitPreview) != "" {
+		m.SplitPreviewMode = strings.TrimSpace(*cfg.SplitPreview)
+	} else if cfg.Display.SplitPreview != nil && strings.TrimSpace(*cfg.Display.SplitPreview) != "" {
+		m.SplitPreviewMode = strings.TrimSpace(*cfg.Display.SplitPreview)
+	}
+	if cfg.SplitRatio != nil && *cfg.SplitRatio > 0 {
+		m.SplitLeftRatio = *cfg.SplitRatio
+	} else if cfg.Display.SplitRatio != nil && *cfg.Display.SplitRatio > 0 {
+		m.SplitLeftRatio = *cfg.Display.SplitRatio
+	}
 	if len(cfg.Help.FunctionHelp) > 0 {
 		m.FunctionHelpOverrides = cfg.Help.FunctionHelp
 	}

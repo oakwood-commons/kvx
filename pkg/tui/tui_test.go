@@ -523,3 +523,51 @@ func TestRenderSnapshot_StatusInputRejectedSubmissionShowsWarning(t *testing.T) 
 		t.Fatalf("expected input to remain visible for retry after rejected submission, got:\n%s", snap)
 	}
 }
+
+func TestRenderSnapshot_SplitPreviewAndStartKeys(t *testing.T) {
+	longNotes := strings.Repeat("Detailed operational paragraph line.\n", 20)
+	items := []any{
+		map[string]any{"name": "gateway", "displayName": "Gateway Service", "status": "running", "notes": "Gateway summary"},
+		map[string]any{"name": "worker", "displayName": "Worker Service", "status": "ready", "notes": longNotes},
+	}
+	schema := &DisplaySchema{
+		Version:         "v1",
+		CollectionTitle: "Catalog",
+		List: &ListDisplayConfig{
+			TitleField: "name",
+		},
+		Detail: &DetailDisplayConfig{
+			TitleField: "displayName",
+			Sections: []DetailSection{
+				{Title: "Notes", Fields: []string{"notes"}, Layout: DisplayLayoutParagraph},
+			},
+		},
+	}
+
+	cfg := DefaultConfig()
+	cfg.Width = 120
+	cfg.Height = 14
+	cfg.NoColor = true
+	cfg.SplitPreview = SplitPreviewAlways
+	cfg.SplitRatio = 0.25
+	cfg.DisplaySchema = schema
+	cfg.StartKeys = []string{"j", "<Tab>", "<PgDn>"}
+
+	snap := RenderSnapshot(items, cfg)
+	if !strings.Contains(snap, "Catalog") || !strings.Contains(snap, "Worker Service") {
+		t.Fatalf("expected master-detail split panes in snapshot, got:\n%s", snap)
+	}
+	if !strings.Contains(snap, "Esc: list") || strings.Contains(snap, " 1-") {
+		t.Fatalf("expected focused and scrolled right pane in snapshot, got:\n%s", snap)
+	}
+	lines := strings.Split(strings.TrimRight(snap, "\n"), "\n")
+	if len(lines) == 0 {
+		t.Fatal("expected non-empty snapshot")
+	}
+	// With Width=120 and SplitRatio=0.25, left pane is 30 cols wide, so the second top-left corner sits at rune index 30.
+	plainTop := strings.ReplaceAll(lines[0], "\x1b[m", "")
+	runes := []rune(plainTop)
+	if len(runes) <= 30 || (runes[30] != '┌' && runes[30] != '╭') {
+		t.Fatalf("expected SplitRatio=0.25 to place right pane border at col 30, got top border: %q", plainTop)
+	}
+}
