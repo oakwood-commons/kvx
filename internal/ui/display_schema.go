@@ -62,7 +62,21 @@ type ListDisplayConfig struct {
 	// ArrayStyle overrides the global --array-style for this list.
 	// Valid values: "index", "numbered", "bullet", "none".
 	ArrayStyle string `json:"arrayStyle,omitempty"`
+
+	// SplitPreview controls responsive master-detail split-pane activation for this list.
+	// Valid values: "auto" (activate at >= 110 cols, default), "always" (activate at >= 90 cols), "off".
+	SplitPreview string `json:"splitPreview,omitempty"`
+
+	// SplitRatio sets the fraction of width allocated to the left list pane (0.2..0.8, default: 0.4).
+	SplitRatio float64 `json:"splitRatio,omitempty"`
 }
+
+// SplitPreview mode constants for ListDisplayConfig and UI configuration.
+const (
+	SplitPreviewAuto   = "auto"
+	SplitPreviewAlways = "always"
+	SplitPreviewOff    = "off"
+)
 
 // DetailDisplayConfig controls how a single object is rendered in detail view.
 type DetailDisplayConfig struct {

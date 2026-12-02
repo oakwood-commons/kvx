@@ -45,6 +45,8 @@ func EmbeddedDefaultConfig() (ThemeConfigFile, error) {
 			HelpMenu:     raw.App.Help,
 			Theme:        raw.UI.Theme,
 			Features:     raw.UI.Features,
+			SplitPreview: raw.UI.SplitPreview,
+			SplitRatio:   raw.UI.SplitRatio,
 			Intellisense: raw.UI.Intellisense,
 			Help:         raw.UI.Help,
 			Display:      raw.UI.Display,

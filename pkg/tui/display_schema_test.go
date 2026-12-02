@@ -742,3 +742,63 @@ func TestParseDisplaySchema_DiffExtensionAndStandalone(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "diff.splitWidthThreshold")
 }
+
+func TestParseDisplaySchema_ListSplitPreviewAndRatio(t *testing.T) {
+	standalone := `{
+		"displaySchema": "v1",
+		"collectionTitle": "Services",
+		"list": {
+			"titleField": "name",
+			"splitPreview": "always",
+			"splitRatio": 0.35
+		}
+	}`
+	ds, err := ParseDisplaySchema([]byte(standalone))
+	require.NoError(t, err)
+	require.NotNil(t, ds.List)
+	assert.Equal(t, SplitPreviewAlways, ds.List.SplitPreview)
+	assert.InDelta(t, 0.35, ds.List.SplitRatio, 0.001)
+
+	jsonSchema := `{
+		"type": "array",
+		"x-kvx-list": {
+			"titleField": "name",
+			"splitPreview": "off",
+			"splitRatio": 0.45
+		},
+		"items": {
+			"type": "object",
+			"properties": {
+				"name": {"type": "string"}
+			}
+		}
+	}`
+	_, extDS, err := ParseSchemaWithDisplay([]byte(jsonSchema))
+	require.NoError(t, err)
+	require.NotNil(t, extDS)
+	require.NotNil(t, extDS.List)
+	assert.Equal(t, SplitPreviewOff, extDS.List.SplitPreview)
+	assert.InDelta(t, 0.45, extDS.List.SplitRatio, 0.001)
+
+	// Reject unknown splitPreview modes and out-of-range ratios.
+	_, err = ParseDisplaySchema([]byte(`{"displaySchema":"v1","list":{"titleField":"name","splitPreview":"bogus"}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "list.splitPreview")
+
+	_, _, err = ParseSchemaWithDisplay([]byte(`{"type":"array","x-kvx-list":{"titleField":"name","splitPreview":123}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "list.splitPreview")
+
+	_, err = ParseDisplaySchema([]byte(`{"displaySchema":"v1","list":{"titleField":"name","splitRatio":0.95}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "list.splitRatio")
+
+	// Reject explicit zero splitRatio in both standalone and JSON Schema forms.
+	_, err = ParseDisplaySchema([]byte(`{"displaySchema":"v1","list":{"titleField":"name","splitRatio":0}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "list.splitRatio")
+
+	_, _, err = ParseSchemaWithDisplay([]byte(`{"type":"array","x-kvx-list":{"titleField":"name","splitRatio":0.0}}`))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "list.splitRatio")
+}

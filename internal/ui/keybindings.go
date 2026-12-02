@@ -56,8 +56,9 @@ const (
 	VimActionPendingG    VimAction = "pending_g" // Waiting for second key in gg sequence
 	VimActionClearSearch VimAction = "clear_search"
 	VimActionEnter       VimAction = "enter"
-	VimActionFilter      VimAction = "filter"      // Map filter mode ('f' key)
-	VimActionToggleView  VimAction = "view_toggle" // Toggle between schema view and raw table
+	VimActionFilter      VimAction = "filter"       // Map filter mode ('f' key)
+	VimActionToggleView  VimAction = "view_toggle"  // Toggle between schema view and raw table
+	VimActionToggleSplit VimAction = "split_toggle" // Toggle master-detail split preview pane
 )
 
 // VimKeyBindings maps keys to actions for vim mode.
@@ -77,6 +78,7 @@ var VimKeyBindings = map[string]VimAction{
 	"y":     VimActionCopy,
 	"Y":     VimActionCopyValue,
 	"v":     VimActionToggleView,
+	"s":     VimActionToggleSplit,
 	":":     VimActionExpr,
 	"q":     VimActionQuit,
 	"enter": VimActionEnter,
@@ -98,6 +100,7 @@ var EmacsKeyBindings = map[string]VimAction{
 	"alt+w":  VimActionCopy,
 	"alt+W":  VimActionCopyValue,
 	"alt+v":  VimActionToggleView,
+	"alt+s":  VimActionToggleSplit,
 	"alt+x":  VimActionExpr,
 	"ctrl+g": VimActionClearSearch, // Cancel in emacs
 	"ctrl+q": VimActionQuit,        // Quit
@@ -106,15 +109,16 @@ var EmacsKeyBindings = map[string]VimAction{
 
 // actionToVimAction maps config action names to VimAction constants.
 var actionToVimAction = map[string]VimAction{
-	"help":        VimActionHelp,
-	"search":      VimActionSearch,
-	"filter":      VimActionFilter,
-	"copy":        VimActionCopy,
-	"copy_value":  VimActionCopyValue,
-	"expr":        VimActionExpr,
-	"expr_toggle": VimActionExpr,
-	"view_toggle": VimActionToggleView,
-	"quit":        VimActionQuit,
+	"help":         VimActionHelp,
+	"search":       VimActionSearch,
+	"filter":       VimActionFilter,
+	"copy":         VimActionCopy,
+	"copy_value":   VimActionCopyValue,
+	"expr":         VimActionExpr,
+	"expr_toggle":  VimActionExpr,
+	"view_toggle":  VimActionToggleView,
+	"split_toggle": VimActionToggleSplit,
+	"quit":         VimActionQuit,
 }
 
 // UpdateKeyBindingsFromConfig rebuilds vim/emacs keybindings from menu config.
@@ -238,6 +242,8 @@ func (m *Model) executeVimAction(action VimAction) (tea.Model, tea.Cmd) {
 		return m.vimCopyValue()
 	case VimActionToggleView:
 		return m.vimToggleView()
+	case VimActionToggleSplit:
+		return m.vimToggleSplit()
 	case VimActionExpr:
 		return m.vimEnterExpr()
 	case VimActionQuit:
@@ -251,6 +257,7 @@ func (m *Model) executeVimAction(action VimAction) (tea.Model, tea.Cmd) {
 // vimNavigateDown moves cursor down one row.
 func (m *Model) vimNavigateDown() (tea.Model, tea.Cmd) {
 	m.Tbl.MoveDown(1)
+	m.SplitRightScroll = 0
 	m.clearErrorUnlessSticky()
 	m.SyncTableState()
 	m.syncPathInputWithCursor()
@@ -260,6 +267,7 @@ func (m *Model) vimNavigateDown() (tea.Model, tea.Cmd) {
 // vimNavigateUp moves cursor up one row.
 func (m *Model) vimNavigateUp() (tea.Model, tea.Cmd) {
 	m.Tbl.MoveUp(1)
+	m.SplitRightScroll = 0
 	m.clearErrorUnlessSticky()
 	m.SyncTableState()
 	m.syncPathInputWithCursor()
@@ -332,6 +340,7 @@ func (m *Model) hasCommittedSearch() bool {
 // vimGoToTop moves cursor to the first row.
 func (m *Model) vimGoToTop() (tea.Model, tea.Cmd) {
 	m.Tbl.GotoTop()
+	m.SplitRightScroll = 0
 	m.clearErrorUnlessSticky()
 	m.SyncTableState()
 	m.syncPathInputWithCursor()
@@ -341,6 +350,7 @@ func (m *Model) vimGoToTop() (tea.Model, tea.Cmd) {
 // vimGoToBottom moves cursor to the last row.
 func (m *Model) vimGoToBottom() (tea.Model, tea.Cmd) {
 	m.Tbl.GotoBottom()
+	m.SplitRightScroll = 0
 	m.clearErrorUnlessSticky()
 	m.SyncTableState()
 	m.syncPathInputWithCursor()
@@ -372,6 +382,14 @@ func (m *Model) vimToggleView() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	return m, menuActionToggleView(m)
+}
+
+// vimToggleSplit toggles the master-detail split preview pane.
+func (m *Model) vimToggleSplit() (tea.Model, tea.Cmd) {
+	if !m.isSplitPreviewApplicable() || m.WinWidth < DefaultSplitMinWidth {
+		return m, nil
+	}
+	return m, menuActionToggleSplit(m)
 }
 
 // vimEnterExpr enters expression mode (same as F6).

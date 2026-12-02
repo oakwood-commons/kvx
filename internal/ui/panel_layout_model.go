@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"maps"
 	"strings"
 
@@ -170,6 +171,7 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		AllowEditInput:  m.AllowEditInput && !schemaActive,
 		HideCopy:        schemaActive,
 		ShowViewToggle:  m.schemaViewApplies(),
+		ShowSplitToggle: m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth,
 		HideFooter:      opts.HideFooter,
 		KeyMode:         m.KeyMode,
 		HelpVisible:     m.HelpVisible,
@@ -199,8 +201,74 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		ColumnHints:     colHints,
 	}
 
-	// Apply custom view mode content (list/detail views)
-	if customContent, ok := m.renderCustomViewContent(); ok {
+	if m.isSplitPreviewActive() {
+		metrics := computePanelLayoutMetrics(state)
+		leftW, rightW := computeSplitPaneWidths(metrics.panelWidth, m.effectiveSplitLeftRatio())
+		visibleHeight := metrics.dataPanelHeight - 2
+		if visibleHeight < 1 {
+			visibleHeight = 1
+		}
+
+		if cv := m.activeCustomView(); cv != nil {
+			m.syncCustomViewFilter()
+			leftContentWidth := leftW - 2
+			if leftContentWidth < 10 {
+				leftContentWidth = 10
+			}
+			state.CustomContent = cv.Render(leftContentWidth, visibleHeight, m.NoColor)
+			state.PathLabel = ""
+			if count, sel, label := m.customViewRowCount(); label != "" {
+				state.CustomFooterLabel = label
+				state.RowCount = count
+				state.SelectedRow = sel - 1
+			}
+		}
+
+		entry := m.ensureSplitPreviewCached(rightW, m.NoColor, opts.ColumnHints)
+		totalLines := len(entry.lines)
+		maxScroll := totalLines - visibleHeight
+		if maxScroll < 0 {
+			maxScroll = 0
+		}
+		scrollTop := m.SplitRightScroll
+		if scrollTop > maxScroll {
+			scrollTop = maxScroll
+		}
+		if scrollTop < 0 {
+			scrollTop = 0
+		}
+		endLine := scrollTop + visibleHeight
+		if endLine > totalLines {
+			endLine = totalLines
+		}
+		var visibleLines []string
+		if totalLines > 0 {
+			visibleLines = entry.lines[scrollTop:endLine]
+		}
+
+		rightFooterLeft := ""
+		if m.SplitFocusedRight {
+			rightFooterLeft = "Esc: list"
+		}
+		rightFooterLabel := "preview"
+		if entry.isDetail {
+			rightFooterLabel = "detail"
+		}
+		if totalLines > visibleHeight || m.SplitFocusedRight {
+			if totalLines > 0 {
+				rightFooterLabel = fmt.Sprintf("%d-%d/%d", scrollTop+1, endLine, totalLines)
+			}
+		}
+
+		state.SplitActive = true
+		state.SplitLeftRatio = m.effectiveSplitLeftRatio()
+		state.SplitFocusedRight = m.SplitFocusedRight
+		state.SplitRightTitle = entry.title
+		state.SplitRightContent = strings.Join(visibleLines, "\n")
+		state.SplitRightFooterLeft = rightFooterLeft
+		state.SplitRightFooterLabel = rightFooterLabel
+	} else if customContent, ok := m.renderCustomViewContent(); ok {
+		// Apply custom view mode content (list/detail views)
 		state.CustomContent = customContent
 		// Title is in the top border; clear the bottom-left path label
 		// so it doesn't show a meaningless path like "_.code".

@@ -56,6 +56,7 @@ func navigationHelpRows(keyMode KeyMode, descs map[string]string) [][]string {
 			{":", "expression mode"},
 			{"y/Y", "copy path/value"},
 			{"v", "toggle view (schema)"},
+			{"s / Tab", "toggle/focus split preview"},
 			{"?", "toggle help"},
 			{"q", descs["quit"]},
 		}
@@ -71,6 +72,7 @@ func navigationHelpRows(keyMode KeyMode, descs map[string]string) [][]string {
 			{"M-x", "expression mode"},
 			{"M-w/M-W", "copy path/value"},
 			{"M-v", "toggle view (schema)"},
+			{"M-s / Tab", "toggle/focus split preview"},
 			{"F1", "toggle help"},
 			{"C-g", "cancel/clear"},
 			{"C-q", descs["quit"]},
@@ -81,6 +83,7 @@ func navigationHelpRows(keyMode KeyMode, descs map[string]string) [][]string {
 			{"↑/↓", descs["navigate_up_down"]},
 			{"←/→", descs["navigate_back_forward"]},
 			{"→/Enter", "decode serialized scalar"},
+			{"Tab", "focus split preview"},
 			{"Home/End", "go to top/bottom"},
 		}
 	}

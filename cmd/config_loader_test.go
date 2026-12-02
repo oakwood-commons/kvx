@@ -257,3 +257,44 @@ func TestMergeMenuConfig_EmptyOverride(t *testing.T) {
 	assert.Equal(t, "Help", result.Help.Label)
 	assert.Equal(t, "Show help", result.Help.HelpText)
 }
+
+func TestConfigLoaderSplitPreviewAndMenuOverride(t *testing.T) {
+	defaults, err := loadMergedConfig("")
+	require.NoError(t, err)
+	require.NotNil(t, defaults.SplitPreview)
+	assert.Equal(t, "auto", *defaults.SplitPreview)
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	configYAML := `ui:
+  split_preview: always
+  split_ratio: 0.35
+  menu:
+    split_toggle:
+      label: preview
+`
+	require.NoError(t, os.WriteFile(cfgPath, []byte(configYAML), 0o600))
+
+	cfg, err := loadMergedConfig(cfgPath)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.SplitPreview)
+	assert.Equal(t, "always", *cfg.SplitPreview)
+	require.NotNil(t, cfg.SplitRatio)
+	assert.InDelta(t, 0.35, *cfg.SplitRatio, 0.001)
+	assert.Equal(t, "preview", cfg.Menu.SplitToggle.Label)
+
+	// Verify ui.display.split_preview and ui.display.split_ratio work standalone without top-level ui keys.
+	displayCfgPath := filepath.Join(dir, "display-only.yaml")
+	displayYAML := `ui:
+  display:
+    split_preview: "off"
+    split_ratio: 0.25
+`
+	require.NoError(t, os.WriteFile(displayCfgPath, []byte(displayYAML), 0o600))
+	displayCfg, err := loadMergedConfig(displayCfgPath)
+	require.NoError(t, err)
+	require.NotNil(t, displayCfg.SplitPreview)
+	assert.Equal(t, "off", *displayCfg.SplitPreview)
+	require.NotNil(t, displayCfg.SplitRatio)
+	assert.InDelta(t, 0.25, *displayCfg.SplitRatio, 0.001)
+}

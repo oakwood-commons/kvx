@@ -35,6 +35,8 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | Top / bottom row | `gg` / `G`, `Home` / `End` | `Alt+<` / `Alt+>`, `Home` / `End` | `Home` / `End` |
 | Toggle help modal | `?`, `F1` | `F1` | `F1` |
 | Toggle schema view vs raw table | `v` | `Alt+v` | `F2` |
+| Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
+| Switch left/right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
 | Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` | `F3` |
 | Filter current map keys | `f` | `Ctrl+L` | `F4` |
 | Copy current path or expression | `y` | `Alt+w` | `F5` |
@@ -63,6 +65,11 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 ### Serialized Scalar Decoding (`Enter` and `--auto-decode`)
 - Pressing `Enter` or `l` on a string leaf containing JSON, YAML, TOML, NDJSON, or a `Bearer` JWT decodes it in place (`decoded` status badge) so you can navigate its inner structure.
 - On the CLI or at startup, `--auto-decode lazy` decodes target scalar results on navigation, and `--auto-decode eager` recursively decodes all string leaves (up to depth 20) before `--where` and `--expression` run.
+
+### Master-Detail Split Preview (`s` and `Tab`)
+- On wide terminals (`>= 110` columns), `x-kvx-list` and object-array table nodes automatically split the data panel into a navigable left list (`~40%`) and a live right detail/preview pane (`~60%`), collapsing back to single-pane below `90` columns.
+- Press `s` (`Alt+s` in Emacs, `F7` in Function mode) on any array or map node (`>= 90` columns) to toggle the live right-hand preview manually, or configure `ui.split_preview` (`auto` | `always` | `off`) and `x-kvx-list.splitPreview`.
+- Press `Tab` / `Shift+Tab` (when the input bar is closed) to focus the right preview pane and scroll vertically with `j` / `k` / `PgUp` / `PgDn` / `g` / `G`; press `Esc`, `h`, or `Tab` to return focus to the left list.
 
 ## CLI Flag Summary
 

@@ -273,6 +273,18 @@ type Model struct {
 	preRawDiffFilter       string
 	preRawDiffSearchQuery  string
 
+	// Master-detail split preview pane state
+	SplitPreviewMode        string
+	SplitLeftRatio          float64
+	SplitAutoExpanded       bool
+	SplitUserSet            bool
+	SplitUserEnabled        bool
+	SplitFocusedRight       bool
+	SplitRightScroll        int
+	SnapshotMode            bool
+	splitPreviewCache       *splitPreviewCacheEntry
+	lastSplitSelectionToken string
+
 	// Status screen async completion and callbacks (set by library consumers via tui.Config)
 	DoneChan           <-chan StatusResult    // Optional channel signaling async operation completion
 	OnStatusInput      StatusInputSubmitFunc  // Optional callback for StatusDisplayConfig.Input submissions
@@ -611,6 +623,8 @@ func (m *Model) updateDecodedState() {
 // permanently modified. This is intentional for decode because we want the expanded
 // structure to persist in the session.
 func (m *Model) replaceNodeInParent(newNode any) {
+	m.splitPreviewCache = nil
+	m.lastSplitSelectionToken = ""
 	if m.Path == "" {
 		// At root level — replace active navigation root directly
 		if m.ProjectionRoot != nil {
@@ -1651,6 +1665,10 @@ func (m *Model) NavigateTo(node interface{}, path string) *Model {
 	m.PathKeys = parsePathKeys(normalizedPath)
 	m.AllRows = newRows
 	m.AllRowKeys = newRowKeys
+	m.SplitFocusedRight = false
+	m.SplitRightScroll = 0
+	m.splitPreviewCache = nil
+	m.lastSplitSelectionToken = ""
 
 	// Temporarily clear AdvancedSearchActive so SyncTableState() uses the new node's rows
 	// (not search results). We're navigating to a new node, so we want to show its rows.
@@ -3515,6 +3533,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Capture terminal size and adjust table height to keep header visible
 		m.WinWidth = targetW
 		m.WinHeight = targetH
+		m.syncSplitWidthState(targetW)
 		if m.StatusViewState != nil {
 			m.StatusViewState.Width = targetW
 			m.StatusViewState.Height = targetH
@@ -3617,6 +3636,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if m.ViewMode == "status" {
+			return m, nil
+		}
+
+		// Route right-pane preview focus keys before list/table navigation when split preview is focused.
+		if !m.InputFocused && !m.AdvancedSearchActive && !m.MapFilterActive && m.SplitFocusedRight && m.isSplitPreviewActive() {
+			if m.handleSplitRightFocusKey(msg, keyStr) {
+				return m, nil
+			}
+		}
+
+		// Toggle focus between left list/table and right preview pane with Tab / Shift+Tab.
+		if m.canToggleSplitFocus() && (keyStr == "tab" || keyStr == "shift+tab" || msg.Key().Code == tea.KeyTab) {
+			m.SplitFocusedRight = !m.SplitFocusedRight
+			m.PendingVimKey = ""
 			return m, nil
 		}
 
@@ -4721,6 +4754,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					newModel := InitialModel(m.Root)
 					newModel.Root = m.Root
 					newModel.ColumnHints = m.ColumnHints
+					m.copySplitConfigTo(&newModel)
 					newModel.DebugMode = m.DebugMode
 					newModel.NoColor = m.NoColor
 					newModel.WinWidth = m.WinWidth
@@ -4748,6 +4782,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							newModel := InitialModel(node)
 							newModel.Root = m.Root
 							newModel.ColumnHints = m.ColumnHints
+							m.copySplitConfigTo(&newModel)
 							newModel.DebugMode = m.DebugMode
 							newModel.NoColor = m.NoColor
 							newModel.WinWidth = m.WinWidth
@@ -4770,6 +4805,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						newModel := InitialModel(node)
 						newModel.Root = m.Root
 						newModel.ColumnHints = m.ColumnHints
+						m.copySplitConfigTo(&newModel)
 						newModel.DebugMode = m.DebugMode
 						newModel.NoColor = m.NoColor
 						newModel.WinWidth = m.WinWidth
@@ -4804,6 +4840,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 								nm := InitialModel(newNode)
 								nm.Root = m.Root
 								nm.ColumnHints = m.ColumnHints
+								m.copySplitConfigTo(&nm)
 								nm.DebugMode = m.DebugMode
 								nm.NoColor = m.NoColor
 								nm.WinWidth = m.WinWidth
@@ -4841,6 +4878,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 								nm := InitialModel(newNode)
 								nm.Root = m.Root
 								nm.ColumnHints = m.ColumnHints
+								m.copySplitConfigTo(&nm)
 								nm.DebugMode = m.DebugMode
 								nm.NoColor = m.NoColor
 								nm.WinWidth = m.WinWidth
@@ -4872,6 +4910,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					newModel := InitialModel(m.Root)
 					newModel.Root = m.Root
 					newModel.ColumnHints = m.ColumnHints
+					m.copySplitConfigTo(&newModel)
 					newModel.DebugMode = m.DebugMode
 					newModel.NoColor = m.NoColor
 					newModel.WinWidth = m.WinWidth
@@ -4899,6 +4938,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				newModel := InitialModel(newNode)
 				newModel.Root = m.Root
 				newModel.ColumnHints = m.ColumnHints
+				m.copySplitConfigTo(&newModel)
 				newModel.DebugMode = m.DebugMode
 				newModel.NoColor = m.NoColor
 				newModel.WinWidth = m.WinWidth
@@ -5254,7 +5294,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m.handleVimForwardNavigation()
 				case VimActionDown, VimActionUp, VimActionSearch, VimActionFilter, VimActionNextMatch, VimActionPrevMatch,
 					VimActionTop, VimActionBottom, VimActionHelp, VimActionCopy, VimActionCopyValue, VimActionExpr,
-					VimActionQuit, VimActionClearSearch, VimActionToggleView:
+					VimActionQuit, VimActionClearSearch, VimActionToggleView, VimActionToggleSplit:
 					return m.executeVimAction(action)
 				}
 			}
@@ -5271,13 +5311,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m.handleVimForwardNavigation()
 				case VimActionDown, VimActionUp, VimActionSearch, VimActionNextMatch, VimActionPrevMatch,
 					VimActionTop, VimActionBottom, VimActionHelp, VimActionCopy, VimActionCopyValue, VimActionExpr,
-					VimActionQuit, VimActionClearSearch, VimActionFilter, VimActionToggleView:
+					VimActionQuit, VimActionClearSearch, VimActionFilter, VimActionToggleView, VimActionToggleSplit:
 					return m.executeVimAction(action)
 				}
 			}
 
 			if keyStr == "up" || keyStr == "down" {
 				m.Tbl, cmd = m.Tbl.Update(msg)
+				m.SplitRightScroll = 0
 				// Clear any error/success messages when navigating (so status bar shows index)
 				m.clearErrorUnlessSticky()
 				// Use SyncTableState() to ensure columns and cursor are set correctly after table update
@@ -5950,7 +5991,7 @@ func (m Model) buildViewSnapshot() viewSnapshot {
 	snap.Debug = m.Debug.View()
 
 	// Footer
-	snap.Footer = renderFooter(m.NoColor, m.AllowEditInput && (m.DisplaySchema == nil || m.ShowRawView), m.DisplaySchema != nil && !m.ShowRawView, m.schemaViewApplies(), m.InputFocused, m.WinWidth, m.KeyMode)
+	snap.Footer = renderFooterWithSplit(m.NoColor, m.AllowEditInput && (m.DisplaySchema == nil || m.ShowRawView), m.DisplaySchema != nil && !m.ShowRawView, m.schemaViewApplies(), m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth, m.InputFocused, m.WinWidth, m.KeyMode)
 
 	return snap
 }
@@ -6037,6 +6078,10 @@ func stripANSIExceptInverse(s string) string {
 }
 
 func renderFooter(noColor, allowEditInput, hideCopy, showViewToggle, exprMode bool, maxWidth int, keyMode KeyMode) string {
+	return renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, false, exprMode, maxWidth, keyMode)
+}
+
+func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, showSplitToggle, exprMode bool, maxWidth int, keyMode KeyMode) string {
 	fkeyStyle := lipgloss.NewStyle()
 	if !noColor {
 		th := CurrentTheme()
@@ -6068,7 +6113,7 @@ func renderFooter(noColor, allowEditInput, hideCopy, showViewToggle, exprMode bo
 	}
 
 	var parts []string
-	actionOrder := []string{"help", "search", "filter", "copy", "copy_value", "view_toggle", "expr", "quit"}
+	actionOrder := []string{"help", "search", "filter", "copy", "copy_value", "view_toggle", "split_toggle", "expr", "quit"}
 	menu := CurrentMenuConfig()
 
 	// Build parts from menu config for all key modes
@@ -6084,6 +6129,9 @@ func renderFooter(noColor, allowEditInput, hideCopy, showViewToggle, exprMode bo
 			continue
 		}
 		if actionName == "view_toggle" && !showViewToggle {
+			continue
+		}
+		if actionName == "split_toggle" && !showSplitToggle {
 			continue
 		}
 
@@ -6117,6 +6165,9 @@ func renderFooter(noColor, allowEditInput, hideCopy, showViewToggle, exprMode bo
 				continue
 			}
 			if actionName == "view_toggle" && !showViewToggle {
+				continue
+			}
+			if actionName == "split_toggle" && !showSplitToggle {
 				continue
 			}
 			var key string
@@ -6554,6 +6605,15 @@ func (m *Model) handleMenuKey(keyStr string) (bool, tea.Cmd) {
 		}
 		return true, nil
 	}
+	if item.Action == "split_toggle" && (m.InputFocused || m.AdvancedSearchActive || m.MapFilterActive || !m.isSplitPreviewApplicable() || m.WinWidth < DefaultSplitMinWidth) {
+		if m.ViewMode == "status" {
+			return false, nil
+		}
+		return true, nil
+	}
+	if item.Action == "search" || item.Action == "filter" || item.Action == "expr_toggle" {
+		m.SplitFocusedRight = false
+	}
 
 	if item.Action == "help" {
 		// Help uses a dedicated popup rendered above the help overlay (not the global info popup).
@@ -6756,6 +6816,10 @@ func menuActionToggleView(m *Model) tea.Cmd {
 	if !m.ShowRawView {
 		m.restoreSchemaViewState()
 	}
+	m.SplitRightScroll = 0
+	if !m.isSplitPreviewActive() {
+		m.SplitFocusedRight = false
+	}
 	m.applyLayout(true)
 	return nil
 }
@@ -6841,6 +6905,7 @@ func menuActionExprToggle(m *Model) tea.Cmd {
 	}
 	m.InputFocused = !m.InputFocused
 	if m.InputFocused {
+		m.SplitFocusedRight = false
 		// Entering expr mode cancels search/filter context
 		m.clearSearchState()
 		// Use the current PathInput value directly - it already has the user's expression

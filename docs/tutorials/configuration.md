@@ -95,7 +95,7 @@ ui:
     key_mode: emacs
 ```
 
-Individual menu actions (`help`, `search`, `filter`, `copy`, `copy_value`, `view_toggle`, `expr`, `quit`) can also be rebound per mode under `ui.menu` in `config.yaml`.
+Individual menu actions (`help`, `search`, `filter`, `copy`, `copy_value`, `view_toggle`, `split_toggle`, `expr`, `quit`) can also be rebound per mode under `ui.menu` in `config.yaml`. Split preview behavior (`auto`, `always`, or `off`) and pane width ratio (`0.2` to `0.8`) can be configured via `ui.split_preview` and `ui.split_ratio`.
 
 ## Column Ordering, Hidden Columns, and Schema Defaults
 

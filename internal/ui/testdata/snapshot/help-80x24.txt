@@ -9,6 +9,7 @@
 │: [m expression mode[m                                 │
 │y/Y [m copy path/value[m                               │
 │v [m toggle view (schema)[m                            │
+│s / Tab [m toggle/focus split preview[m                │
 │? [m toggle help[m                                     │
 │q [m quit[m                                            │
 │                                                   │
@@ -18,7 +19,6 @@
 │. [m keys + CEL functions[m                            │
 │[ [m array indices[m                                   │
 │Ctrl+Space [m function palette[m                       │
-│Ctrl+C [m quit[m                                       │
 ╰───────────────────────────────────────────────────╯
 ╭[m────────────────────────────────────[m kvx [m─────────────────────────────────────[m╮[m
 ? help / search f filter y copy Y copy value : expr q quit                      

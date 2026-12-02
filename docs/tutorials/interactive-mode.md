@@ -46,6 +46,8 @@ The TUI adapts dynamically to terminal resizes without leaving blank rows below 
 | Jump to top / bottom | `gg` / `G` (`Home` / `End`) | `Alt+<` / `Alt+>` (`Home` / `End`) | `Home` / `End` |
 | Toggle help overlay | `?` or `F1` | `F1` | `F1` |
 | Toggle schema view vs raw table | `v` | `Alt+v` | `F2` |
+| Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
+| Switch left/right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
 | Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` | `F3` |
 | Filter current map keys | `f` | `Ctrl+L` | `F4` |
 | Copy current path or expression | `y` | `Alt+w` | `F5` |
@@ -97,6 +99,14 @@ When launched with `--schema` containing `x-kvx-list` or `x-kvx-detail` extensio
 
 {{< svg-card src="images/tui/schema-card-list.svg" alt="kvx schema card-list view in interactive TUI" >}}Card-List view rendered from `x-kvx-list`; press `Enter` for Detail view or `v` for the raw table.{{< /svg-card >}}
 
+## Master-Detail Split Preview (`s` / `Alt+s` / `F7`)
+
+When browsing lists or tables on wide terminals, the **Master-Detail Split Pane** eliminates single-pane ping-pong by keeping your navigable list on the left (`~40%` width) while updating the highlighted item's `x-kvx-detail` view, columnar sub-table, or decoded scalar preview instantaneously on the right (`~60%` width):
+
+- **Responsive auto-activation**: In `"auto"` mode (default), `x-kvx-list` and object-array table nodes split automatically at `>= 110` columns and collapse cleanly back to single-pane when resized below `90` columns.
+- **Manual toggle**: Press `s` in Vim mode (`Alt+s` in Emacs, `F7` in Function mode) on any array or map node (`>= 90` columns) to toggle the split preview pane on or off.
+- **Focus & vertical scrolling**: Press `Tab` / `Shift+Tab` (while search and expression inputs are closed) to move focus into the right preview pane, scroll with `j` / `k` / `Up` / `Down` / `PgUp` / `PgDn` / `g` / `G`, and press `Esc`, `h`, or `Tab` to return focus to the left list before popping navigation history.
+
 ## Scripted Snapshots (`--snapshot` and `--press`)
 
 Combine `--snapshot` with `--press` to drive reproducible multi-step TUI interactions in scripts, tests, and documentation pipelines:
@@ -114,7 +124,7 @@ kvx examples/data/demo_services.json \
 ```
 
 Supported angle-bracket key tokens in `--press`:
-`<Enter>`, `<Esc>`, `<Tab>`, `<Space>`, `<BS>`, `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<Home>`, `<End>`, `<C-c>`, `<C-d>`, `<C-u>`, `<C-Space>`, and `<F1>` through `<F12>`. Including `<F10>` in `--press` bypasses the interactive event loop and emits non-interactive CLI output directly regardless of `--keymap`.
+`<Enter>`, `<Esc>`, `<Tab>`, `<S-Tab>`, `<Space>`, `<BS>`, `<Left>`, `<Right>`, `<Up>`, `<Down>`, `<PgUp>`, `<PgDn>`, `<Home>`, `<End>`, `<C-c>`, `<C-d>`, `<C-u>`, `<C-Space>`, and `<F1>` through `<F12>`. Including `<F10>` in `--press` bypasses the interactive event loop and emits non-interactive CLI output directly regardless of `--keymap`.
 
 ## Debug Event Capture
 

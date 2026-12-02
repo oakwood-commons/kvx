@@ -348,9 +348,11 @@ type FeaturesConfig struct {
 
 // DisplayConfig holds display and layout settings.
 type DisplayConfig struct {
-	KeyColWidth   *int    `yaml:"key_col_width,omitempty" yamlcomment:"Width of the KEY column (default: 30)"`
-	ValueColWidth *int    `yaml:"value_col_width,omitempty" yamlcomment:"Width of the VALUE column (default: auto)"`
-	Sort          *string `yaml:"sort,omitempty" yamlcomment:"Sort order for map keys: none|ascending|descending"`
+	KeyColWidth   *int     `yaml:"key_col_width,omitempty" yamlcomment:"Width of the KEY column (default: 30)"`
+	ValueColWidth *int     `yaml:"value_col_width,omitempty" yamlcomment:"Width of the VALUE column (default: auto)"`
+	Sort          *string  `yaml:"sort,omitempty" yamlcomment:"Sort order for map keys: none|ascending|descending"`
+	SplitPreview  *string  `yaml:"split_preview,omitempty" yamlcomment:"Master-detail split preview mode: auto|always|off"`
+	SplitRatio    *float64 `yaml:"split_ratio,omitempty" yamlcomment:"Left pane width fraction for split preview (0.2..0.8, default: 0.4)"`
 }
 
 // BehaviorConfig holds user behavior and interaction settings.
@@ -562,6 +564,8 @@ type AppConfig struct {
 type Config struct {
 	Theme        ThemeSelectionConfig   `yaml:"theme" yamlcomment:"Theme selection and configuration"`
 	Features     FeaturesConfig         `yaml:"features" yamlcomment:"Feature flags - enable/disable UI features"`
+	SplitPreview *string                `yaml:"split_preview,omitempty" yamlcomment:"Master-detail split preview mode: auto (default), always, or off"`
+	SplitRatio   *float64               `yaml:"split_ratio,omitempty" yamlcomment:"Left pane width fraction for split preview (0.2..0.8, default: 0.4)"`
 	Intellisense IntellisenseConfig     `yaml:"intellisense,omitempty" yamlcomment:"Intellisense and completion settings"`
 	Help         HelpConfig             `yaml:"help,omitempty" yamlcomment:"Help text and function examples"`
 	Display      DisplayConfig          `yaml:"display" yamlcomment:"Display and layout settings"`
@@ -586,6 +590,8 @@ type ThemeConfigFile struct {
 	// UI-specific settings
 	Theme        ThemeSelectionConfig   `yaml:"theme" yamlcomment:"Theme selection and configuration"`
 	Features     FeaturesConfig         `yaml:"features" yamlcomment:"Feature flags - enable/disable UI features"`
+	SplitPreview *string                `yaml:"split_preview,omitempty" yamlcomment:"Master-detail split preview mode: auto (default), always, or off"`
+	SplitRatio   *float64               `yaml:"split_ratio,omitempty" yamlcomment:"Left pane width fraction for split preview (0.2..0.8, default: 0.4)"`
 	Intellisense IntellisenseConfig     `yaml:"intellisense,omitempty" yamlcomment:"Intellisense and completion settings"`
 	Help         HelpConfig             `yaml:"help,omitempty" yamlcomment:"Help text and function examples"`
 	Display      DisplayConfig          `yaml:"display" yamlcomment:"Display and layout settings"`
@@ -613,15 +619,16 @@ type ThemeConfigFile struct {
 // Uses action-based keys (help, search, filter, etc.) with mode-specific key bindings.
 type MenuConfigYAML struct {
 	// Action-based menu items
-	Help       MenuItemConfig `yaml:"help,omitempty" yamlcomment:"Help action"`
-	Search     MenuItemConfig `yaml:"search,omitempty" yamlcomment:"Search action"`
-	Filter     MenuItemConfig `yaml:"filter,omitempty" yamlcomment:"Filter action"`
-	Copy       MenuItemConfig `yaml:"copy,omitempty" yamlcomment:"Copy action"`
-	CopyValue  MenuItemConfig `yaml:"copy_value,omitempty" yamlcomment:"Copy value action"`
-	ViewToggle MenuItemConfig `yaml:"view_toggle,omitempty" yamlcomment:"Toggle between schema view and raw table"`
-	Expr       MenuItemConfig `yaml:"expr,omitempty" yamlcomment:"Expression toggle action"`
-	Quit       MenuItemConfig `yaml:"quit,omitempty" yamlcomment:"Quit action"`
-	Custom     MenuItemConfig `yaml:"custom,omitempty" yamlcomment:"Custom action"`
+	Help        MenuItemConfig `yaml:"help,omitempty" yamlcomment:"Help action"`
+	Search      MenuItemConfig `yaml:"search,omitempty" yamlcomment:"Search action"`
+	Filter      MenuItemConfig `yaml:"filter,omitempty" yamlcomment:"Filter action"`
+	Copy        MenuItemConfig `yaml:"copy,omitempty" yamlcomment:"Copy action"`
+	CopyValue   MenuItemConfig `yaml:"copy_value,omitempty" yamlcomment:"Copy value action"`
+	ViewToggle  MenuItemConfig `yaml:"view_toggle,omitempty" yamlcomment:"Toggle between schema view and raw table"`
+	SplitToggle MenuItemConfig `yaml:"split_toggle,omitempty" yamlcomment:"Toggle master-detail split preview"`
+	Expr        MenuItemConfig `yaml:"expr,omitempty" yamlcomment:"Expression toggle action"`
+	Quit        MenuItemConfig `yaml:"quit,omitempty" yamlcomment:"Quit action"`
+	Custom      MenuItemConfig `yaml:"custom,omitempty" yamlcomment:"Custom action"`
 
 	// Legacy F-key based items (for backwards compatibility)
 	F1  MenuItemConfig `yaml:"f1,omitempty" yamlcomment:"F1 menu item (legacy)"`

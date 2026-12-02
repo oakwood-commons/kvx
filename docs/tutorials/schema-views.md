@@ -60,6 +60,8 @@ When `x-kvx-list` is defined on an array schema, `kvx` renders each object as a 
 | `badgeFields` | `[]string` | Properties rendered as inline colored pill badges beside the title (array values expand into multiple badges) |
 | `secondaryFields` | `[]string` | Additional metadata keys rendered beneath the subtitle |
 | `arrayStyle` | `string` | Optional per-list index override (`none`, `index`, `numbered`, `bullet`) |
+| `splitPreview` | `string` | Master-detail split preview mode: `"auto"` (`>= 110` cols, default), `"always"` (`>= 90` cols), or `"off"` |
+| `splitRatio` | `number` | Fraction of width allocated to the left list pane (`0.2` to `0.8`, default: `0.4`) |
 
 Top-level schema metadata keys:
 - `x-kvx-icon`: Optional symbol shown before the collection header.

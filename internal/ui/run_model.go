@@ -76,11 +76,29 @@ func RunModel(appName string, root interface{}, helpTitle, helpText string, debu
 		m.DesiredWinHeight = runH
 		m.WinWidth = runW
 		m.WinHeight = runH
+		m.syncSplitWidthState(runW)
 		if m.StatusViewState != nil {
 			m.StatusViewState.Width = runW
 			m.StatusViewState.Height = runH
 		}
 		opts = append(opts, tea.WithWindowSize(runW, runH))
+	} else {
+		runW, runH := 80, 24
+		if w, h, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+			if w > 0 {
+				runW = w
+			}
+			if h > 0 {
+				runH = h
+			}
+		}
+		m.WinWidth = runW
+		m.WinHeight = runH
+		m.syncSplitWidthState(runW)
+		if m.StatusViewState != nil {
+			m.StatusViewState.Width = runW
+			m.StatusViewState.Height = runH
+		}
 	}
 
 	if len(startKeys) > 0 {

@@ -80,7 +80,7 @@ func (l configLoader) loadMergedConfig(cfgPath string) (ui.ThemeConfigFile, erro
 			App ui.AppConfig `yaml:"app"`
 			UI  uiBlock      `yaml:"ui"`
 		}
-		if err := yaml.Unmarshal(data, &nested); err == nil && (nested.UI.Theme.Default != "" || nested.UI.Defaults != (uiDefaults{}) || len(nested.UI.Themes) > 0 || menuHasData(nested.UI.Menu) || nested.App.Debug.MaxEvents != nil || nested.App.About.Name != "") {
+		if err := yaml.Unmarshal(data, &nested); err == nil && (nested.UI.Theme.Default != "" || nested.UI.SplitPreview != nil || nested.UI.SplitRatio != nil || nested.UI.Display != (ui.DisplayConfig{}) || nested.UI.Defaults != (uiDefaults{}) || len(nested.UI.Themes) > 0 || menuHasData(nested.UI.Menu) || nested.App.Debug.MaxEvents != nil || nested.App.About.Name != "") {
 			// Merge user config on top of defaults
 			cfg = mergeConfigFromNested(nested, cfg)
 			// Continue to populate themes if needed
@@ -212,6 +212,8 @@ func (l configLoader) sanitizeConfig(cfg ui.ThemeConfigFile) outputConfig {
 		UI: uiBlock{
 			Theme:        cfg.Theme,
 			Features:     cfg.Features,
+			SplitPreview: cfg.SplitPreview,
+			SplitRatio:   cfg.SplitRatio,
 			Intellisense: cfg.Intellisense,
 			Help:         cfg.Help,
 			Display:      cfg.Display,
@@ -234,7 +236,8 @@ func (l configLoader) addConfigComments(yml string) string {
 func mergeConfigFromNested(nested struct {
 	App ui.AppConfig `yaml:"app"`
 	UI  uiBlock      `yaml:"ui"`
-}, base ui.ThemeConfigFile) ui.ThemeConfigFile {
+}, base ui.ThemeConfigFile,
+) ui.ThemeConfigFile {
 	cfg := base
 	// Merge app-level settings
 	if nested.App.Debug.MaxEvents != nil {
@@ -300,11 +303,27 @@ func mergeConfigFromNested(nested struct {
 	if nested.UI.Features.AllowIntellisense != nil {
 		cfg.Features.AllowIntellisense = nested.UI.Features.AllowIntellisense
 	}
+	if nested.UI.SplitPreview != nil {
+		cfg.SplitPreview = nested.UI.SplitPreview
+	} else if nested.UI.Display.SplitPreview != nil {
+		cfg.SplitPreview = nested.UI.Display.SplitPreview
+	}
+	if nested.UI.SplitRatio != nil {
+		cfg.SplitRatio = nested.UI.SplitRatio
+	} else if nested.UI.Display.SplitRatio != nil {
+		cfg.SplitRatio = nested.UI.Display.SplitRatio
+	}
 	if nested.UI.Display.KeyColWidth != nil {
 		cfg.Display.KeyColWidth = nested.UI.Display.KeyColWidth
 	}
 	if nested.UI.Display.Sort != nil {
 		cfg.Display.Sort = nested.UI.Display.Sort
+	}
+	if nested.UI.Display.SplitPreview != nil {
+		cfg.Display.SplitPreview = nested.UI.Display.SplitPreview
+	}
+	if nested.UI.Display.SplitRatio != nil {
+		cfg.Display.SplitRatio = nested.UI.Display.SplitRatio
 	}
 	if ui.InfoPopupHasData(nested.UI.Popup.InfoPopup) {
 		cfg.Popup.InfoPopup = mergeInfoPopup(cfg.Popup.InfoPopup, nested.UI.Popup.InfoPopup)
@@ -476,7 +495,7 @@ func processTemplateString(text string, data map[string]interface{}) string {
 func menuHasData(menu ui.MenuConfigYAML) bool {
 	// Check action-based menu items (new format)
 	actionItems := []ui.MenuItemConfig{
-		menu.Help, menu.Search, menu.Filter, menu.Copy, menu.Expr, menu.Quit, menu.Custom,
+		menu.Help, menu.Search, menu.Filter, menu.Copy, menu.CopyValue, menu.ViewToggle, menu.SplitToggle, menu.Expr, menu.Quit, menu.Custom,
 	}
 	for _, it := range actionItems {
 		if it.Label != "" || it.Action != "" || it.Enabled != nil || it.PopupText != "" || ui.InfoPopupHasData(it.Popup) || it.Keys.Function != "" || it.Keys.Vim != "" || it.Keys.Emacs != "" {
@@ -561,6 +580,9 @@ func mergeMenuConfig(base, override ui.MenuConfigYAML) ui.MenuConfigYAML {
 	apply(override.Search, &out.Search)
 	apply(override.Filter, &out.Filter)
 	apply(override.Copy, &out.Copy)
+	apply(override.CopyValue, &out.CopyValue)
+	apply(override.ViewToggle, &out.ViewToggle)
+	apply(override.SplitToggle, &out.SplitToggle)
 	apply(override.Expr, &out.Expr)
 	apply(override.Quit, &out.Quit)
 	apply(override.Custom, &out.Custom)
@@ -669,6 +691,8 @@ type outputConfig struct {
 type uiBlock struct {
 	Theme        ui.ThemeSelectionConfig   `yaml:"theme,omitempty" json:"theme,omitempty"`
 	Features     ui.FeaturesConfig         `yaml:"features,omitempty" json:"features,omitempty"`
+	SplitPreview *string                   `yaml:"split_preview,omitempty" json:"split_preview,omitempty"`
+	SplitRatio   *float64                  `yaml:"split_ratio,omitempty" json:"split_ratio,omitempty"`
 	Intellisense ui.IntellisenseConfig     `yaml:"intellisense,omitempty" json:"intellisense,omitempty"`
 	Help         ui.HelpConfig             `yaml:"help,omitempty" json:"help,omitempty"`
 	Display      ui.DisplayConfig          `yaml:"display,omitempty" json:"display,omitempty"`
