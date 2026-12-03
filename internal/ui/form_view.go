@@ -47,15 +47,17 @@ const (
 )
 
 type formFieldState struct {
-	Schema          FormFieldSchema
-	Kind            formWidgetKind
-	Input           textinput.Model
-	BoolVal         bool
-	EnumIdx         int
-	Touched         bool
-	InitialSet      bool
-	CompiledPattern *regexp.Regexp
-	Err             string
+	Schema           FormFieldSchema
+	Kind             formWidgetKind
+	Input            textinput.Model
+	BoolVal          bool
+	EnumIdx          int
+	InvalidEnumInit  bool
+	InvalidEnumValue string
+	Touched          bool
+	InitialSet       bool
+	CompiledPattern  *regexp.Regexp
+	Err              string
 }
 
 // FormViewModel holds state for the interactive schema-driven form and command builder.
@@ -308,15 +310,20 @@ func initFormFieldState(fs FormFieldSchema, initMap map[string]any, inputW int, 
 				st.EnumIdx = idx
 				st.InitialSet = true
 				st.Touched = true
+			} else if s != "" || fs.Required {
+				st.InvalidEnumInit = true
+				st.InvalidEnumValue = s
+				st.InitialSet = true
+				st.Touched = true
 			}
 		}
-		if st.EnumIdx < 0 && fs.Default != nil {
+		if !st.InitialSet && st.EnumIdx < 0 && fs.Default != nil {
 			s := formatScalarDefault(fs.Default)
 			if idx := matchEnumOptionIndex(fs, s); idx >= 0 {
 				st.EnumIdx = idx
 			}
 		}
-		if st.EnumIdx < 0 && fs.Required && len(fs.Enum) > 0 && fs.Default == nil {
+		if !st.InitialSet && st.EnumIdx < 0 && fs.Required && len(fs.Enum) > 0 && fs.Default == nil {
 			st.EnumIdx = 0
 		}
 
@@ -1044,13 +1051,17 @@ func (fv *FormViewModel) stepEnum(idx, dir int) {
 		pos := f.EnumIdx + 1
 		pos = (pos + dir + span) % span
 		f.EnumIdx = pos - 1
-	} else {
-		cur := f.EnumIdx
-		if cur < 0 {
-			cur = 0
+	} else if f.EnumIdx < 0 {
+		if dir >= 0 {
+			f.EnumIdx = 0
+		} else {
+			f.EnumIdx = n - 1
 		}
-		f.EnumIdx = (cur + dir + n) % n
+	} else {
+		f.EnumIdx = (f.EnumIdx + dir + n) % n
 	}
+	f.InvalidEnumInit = false
+	f.InvalidEnumValue = ""
 	f.Touched = true
 	fv.revalidateFields()
 }
@@ -1138,6 +1149,8 @@ func (fv *FormViewModel) handleEnumPopupKey(msg tea.KeyPressMsg, keyStr string) 
 			}
 			chosen := filtered[fv.EnumPopupSelected]
 			fv.Fields[fv.EnumPopupFieldIdx].EnumIdx = chosen
+			fv.Fields[fv.EnumPopupFieldIdx].InvalidEnumInit = false
+			fv.Fields[fv.EnumPopupFieldIdx].InvalidEnumValue = ""
 			fv.Fields[fv.EnumPopupFieldIdx].Touched = true
 			fv.revalidateFields()
 			fv.closeEnumPopup()
@@ -1421,6 +1434,18 @@ func (fv *FormViewModel) resolveField(idx int) (val any, hasValue bool, isDefaul
 		return f.BoolVal, true, f.BoolVal == defBool, ""
 
 	case formWidgetEnum:
+		if f.InvalidEnumInit {
+			if f.InvalidEnumValue == "" && f.Schema.Required {
+				return nil, false, false, "required"
+			}
+			if f.Schema.IsSecret() {
+				return nil, false, false, "invalid selection"
+			}
+			return nil, false, false, fmt.Sprintf(
+				"must be one of: %s",
+				formatter.EscapeControlChars(strings.Join(f.Schema.Enum, ", ")),
+			)
+		}
 		if f.EnumIdx < 0 || f.EnumIdx >= len(f.Schema.Enum) {
 			if f.Schema.Default != nil {
 				rawDef := formatScalarDefault(f.Schema.Default)
@@ -1431,12 +1456,16 @@ func (fv *FormViewModel) resolveField(idx int) (val any, hasValue bool, isDefaul
 					return nil, false, true, ""
 				}
 				if matchEnumOptionIndex(f.Schema, rawDef) < 0 {
+					if f.Schema.IsSecret() {
+						return nil, false, true, "invalid selection"
+					}
 					return nil, false, true, fmt.Sprintf(
 						"must be one of: %s",
 						formatter.EscapeControlChars(strings.Join(f.Schema.Enum, ", ")),
 					)
 				}
-				return coerceEnumTypedValue(rawDef, f.Schema.Type), true, true, ""
+				defResolved := coerceEnumTypedValue(rawDef, f.Schema.Type)
+				return defResolved, true, true, validateEnumChoiceConstraints(rawDef, f.Schema, f.CompiledPattern)
 			}
 			if f.Schema.Required {
 				return nil, false, true, "required"
@@ -1450,7 +1479,7 @@ func (fv *FormViewModel) resolveField(idx int) (val any, hasValue bool, isDefaul
 			defFormatted := formatScalarDefault(f.Schema.Default)
 			isDef = defFormatted == choice || reflect.DeepEqual(resolved, coerceEnumTypedValue(defFormatted, f.Schema.Type))
 		}
-		return resolved, true, isDef, ""
+		return resolved, true, isDef, validateEnumChoiceConstraints(choice, f.Schema, f.CompiledPattern)
 
 	case formWidgetInteger:
 		raw := strings.TrimSpace(stripCRLF(f.Input.Value()))
@@ -1554,6 +1583,27 @@ func (fv *FormViewModel) resolveField(idx int) (val any, hasValue bool, isDefaul
 		return valStr, true, isDef, ""
 	}
 	return nil, false, true, ""
+}
+
+func validateEnumChoiceConstraints(choice string, fs FormFieldSchema, compiled *regexp.Regexp) string {
+	switch fs.Type {
+	case "integer":
+		parsed, ok := parseExactInt64String(choice)
+		if !ok {
+			return "must be an integer"
+		}
+		return checkInt64Bounds(parsed, fs)
+	case "number":
+		parsed, err := strconv.ParseFloat(choice, 64)
+		if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
+			return "must be a number"
+		}
+		return checkNumericBounds(parsed, fs.Minimum, fs.Maximum)
+	case "string", "":
+		return validateStringConstraints(choice, fs, compiled)
+	default:
+		return ""
+	}
 }
 
 func validateStringConstraints(val string, fs FormFieldSchema, compiled *regexp.Regexp) string {
@@ -1961,6 +2011,12 @@ func (fv *FormViewModel) renderFieldWidget(f *formFieldState, focused bool, inne
 	case formWidgetEnum:
 		curLabel := "(none)"
 		switch {
+		case f.InvalidEnumInit && f.InvalidEnumValue != "":
+			if f.Schema.IsSecret() {
+				curLabel = MaskedSecretPlaceholder
+			} else {
+				curLabel = formatter.EscapeControlChars(f.InvalidEnumValue)
+			}
 		case f.EnumIdx >= 0 && f.EnumIdx < len(f.Schema.Enum):
 			if f.Schema.IsSecret() {
 				curLabel = MaskedSecretPlaceholder

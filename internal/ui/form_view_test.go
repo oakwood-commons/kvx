@@ -974,3 +974,66 @@ func TestFormView_StartupKeysTerminalStopAndInteractiveCallbackCompletion(t *tes
 		assert.NotContains(t, m.FormViewState.FlashMsg, "timed out")
 	})
 }
+
+func TestFormView_EnumConstraintsAndInvalidInitialValues(t *testing.T) {
+	t.Run("enum selection enforces numeric bounds and string constraints", func(t *testing.T) {
+		minOne := 1.0
+		minLenThree := 3
+		fc := &FormDisplayConfig{
+			Title:         "Enum Constraints",
+			CommandPrefix: "run",
+			Fields: []FormFieldSchema{
+				{Name: "count", Type: "integer", Required: true, Enum: []string{"0", "1", "2"}, Minimum: &minOne},
+				{Name: "code", Type: "string", Required: true, Enum: []string{"ab", "abc"}, MinLength: &minLenThree},
+			},
+		}
+		submitted := 0
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+		m.OnFormSubmit = func(res FormResult) error {
+			submitted++
+			return nil
+		}
+		m.FormViewState.OnFormSubmit = m.OnFormSubmit
+
+		// Initial options ("0" and "ab") violate minimum: 1 and minLength: 3 -> blocked.
+		ApplyStartupKeys(m, []string{"<Ctrl+s>"})
+		assert.Equal(t, 0, submitted)
+		assert.Contains(t, m.FormViewState.Fields[0].Err, "must be >= 1")
+		assert.Contains(t, m.FormViewState.Fields[1].Err, "at least 3")
+
+		// Step both enums to valid choices ("1" and "abc") -> submits cleanly.
+		m2 := newTestFormModel(t, KeyModeVim, fc, nil)
+		m2.OnFormSubmit = m.OnFormSubmit
+		m2.FormViewState.OnFormSubmit = m2.OnFormSubmit
+		ApplyStartupKeys(m2, []string{"<Right><Tab><Right><Ctrl+s>"})
+		assert.Equal(t, 1, submitted)
+	})
+
+	t.Run("invalid initial enum value blocks submit until user selects valid option", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Invalid Initial Enum",
+			CommandPrefix: "deploy",
+			Fields: []FormFieldSchema{
+				{Name: "env", Type: "string", Required: true, Enum: []string{"prod", "staging"}},
+			},
+		}
+		var got map[string]any
+		m := newTestFormModel(t, KeyModeVim, fc, map[string]any{"env": "stagin"})
+		m.OnFormSubmit = func(res FormResult) error {
+			got = res.Values
+			return nil
+		}
+		m.FormViewState.OnFormSubmit = m.OnFormSubmit
+
+		ApplyStartupKeys(m, []string{"<Ctrl+s>"})
+		assert.Nil(t, got, "invalid initial enum must not silently submit Enum[0]")
+		assert.Contains(t, m.FormViewState.Fields[0].Err, "must be one of: prod, staging")
+
+		m2 := newTestFormModel(t, KeyModeVim, fc, map[string]any{"env": "stagin"})
+		m2.OnFormSubmit = m.OnFormSubmit
+		m2.FormViewState.OnFormSubmit = m2.OnFormSubmit
+		ApplyStartupKeys(m2, []string{"<Right><Ctrl+s>"})
+		require.NotNil(t, got)
+		assert.Equal(t, "prod", got["env"])
+	})
+}

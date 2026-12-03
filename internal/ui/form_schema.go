@@ -630,28 +630,28 @@ func parseFormNonNegativeInt(field string, v any) (int, error) {
 		}
 		return n, nil
 	case int64:
-		if n < 0 || n > int64(math.MaxInt) {
+		if n < 0 || n > math.MaxInt32 {
 			return 0, fmt.Errorf("display schema: %q must be >= 0 (got %d)", field, n)
 		}
-		return int(n), nil
+		return int(int32(n)), nil
 	case float64:
 		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || math.Trunc(n) != n {
 			return 0, fmt.Errorf("display schema: %q must be a non-negative integer (got %v)", field, n)
 		}
-		if math.MaxInt == math.MaxInt64 {
-			if n >= float64(math.MaxInt64) {
-				return 0, fmt.Errorf("display schema: %q exceeds maximum integer", field)
-			}
-		} else if n > float64(math.MaxInt) {
+		if n > float64(math.MaxInt32) {
 			return 0, fmt.Errorf("display schema: %q exceeds maximum integer", field)
 		}
-		return int(n), nil
+		return int(int32(n)), nil
 	case json.Number:
-		i, err := ParseJSONNumberInt64(n)
-		if err != nil || i < 0 || i > int64(math.MaxInt) {
+		canon, ok := NormalizeJSONIntegerString(n.String(), 20)
+		if !ok {
 			return 0, fmt.Errorf("display schema: %q must be a non-negative integer (got %q)", field, n.String())
 		}
-		return int(i), nil
+		parsed32, err := strconv.ParseInt(canon, 10, 32)
+		if err != nil || parsed32 < 0 {
+			return 0, fmt.Errorf("display schema: %q must be a non-negative integer (got %q)", field, n.String())
+		}
+		return int(int32(parsed32)), nil
 	default:
 		return 0, fmt.Errorf("display schema: %q must be a non-negative integer, got %T", field, v)
 	}
