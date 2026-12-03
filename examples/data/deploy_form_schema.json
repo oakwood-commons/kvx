@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["service", "environment"],
+  "x-kvx-form": {
+    "title": "Deploy Workload",
+    "description": "Configure deployment inputs and preview or copy the CLI command.",
+    "target": "deploy-workload",
+    "commandPrefix": "acme-cli deploy",
+    "argStyle": "flags",
+    "fieldOrder": ["service", "environment", "replicas", "dryRun", "tags", "apiToken"]
+  },
+  "properties": {
+    "service": {
+      "type": "string",
+      "title": "Service Name",
+      "description": "Kebab-case workload identifier",
+      "minLength": 3,
+      "maxLength": 32,
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "environment": {
+      "type": "string",
+      "title": "Environment",
+      "default": "dev",
+      "enum": ["dev", "staging", "prod"]
+    },
+    "replicas": {
+      "type": "integer",
+      "title": "Replicas",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 20
+    },
+    "dryRun": {
+      "type": "boolean",
+      "title": "Dry Run",
+      "default": false
+    },
+    "tags": {
+      "type": "array",
+      "title": "Tags",
+      "items": {
+        "type": "string",
+        "enum": ["web", "api", "worker", "canary"]
+      }
+    },
+    "apiToken": {
+      "type": "string",
+      "title": "API Token",
+      "format": "password",
+      "writeOnly": true
+    }
+  }
+}

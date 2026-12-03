@@ -13,11 +13,27 @@ func ApplyStartupKeys(m *Model, keys []string) {
 		return
 	}
 	applyMsg := func(msg tea.KeyPressMsg) {
+		if m.FormResult != nil {
+			return
+		}
+		hadAsyncBefore := m.FormViewState != nil && m.FormViewState.PendingAsyncCmd != nil
 		updated, cmd := m.Update(msg)
 		if updated != nil {
 			if um, ok := updated.(*Model); ok {
 				*m = *um
 			}
+		}
+		if m.ViewMode == "form" && m.FormViewState != nil && m.FormViewState.PendingAsyncCmd != nil && !hadAsyncBefore {
+			var followCmd tea.Cmd
+			if m.SnapshotMode {
+				followCmd = settleSnapshotFormSubmission(m)
+			} else {
+				followCmd = settleInteractiveStartupFormCmd(m)
+			}
+			if followCmd != nil {
+				m.PendingStartupCmds = append(m.PendingStartupCmds, followCmd)
+			}
+			return
 		}
 		if cmd != nil {
 			m.PendingStartupCmds = append(m.PendingStartupCmds, cmd)
@@ -26,6 +42,9 @@ func ApplyStartupKeys(m *Model, keys []string) {
 
 	sawEsc := false
 	for _, raw := range keys {
+		if m.FormResult != nil {
+			break
+		}
 		token := strings.TrimSpace(raw)
 		if token == "" {
 			continue
@@ -34,6 +53,9 @@ func ApplyStartupKeys(m *Model, keys []string) {
 		if strings.HasPrefix(token, `\`) {
 			token = strings.TrimPrefix(token, `\`)
 			for _, r := range token {
+				if m.FormResult != nil {
+					break
+				}
 				applyMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
 			}
 			continue
@@ -43,10 +65,16 @@ func ApplyStartupKeys(m *Model, keys []string) {
 		// Split into vim-style tokens and literal text segments
 		segments := parseTokenSegments(token)
 		for _, segment := range segments {
+			if m.FormResult != nil {
+				break
+			}
 			if segment.isVimKey {
 				// Process as vim-style key
 				if msgs, ok := keyMsgsFromToken(segment.text); ok {
 					for _, msg := range msgs {
+						if m.FormResult != nil {
+							break
+						}
 						if msg.Code == tea.KeyEscape {
 							sawEsc = true
 						}
@@ -56,6 +84,9 @@ func ApplyStartupKeys(m *Model, keys []string) {
 			} else {
 				// Process as literal text
 				for _, r := range segment.text {
+					if m.FormResult != nil {
+						break
+					}
 					applyMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
 				}
 			}
@@ -200,6 +231,16 @@ func keyMsgsFromToken(token string) ([]tea.KeyPressMsg, bool) {
 				rest = inner[4:]
 			} else {
 				rest = inner[2:]
+			}
+			switch strings.ToLower(rest) {
+			case "up":
+				return []tea.KeyPressMsg{{Code: tea.KeyUp, Mod: tea.ModAlt}}, true
+			case "down":
+				return []tea.KeyPressMsg{{Code: tea.KeyDown, Mod: tea.ModAlt}}, true
+			case "left":
+				return []tea.KeyPressMsg{{Code: tea.KeyLeft, Mod: tea.ModAlt}}, true
+			case "right":
+				return []tea.KeyPressMsg{{Code: tea.KeyRight, Mod: tea.ModAlt}}, true
 			}
 			runes := []rune(rest)
 			if len(runes) == 1 {

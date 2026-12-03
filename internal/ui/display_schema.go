@@ -35,6 +35,9 @@ type DisplaySchema struct {
 	// view for normalized diff reports or arrays of diff entries.
 	Diff *DiffDisplayConfig `json:"diff,omitempty"`
 
+	// Form configures a schema-driven interactive form and CLI command builder.
+	Form *FormDisplayConfig `json:"form,omitempty"`
+
 	// ColumnHints carries optional per-property display and semantic format
 	// hints extracted from the accompanying JSON Schema properties.
 	ColumnHints map[string]formatter.ColumnHint `json:"-"`
@@ -69,6 +72,9 @@ type ListDisplayConfig struct {
 
 	// SplitRatio sets the fraction of width allocated to the left list pane (0.2..0.8, default: 0.4).
 	SplitRatio float64 `json:"splitRatio,omitempty"`
+
+	// Form configures an optional per-item schema-driven form action in list view.
+	Form *FormDisplayConfig `json:"form,omitempty"`
 }
 
 // SplitPreview mode constants for ListDisplayConfig and UI configuration.
@@ -90,6 +96,9 @@ type DetailDisplayConfig struct {
 
 	// HiddenFields lists object keys that are excluded from the detail view entirely.
 	HiddenFields []string `json:"hiddenFields,omitempty"`
+
+	// Form configures an optional schema-driven form action in detail view.
+	Form *FormDisplayConfig `json:"form,omitempty"`
 }
 
 // DetailSection defines a group of fields rendered together with a specific layout.
@@ -274,6 +283,162 @@ type DiffDisplayConfig struct {
 	// SplitWidthThreshold sets the minimum terminal width for side-by-side
 	// Before | After panes; narrower widths stack Before above After (default: 90).
 	SplitWidthThreshold int `json:"splitWidthThreshold,omitempty"`
+}
+
+// Argument style constants for FormDisplayConfig.
+const (
+	FormArgStylePositionalKV = "positional-kv"
+	FormArgStyleFlags        = "flags"
+	FormArgStyleJSON         = "json"
+)
+
+// FormDisplayConfig controls how JSON Schema properties are rendered as an
+// interactive form and live CLI command builder (x-kvx-form).
+type FormDisplayConfig struct {
+	// Title is an optional heading shown in the top panel border.
+	Title string `json:"title,omitempty" yaml:"title,omitempty"`
+
+	// Description is optional introductory text shown above the form fields.
+	Description string `json:"description,omitempty" yaml:"description,omitempty"`
+
+	// Target identifies the command, solution, or operation being configured.
+	Target string `json:"target,omitempty" yaml:"target,omitempty"`
+
+	// CommandPrefix is prepended to assembled arguments in the live command preview
+	// and returned FormResult.Command (for example, "my-cli deploy app").
+	CommandPrefix string `json:"commandPrefix,omitempty" yaml:"commandPrefix,omitempty"`
+
+	// ArgStyle selects how form values are formatted into CLI arguments:
+	// "positional-kv" (key=value), "flags" (--key value / --bool-flag, default), or "json".
+	ArgStyle string `json:"argStyle,omitempty" yaml:"argStyle,omitempty"`
+
+	// FieldOrder specifies explicit field ordering; remaining fields fall back to
+	// required fields first, then alphabetical order.
+	FieldOrder []string `json:"fieldOrder,omitempty" yaml:"fieldOrder,omitempty"`
+
+	// OmitDefaults controls whether values matching schema defaults (or empty unset
+	// optional fields) are omitted from the assembled command. Defaults to true when nil.
+	OmitDefaults *bool `json:"omitDefaults,omitempty" yaml:"omitDefaults,omitempty"`
+
+	// SchemaField names an item property holding a nested JSON Schema object or JSON
+	// string when x-kvx-form is attached to x-kvx-list or x-kvx-detail items.
+	SchemaField string `json:"schemaField,omitempty" yaml:"schemaField,omitempty"`
+
+	// ValuesField names an item property holding initial map[string]any values when
+	// opening an item form from x-kvx-list or x-kvx-detail.
+	ValuesField string `json:"valuesField,omitempty" yaml:"valuesField,omitempty"`
+
+	// ActionLabel customizes the footer hint label when attached to list/detail views.
+	ActionLabel string `json:"actionLabel,omitempty" yaml:"actionLabel,omitempty"`
+
+	// Keys defines optional per-mode hotkeys to open the form from list/detail views.
+	Keys StatusKeyBindings `json:"keys,omitempty" yaml:"keys,omitempty"`
+
+	// Fields holds the ordered typed field definitions extracted from JSON Schema
+	// properties and required arrays (or supplied programmatically in Go).
+	Fields []FormFieldSchema `json:"fields,omitempty" yaml:"fields,omitempty"`
+}
+
+// EffectiveOmitDefaults reports whether default values should be omitted from
+// the assembled command string (defaults to true when OmitDefaults is nil).
+func (fc *FormDisplayConfig) EffectiveOmitDefaults() bool {
+	if fc == nil || fc.OmitDefaults == nil {
+		return true
+	}
+	return *fc.OmitDefaults
+}
+
+// EffectiveArgStyle returns the normalized argument formatting style, defaulting
+// to FormArgStyleFlags when ArgStyle is empty.
+func (fc *FormDisplayConfig) EffectiveArgStyle() string {
+	if fc == nil || fc.ArgStyle == "" {
+		return FormArgStyleFlags
+	}
+	return fc.ArgStyle
+}
+
+// FormFieldSchema describes a single input field extracted from JSON Schema
+// properties and required constraints.
+type FormFieldSchema struct {
+	Name        string   `json:"name" yaml:"name"`
+	Type        string   `json:"type,omitempty" yaml:"type,omitempty"`
+	Title       string   `json:"title,omitempty" yaml:"title,omitempty"`
+	Description string   `json:"description,omitempty" yaml:"description,omitempty"`
+	Default     any      `json:"default,omitempty" yaml:"default,omitempty"`
+	Required    bool     `json:"required,omitempty" yaml:"required,omitempty"`
+	Enum        []string `json:"enum,omitempty" yaml:"enum,omitempty"`
+	Format      string   `json:"format,omitempty" yaml:"format,omitempty"`
+	WriteOnly   bool     `json:"writeOnly,omitempty" yaml:"writeOnly,omitempty"`
+	Minimum     *float64 `json:"minimum,omitempty" yaml:"minimum,omitempty"`
+	Maximum     *float64 `json:"maximum,omitempty" yaml:"maximum,omitempty"`
+	MinLength   *int     `json:"minLength,omitempty" yaml:"minLength,omitempty"`
+	MaxLength   *int     `json:"maxLength,omitempty" yaml:"maxLength,omitempty"`
+	Pattern     string   `json:"pattern,omitempty" yaml:"pattern,omitempty"`
+	MinItems    *int     `json:"minItems,omitempty" yaml:"minItems,omitempty"`
+	MaxItems    *int     `json:"maxItems,omitempty" yaml:"maxItems,omitempty"`
+	ItemsEnum   []string `json:"itemsEnum,omitempty" yaml:"itemsEnum,omitempty"`
+
+	minRaw string `json:"-" yaml:"-"`
+	maxRaw string `json:"-" yaml:"-"`
+}
+
+// IsSecret reports whether the field represents sensitive input whose value must
+// be masked on screen, in snapshots, in debug logs, and in preview commands.
+func (f FormFieldSchema) IsSecret() bool {
+	return f.WriteOnly || f.Format == "password"
+}
+
+// FormResult carries the outcome of an interactive form session.
+type FormResult struct {
+	Submitted bool           `json:"submitted" yaml:"submitted"`
+	Target    string         `json:"target,omitempty" yaml:"target,omitempty"`
+	Values    map[string]any `json:"values,omitempty" yaml:"values,omitempty"`
+	Command   string         `json:"command,omitempty" yaml:"command,omitempty"`
+}
+
+// FormSubmitFunc validates and processes a submitted FormResult.
+// Returning a non-nil error keeps the form open and displays the error as a warning flash.
+type FormSubmitFunc func(result FormResult) error
+
+// FormPreviewFunc generates structured preview or dry-run data from current form
+// values. Note that values contains raw unmasked inputs (including writeOnly and
+// password fields) for dry-run evaluation; redact secrets via RedactFormSecrets
+// before returning maps intended for screen display.
+type FormPreviewFunc func(values map[string]any) (any, error)
+
+// IsStandaloneFormSchema reports whether ds activates a top-level root form view
+// rather than a list or status screen.
+func IsStandaloneFormSchema(ds *DisplaySchema) bool {
+	if ds == nil || ds.Form == nil || ds.List != nil {
+		return false
+	}
+	if ds.Status != nil && ds.Status.TitleField != "" {
+		return false
+	}
+	return true
+}
+
+// RedactFormSecrets returns a shallow copy of values with any secret fields in fc
+// replaced by MaskedSecretPlaceholder so preview payloads never expose secrets.
+func RedactFormSecrets(fc *FormDisplayConfig, values map[string]any) map[string]any {
+	if values == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(values))
+	for k, v := range values {
+		out[k] = v
+	}
+	if fc == nil {
+		return out
+	}
+	for _, f := range fc.Fields {
+		if f.IsSecret() {
+			if _, exists := out[f.Name]; exists {
+				out[f.Name] = MaskedSecretPlaceholder
+			}
+		}
+	}
+	return out
 }
 
 // MergeDisplaySchemaColumnHints returns a shallow copy of ds with explicit

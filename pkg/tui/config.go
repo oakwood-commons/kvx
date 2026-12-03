@@ -12,6 +12,13 @@ import (
 // awaiting completion.
 type StatusInputSubmitFunc = ui.StatusInputSubmitFunc
 
+// FormSubmitFunc handles validated submission of an interactive x-kvx-form.
+// Returning a non-nil error keeps the form open and displays the error as a warning flash.
+type FormSubmitFunc = ui.FormSubmitFunc
+
+// FormPreviewFunc generates structured dry-run or preview data from current x-kvx-form values.
+type FormPreviewFunc = ui.FormPreviewFunc
+
 // Config holds host-provided settings for running the TUI.
 type Config struct {
 	AppName            string
@@ -52,6 +59,8 @@ type Config struct {
 	SplitRatio                 float64                // Left pane width fraction for split preview (0.2..0.8, default: 0.4)
 	Done                       <-chan StatusResult    // Optional channel for async completion in status view mode
 	OnStatusInput              StatusInputSubmitFunc  // Optional callback invoked when text is submitted from StatusDisplayConfig.Input
+	OnFormSubmit               FormSubmitFunc         // Optional callback invoked when an x-kvx-form is submitted
+	OnFormPreview              FormPreviewFunc        // Optional callback invoked to preview/dry-run current x-kvx-form values
 	OpenURL                    func(url string) error // Optional custom URL opener for status "open-url" actions (falls back to ui.OpenURL when nil)
 }
 

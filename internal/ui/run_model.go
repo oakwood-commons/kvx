@@ -17,6 +17,13 @@ import (
 // Width/height of 0 will auto-detect the terminal size (falling back to defaults).
 // Extra ProgramOptions (e.g., custom IO) can be provided to mirror tea.NewProgram.
 func RunModel(appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) error {
+	_, err := RunModelWithFormResult(appName, root, helpTitle, helpText, debugEnabled, debugSink, initialExpr, width, height, startKeys, noColor, exprModeEntryHelp, functionHelpOverrides, configure, opts...)
+	return err
+}
+
+// RunModelWithFormResult starts the Bubble Tea TUI and returns any captured
+// FormResult after the alt-screen exits cleanly.
+func RunModelWithFormResult(appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) (*FormResult, error) {
 	_ = appName
 	_ = helpTitle
 	_ = helpText
@@ -38,7 +45,7 @@ func RunModel(appName string, root interface{}, helpTitle, helpText string, debu
 	if configure != nil {
 		configure(&m)
 	}
-	// Trigger custom view mode detection (list/detail) now that DisplaySchema may be set.
+	// Trigger custom view mode detection (list/detail/status/diff/form) now that DisplaySchema may be set.
 	m.updateViewMode(root)
 
 	// Eager auto-decode: recursively decode all serialized scalars at load time
@@ -81,6 +88,10 @@ func RunModel(appName string, root interface{}, helpTitle, helpText string, debu
 			m.StatusViewState.Width = runW
 			m.StatusViewState.Height = runH
 		}
+		if m.FormViewState != nil {
+			m.FormViewState.Width = runW
+			m.FormViewState.Height = runH
+		}
 		opts = append(opts, tea.WithWindowSize(runW, runH))
 	} else {
 		runW, runH := 80, 24
@@ -99,6 +110,10 @@ func RunModel(appName string, root interface{}, helpTitle, helpText string, debu
 			m.StatusViewState.Width = runW
 			m.StatusViewState.Height = runH
 		}
+		if m.FormViewState != nil {
+			m.FormViewState.Width = runW
+			m.FormViewState.Height = runH
+		}
 	}
 
 	if len(startKeys) > 0 {
@@ -114,13 +129,15 @@ func RunModel(appName string, root interface{}, helpTitle, helpText string, debu
 
 	prog := tea.NewProgram(&m, opts...)
 	finalModel, err := prog.Run()
+	var capturedForm *FormResult
 	if finalModel != nil {
 		if fm, ok := finalModel.(*Model); ok && fm != nil {
 			flushDebugEvents(fm, debugSink)
 			printPendingCLIExpr(fm)
+			capturedForm = fm.FormResult
 		}
 	}
-	return err
+	return capturedForm, err
 }
 
 func applyInitialExpr(m *Model, expr string) {

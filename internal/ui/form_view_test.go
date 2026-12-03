@@ -1,0 +1,976 @@
+package ui
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func intPtr(n int) *int           { return &n }
+func floatPtr(f float64) *float64 { return &f }
+func boolPtr(b bool) *bool        { return &b }
+
+func newTestFormModel(t *testing.T, keyMode KeyMode, fc *FormDisplayConfig, initData map[string]any) *Model {
+	t.Helper()
+	if initData == nil {
+		initData = map[string]any{}
+	}
+	ds := &DisplaySchema{
+		Version: "v1",
+		Form:    fc,
+	}
+	m := InitialModel(initData)
+	m.Root = initData
+	m.Node = initData
+	m.NoColor = true
+	m.KeyMode = keyMode
+	m.WinWidth = 110
+	m.WinHeight = 30
+	m.DisplaySchema = ds
+	m.updateViewMode(initData)
+	require.Equal(t, "form", m.ViewMode)
+	require.NotNil(t, m.FormViewState)
+	return &m
+}
+
+func TestFormView_TextEntryNeverCapturesGlobalKeysAcrossKeymaps(t *testing.T) {
+	for _, mode := range []KeyMode{KeyModeVim, KeyModeEmacs, KeyModeFunction} {
+		t.Run(string(mode), func(t *testing.T) {
+			fc := &FormDisplayConfig{
+				Title:         "Text Safety",
+				CommandPrefix: "demo run",
+				ArgStyle:      FormArgStyleFlags,
+				Fields: []FormFieldSchema{
+					{Name: "label", Type: "string", Required: true},
+					{Name: "offset", Type: "integer", Minimum: floatPtr(-10), Maximum: floatPtr(10)},
+				},
+			}
+			m := newTestFormModel(t, mode, fc, nil)
+
+			// Type characters that normally trigger vim/menu shortcuts (y, d, s, h, j, k, l, q, v, /, ?, :, -)
+			// plus negative number -5 in the integer field.
+			ApplyStartupKeys(m, []string{"ydshjklqv/?:- test<Tab>-5"})
+
+			require.Equal(t, "form", m.ViewMode)
+			assert.False(t, m.AdvancedSearchActive, "search must never steal keys in form mode")
+			assert.False(t, m.MapFilterActive, "map filter must never steal keys in form mode")
+			assert.False(t, m.InputFocused, "expr input must never steal keys in form mode")
+			assert.False(t, m.isSplitPreviewApplicable(), "split preview must be inapplicable in form mode")
+
+			res := m.FormViewState.BuildResult(false)
+			assert.Equal(t, "ydshjklqv/?:- test", res.Values["label"])
+			assert.Equal(t, -5, res.Values["offset"])
+			assert.Equal(t, "demo run --label 'ydshjklqv/?:- test' --offset=-5", res.Command)
+		})
+	}
+}
+
+func TestFormView_NumericStepperAndValidation(t *testing.T) {
+	fc := &FormDisplayConfig{
+		Title:         "Numeric Test",
+		CommandPrefix: "scale",
+		ArgStyle:      FormArgStylePositionalKV,
+		Fields: []FormFieldSchema{
+			{Name: "count", Type: "integer", Default: 2, Minimum: floatPtr(-2), Maximum: floatPtr(3)},
+			{Name: "ratio", Type: "number", Minimum: floatPtr(0.5), Maximum: floatPtr(2.5)},
+		},
+	}
+	m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+	// Alt+Up twice from default 2 clamps at maximum 3.
+	ApplyStartupKeys(m, []string{"<Alt+Up><Alt+Up>"})
+	assert.Equal(t, "3", m.FormViewState.Fields[0].Input.Value())
+
+	// Alt+Down six times clamps at minimum -2.
+	ApplyStartupKeys(m, []string{"<Alt+Down><Alt+Down><Alt+Down><Alt+Down><Alt+Down><Alt+Down>"})
+	assert.Equal(t, "-2", m.FormViewState.Fields[0].Input.Value())
+
+	// Up/Down moves focus across fields rather than mutating numbers.
+	ApplyStartupKeys(m, []string{"<Down>not-a-number"})
+	assert.Equal(t, 1, m.FormViewState.FocusIdx)
+	assert.Equal(t, "must be a number", m.FormViewState.Fields[1].Err)
+
+	// Clear with Ctrl+u and enter out-of-range float.
+	ApplyStartupKeys(m, []string{"<C-u>0.1"})
+	assert.Contains(t, m.FormViewState.Fields[1].Err, "must be >= 0.5")
+
+	ApplyStartupKeys(m, []string{"<C-u>1.25"})
+	assert.Empty(t, m.FormViewState.Fields[1].Err)
+	assert.Equal(t, "scale count=-2 ratio=1.25", m.FormViewState.CurrentCommand())
+
+	// NormalizeJSONIntegerString rejects huge exponents and non-JSON rational/hex syntax in O(1).
+	_, ok := NormalizeJSONIntegerString("1e9999999999", 20)
+	assert.False(t, ok)
+	_, ok = NormalizeJSONIntegerString("6/3", 20)
+	assert.False(t, ok)
+	_, ok = NormalizeJSONIntegerString("0x10", 20)
+	assert.False(t, ok)
+	canon, ok := NormalizeJSONIntegerString("1.5e2", 20)
+	assert.True(t, ok)
+	assert.Equal(t, "150", canon)
+}
+
+func TestFormView_EnumInlineAndFilterablePopup(t *testing.T) {
+	fc := &FormDisplayConfig{
+		Title:         "Region Picker",
+		CommandPrefix: "deploy",
+		ArgStyle:      FormArgStyleFlags,
+		Fields: []FormFieldSchema{
+			{
+				Name:    "tier",
+				Type:    "string",
+				Default: "standard",
+				Enum:    []string{"free", "standard", "enterprise"},
+			},
+			{
+				Name:     "region",
+				Type:     "string",
+				Required: true,
+				Enum: []string{
+					"us-east-1", "us-east-2", "us-west-1",
+					"us-west-2", "eu-west-1", "eu-central-1", "ap-southeast-1",
+				},
+			},
+		},
+	}
+	m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+	// Inline <= 5 enum cycles with Right; Enter advances focus to the >5 enum field.
+	ApplyStartupKeys(m, []string{"<Right><Enter>"})
+	assert.Equal(t, 1, m.FormViewState.FocusIdx)
+	assert.False(t, m.FormViewState.EnumPopupOpen)
+
+	// Enter on >5 enum opens filterable popup; Esc cancels popup without leaving form.
+	ApplyStartupKeys(m, []string{"<Enter>central<Esc>"})
+	assert.Equal(t, "form", m.ViewMode)
+	assert.False(t, m.FormViewState.EnumPopupOpen)
+	assert.Equal(t, "us-east-1", m.FormViewState.Fields[1].Schema.Enum[m.FormViewState.Fields[1].EnumIdx])
+
+	// Re-open popup, filter "central", and press Enter to select "eu-central-1".
+	ApplyStartupKeys(m, []string{"<Enter>central<Enter>"})
+	assert.False(t, m.FormViewState.EnumPopupOpen)
+	res := m.FormViewState.BuildResult(false)
+	assert.Equal(t, "enterprise", res.Values["tier"])
+	assert.Equal(t, "eu-central-1", res.Values["region"])
+	assert.Equal(t, "deploy --tier enterprise --region eu-central-1", res.Command)
+}
+
+func TestFormView_StringArrayBooleanValidationAndSecretMasking(t *testing.T) {
+	fc := &FormDisplayConfig{
+		Title:         "Security & Validation",
+		CommandPrefix: "auth login",
+		ArgStyle:      FormArgStylePositionalKV,
+		Fields: []FormFieldSchema{
+			{
+				Name:      "username",
+				Type:      "string",
+				Required:  true,
+				MinLength: intPtr(4),
+				MaxLength: intPtr(8),
+				Pattern:   "^[a-z]+$",
+			},
+			{
+				Name:      "secret",
+				Type:      "string",
+				Format:    "password",
+				WriteOnly: true,
+				Required:  true,
+			},
+			{
+				Name:      "scopes",
+				Type:      "array",
+				MinItems:  intPtr(2),
+				MaxItems:  intPtr(3),
+				ItemsEnum: []string{"read", "write", "admin"},
+			},
+			{
+				Name:    "verify",
+				Type:    "boolean",
+				Default: true,
+			},
+		},
+	}
+	m := newTestFormModel(t, KeyModeVim, fc, nil)
+	m.DebugMode = true
+
+	// Short string triggers minLength error; uppercase triggers pattern error; >8 triggers maxLength.
+	ApplyStartupKeys(m, []string{"ab"})
+	assert.Contains(t, m.FormViewState.Fields[0].Err, "at least 4")
+	ApplyStartupKeys(m, []string{"<C-u>ABCD"})
+	assert.Contains(t, m.FormViewState.Fields[0].Err, "must match pattern")
+	ApplyStartupKeys(m, []string{"<C-u>abcdefghi"})
+	assert.Contains(t, m.FormViewState.Fields[0].Err, "at most 8")
+	ApplyStartupKeys(m, []string{"<C-u>alice"})
+	assert.Empty(t, m.FormViewState.Fields[0].Err)
+
+	// Move to secret field and verify keystrokes are NOT recorded in debug events or LastKey.
+	ApplyStartupKeys(m, []string{"<Tab>"})
+	require.True(t, m.FormViewState.IsMaskedInput())
+	eventsBefore := len(m.DebugEvents)
+	ApplyStartupKeys(m, []string{"s3cr3t!"})
+	assert.Equal(t, eventsBefore, len(m.DebugEvents), "masked field must suppress keystroke debug logging")
+	for _, ev := range m.DebugEvents {
+		assert.NotContains(t, ev.Message, "s3cr3t!")
+	}
+
+	// Move to array field: test minItems and itemsEnum validation.
+	ApplyStartupKeys(m, []string{"<Tab>read"})
+	assert.Contains(t, m.FormViewState.Fields[2].Err, "at least 2")
+	ApplyStartupKeys(m, []string{", unknown"})
+	assert.Contains(t, m.FormViewState.Fields[2].Err, "invalid item")
+	ApplyStartupKeys(m, []string{"<C-u>read, write"})
+	assert.Empty(t, m.FormViewState.Fields[2].Err)
+
+	// Toggle boolean default=true -> false so omitDefaults includes verify=false.
+	ApplyStartupKeys(m, []string{"<Tab><Space>"})
+	rendered := m.FormViewState.Render(100, 26, true)
+	assert.NotContains(t, rendered, "s3cr3t!")
+	assert.Contains(t, rendered, "(7 chars)")
+	assert.Contains(t, rendered, "secret='********'")
+	assert.Equal(t, "auth login username=alice secret='********' scopes=read,write verify=false", m.FormViewState.CurrentCommand())
+}
+
+func TestFormView_ArgStylesAndPOSIXQuoting(t *testing.T) {
+	fields := []FormFieldSchema{
+		{Name: "msg", Type: "string"},
+		{Name: "token", Type: "string", WriteOnly: true},
+		{Name: "force", Type: "boolean", Default: false},
+		{Name: "env", Type: "string", Default: "dev"},
+	}
+	initVals := map[string]any{
+		"msg":   "it's $HOME * here",
+		"token": "top-secret",
+		"force": true,
+	}
+
+	t.Run("positional-kv omitDefaults true", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			CommandPrefix: "cli exec",
+			ArgStyle:      FormArgStylePositionalKV,
+			Fields:        fields,
+		}, initVals)
+		assert.Equal(t, `cli exec msg='it'\''s $HOME * here' token='********' force=true`, m.FormViewState.CurrentCommand())
+	})
+
+	t.Run("flags omitDefaults false", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			CommandPrefix: "cli exec",
+			ArgStyle:      FormArgStyleFlags,
+			OmitDefaults:  boolPtr(false),
+			Fields:        fields,
+		}, map[string]any{"msg": "hello world"})
+		assert.Equal(t, `cli exec --msg 'hello world' --force=false --env dev`, m.FormViewState.CurrentCommand())
+	})
+
+	t.Run("json with commandPrefix", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			CommandPrefix: "cli apply -p",
+			ArgStyle:      FormArgStyleJSON,
+			Fields:        fields,
+		}, initVals)
+		assert.Equal(t, `cli apply -p '{"msg":"it'\''s $HOME * here","token":"********","force":true}'`, m.FormViewState.CurrentCommand())
+	})
+
+	t.Run("json standalone without commandPrefix", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			ArgStyle: FormArgStyleJSON,
+			Fields:   fields,
+		}, initVals)
+		assert.Equal(t, `{"msg":"it's $HOME * here","token":"********","force":true}`, m.FormViewState.CurrentCommand())
+	})
+}
+
+func TestFormView_ShortcutsAndActionButtonsAcrossModes(t *testing.T) {
+	var copied string
+	origCopy := copyToClipboardFn
+	copyToClipboardFn = func(text string) error {
+		copied = text
+		return nil
+	}
+	defer func() { copyToClipboardFn = origCopy }()
+
+	makeFields := func() []FormFieldSchema {
+		return []FormFieldSchema{
+			{Name: "enabled", Type: "boolean", Default: false},
+			{Name: "name", Type: "string", Default: "svc"},
+		}
+	}
+
+	t.Run("emacs shortcuts ctrl+s alt+d alt+w beat menu bindings", func(t *testing.T) {
+		previewed := false
+		m := newTestFormModel(t, KeyModeEmacs, &FormDisplayConfig{
+			CommandPrefix: "run",
+			Fields:        makeFields(),
+		}, map[string]any{"enabled": true})
+		m.OnFormPreview = func(vals map[string]any) (any, error) {
+			previewed = true
+			return map[string]any{"dryRun": vals["enabled"]}, nil
+		}
+		m.FormViewState.OnFormPreview = m.OnFormPreview
+
+		copied = ""
+		ApplyStartupKeys(m, []string{"<Alt+w>"})
+		assert.Equal(t, "run --enabled", copied)
+
+		m.SnapshotMode = true
+		ApplyStartupKeys(m, []string{"<Alt+d>"})
+		assert.True(t, previewed)
+		assert.NotEqual(t, "form", m.ViewMode)
+
+		// Left arrow at preview root restores form too.
+		ApplyStartupKeys(m, []string{"<Left>"})
+		assert.Equal(t, "form", m.ViewMode)
+
+		ApplyStartupKeys(m, []string{"<C-s>"})
+		require.NotNil(t, m.FormResult)
+		assert.True(t, m.FormResult.Submitted)
+		assert.False(t, m.AdvancedSearchActive)
+	})
+
+	t.Run("function mode f5 f8 f9 and action bar buttons", func(t *testing.T) {
+		previewCalls := 0
+		m := newTestFormModel(t, KeyModeFunction, &FormDisplayConfig{
+			CommandPrefix: "run",
+			Fields:        makeFields(),
+		}, map[string]any{"enabled": true})
+		m.OnFormPreview = func(vals map[string]any) (any, error) {
+			previewCalls++
+			return map[string]any{"ok": true}, nil
+		}
+		m.FormViewState.OnFormPreview = m.OnFormPreview
+		m.SnapshotMode = true
+
+		copied = ""
+		ApplyStartupKeys(m, []string{"<F5>"})
+		assert.Equal(t, "run --enabled", copied)
+
+		ApplyStartupKeys(m, []string{"<F8><Esc>"})
+		assert.Equal(t, 1, previewCalls)
+		assert.Equal(t, "form", m.ViewMode)
+
+		// Navigate via Tab onto [ Submit ], [ Preview ], [ Copy Command ] buttons and trigger with Enter.
+		copied = ""
+		ApplyStartupKeys(m, []string{"<Tab><Tab><Right><Right><Enter>"})
+		assert.Equal(t, "run --enabled", copied)
+
+		ApplyStartupKeys(m, []string{"<F9>"})
+		require.NotNil(t, m.FormResult)
+		assert.True(t, m.FormResult.Submitted)
+	})
+
+	t.Run("vim y copies on non-text widget but inserts literal y in text widget", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			CommandPrefix: "run",
+			Fields:        makeFields(),
+		}, map[string]any{"enabled": true})
+
+		copied = ""
+		// FocusIdx 0 is boolean (non-text) -> 'y' copies command.
+		ApplyStartupKeys(m, []string{"y"})
+		assert.Equal(t, "run --enabled", copied)
+
+		// FocusIdx 1 is string -> 'y' types literal "y".
+		copied = ""
+		ApplyStartupKeys(m, []string{"<Tab>yes"})
+		assert.Empty(t, copied)
+		assert.Equal(t, "yes", m.FormViewState.Fields[1].Input.Value())
+	})
+}
+
+func TestFormView_NestedListAndDetailItemFormAction(t *testing.T) {
+	items := []any{
+		map[string]any{
+			"name":        "deploy-api",
+			"description": "Deploy API workload",
+			"schema": map[string]any{
+				"type":     "object",
+				"required": []any{"env"},
+				"x-kvx-form": map[string]any{
+					"commandPrefix": "runner exec {target}",
+					"argStyle":      "positional-kv",
+				},
+				"properties": map[string]any{
+					"env": map[string]any{"type": "string", "enum": []any{"dev", "prod"}},
+				},
+			},
+		},
+	}
+	ds := &DisplaySchema{
+		Version: "v1",
+		List: &ListDisplayConfig{
+			TitleField:    "name",
+			SubtitleField: "description",
+			SplitPreview:  SplitPreviewOff,
+		},
+		Detail: &DetailDisplayConfig{
+			TitleField:   "name",
+			HiddenFields: []string{"schema"},
+			Sections: []DetailSection{
+				{Title: "Overview", Fields: []string{"description"}, Layout: DisplayLayoutParagraph},
+			},
+		},
+	}
+
+	m := InitialModel(items)
+	m.Root = items
+	m.Node = items
+	m.NoColor = true
+	m.KeyMode = KeyModeVim
+	m.WinWidth = 100
+	m.WinHeight = 26
+	m.DisplaySchema = ds
+	m.updateViewMode(items)
+	require.Equal(t, "list", m.ViewMode)
+
+	// Drill into detail view, press Enter (or 'r') to open item form, edit enum, then Esc back to detail.
+	ApplyStartupKeys(&m, []string{"<Enter>"})
+	require.Equal(t, "detail", m.ViewMode)
+
+	ApplyStartupKeys(&m, []string{"r"})
+	require.Equal(t, "form", m.ViewMode)
+	require.NotNil(t, m.FormViewState)
+	assert.Equal(t, "deploy-api", m.FormViewState.Config.Target)
+	assert.Equal(t, "runner exec deploy-api env=dev", m.FormViewState.CurrentCommand())
+
+	// Esc pops back to detail view, and second Esc pops back to list view.
+	ApplyStartupKeys(&m, []string{"<Esc>"})
+	assert.Equal(t, "detail", m.ViewMode)
+	ApplyStartupKeys(&m, []string{"<Esc>"})
+	assert.Equal(t, "list", m.ViewMode)
+}
+
+func TestFormView_ControlCharEscapingAndSnapshotTimeout(t *testing.T) {
+	t.Run("escapes C0 and C1 control sequences in schema metadata", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Bad\x1b]52;c;evil\x07Title",
+			Description:   "Desc\u009d52;c;evil",
+			CommandPrefix: "cmd\x1b[31m",
+			Fields: []FormFieldSchema{
+				{
+					Name:        "choice",
+					Type:        "string",
+					Title:       "Label\u009b2J",
+					Description: "Help\x07bell",
+					Enum:        []string{"opt\u009d1", "opt2"},
+				},
+			},
+		}
+		snap := RenderModelSnapshot(map[string]any{}, ModelSnapshotConfig{
+			Width:   100,
+			Height:  24,
+			NoColor: true,
+			Configure: func(m *Model) {
+				m.DisplaySchema = &DisplaySchema{Version: "v1", Form: fc}
+			},
+		})
+		assert.NotContains(t, snap, "\x1b]52;")
+		assert.NotContains(t, snap, "\u009d52;")
+		assert.NotContains(t, snap, "\u009b2J")
+	})
+
+	t.Run("snapshot bounds stalled OnFormPreview callback", func(t *testing.T) {
+		prevTimeout := snapshotSubmitTimeout
+		snapshotSubmitTimeout = 25 * time.Millisecond
+		defer func() { snapshotSubmitTimeout = prevTimeout }()
+
+		fc := &FormDisplayConfig{
+			Title:  "Timeout Form",
+			Fields: []FormFieldSchema{{Name: "name", Type: "string", Default: "ok"}},
+		}
+		blockCh := make(chan struct{})
+		defer close(blockCh)
+
+		snap := RenderModelSnapshot(map[string]any{}, ModelSnapshotConfig{
+			Width:     90,
+			Height:    20,
+			NoColor:   true,
+			StartKeys: []string{"<Alt+d>"},
+			Configure: func(m *Model) {
+				m.DisplaySchema = &DisplaySchema{Version: "v1", Form: fc}
+				m.OnFormPreview = func(values map[string]any) (any, error) {
+					<-blockCh
+					return nil, nil
+				}
+			},
+		})
+		assert.Contains(t, snap, "timed out")
+	})
+
+	t.Run("paste strips CRLF and is blocked when modal help is open", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Paste Form",
+			CommandPrefix: "run",
+			Fields:        []FormFieldSchema{{Name: "note", Type: "string"}},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+		// While F1 help modal is open, paste is ignored.
+		m.HelpVisible = true
+		_, _ = m.Update(tea.PasteMsg{Content: "blocked\r\ntext"})
+		assert.Empty(t, m.FormViewState.Fields[0].Input.Value())
+
+		// Once modal closes, paste strips CR/LF and inserts cleanly.
+		m.HelpVisible = false
+		_, _ = m.Update(tea.PasteMsg{Content: "clean\r\npaste"})
+		assert.Equal(t, "cleanpaste", m.FormViewState.Fields[0].Input.Value())
+	})
+}
+
+func TestFormView_ColorWidthBoundsAndViewportScrolling(t *testing.T) {
+	t.Run("styled NoColor false output never exceeds terminal width", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Styled Width Bounds",
+			Description:   "Verify styled Bubbles textinputs with suffixes stay strictly inside borders.",
+			CommandPrefix: "acme-cli deploy",
+			ArgStyle:      FormArgStyleFlags,
+			Fields: []FormFieldSchema{
+				{Name: "service", Type: "string", Required: true},
+				{Name: "replicas", Type: "integer", Default: 3},
+				{Name: "token", Type: "string", WriteOnly: true},
+			},
+		}
+		for _, width := range []int{80, 52, 32} {
+			snap := RenderModelSnapshot(map[string]any{
+				"service":  "checkout-gateway-service",
+				"replicas": 3,
+				"token":    "super-secret-value",
+			}, ModelSnapshotConfig{
+				Width:   width,
+				Height:  20,
+				NoColor: false,
+				Configure: func(m *Model) {
+					m.DisplaySchema = &DisplaySchema{Version: "v1", Form: fc}
+				},
+			})
+			for i, line := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
+				assert.LessOrEqual(t, ansiVisibleWidth(line), width, "width=%d line %d overflowed", width, i)
+			}
+		}
+	})
+
+	t.Run("ten fields scroll cleanly across odd even and compact heights", func(t *testing.T) {
+		fields := make([]FormFieldSchema, 0, 10)
+		for i := range 10 {
+			fields = append(fields, FormFieldSchema{
+				Name:  fmt.Sprintf("field_%02d", i+1),
+				Title: fmt.Sprintf("Field %02d", i+1),
+				Type:  "string",
+			})
+		}
+		fc := &FormDisplayConfig{
+			Title:         "Scrollable Form",
+			CommandPrefix: "runner apply",
+			Fields:        fields,
+		}
+
+		for _, h := range []int{14, 15, 8} {
+			m := newTestFormModel(t, KeyModeVim, fc, nil)
+			m.WinWidth = 72
+			m.WinHeight = h
+			// Tab down to field_09 and verify focused field and Submit button remain visible.
+			ApplyStartupKeys(m, []string{"<Tab><Tab><Tab><Tab><Tab><Tab><Tab><Tab>"})
+			require.Equal(t, 8, m.FormViewState.FocusIdx)
+			rendered := m.FormViewState.Render(70, h, true)
+			assert.Contains(t, rendered, "Field 09")
+			assert.Contains(t, rendered, "Submit")
+		}
+
+		// Resize updates EnumFilterInput width without panic on narrow dimensions.
+		enumOpts := make([]string, 0, 7)
+		for i := range 7 {
+			enumOpts = append(enumOpts, fmt.Sprintf("region-%d", i+1))
+		}
+		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			Title:  "Resize Test",
+			Fields: []FormFieldSchema{{Name: "region", Type: "string", Enum: enumOpts}},
+		}, nil)
+		_, _ = m.Update(tea.WindowSizeMsg{Width: 32, Height: 8})
+		out := m.FormViewState.Render(30, 6, true)
+		for _, line := range strings.Split(out, "\n") {
+			assert.LessOrEqual(t, ansiVisibleWidth(line), 30)
+		}
+		assert.LessOrEqual(t, m.FormViewState.EnumFilterInput.Width(), 30)
+	})
+}
+
+func TestFormView_EnumPopupZeroMatchAndLongListScroll(t *testing.T) {
+	opts := make([]string, 0, 12)
+	for i := range 12 {
+		opts = append(opts, fmt.Sprintf("option-%02d", i+1))
+	}
+	fc := &FormDisplayConfig{
+		Title:  "Long Enum",
+		Fields: []FormFieldSchema{{Name: "choice", Type: "string", Default: "option-01", Enum: opts}},
+	}
+	m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+	// Open popup and scroll down to the 12th item (beyond 10-row popup window).
+	ApplyStartupKeys(m, []string{"<Enter><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down>"})
+	require.True(t, m.FormViewState.EnumPopupOpen)
+	assert.Equal(t, 11, m.FormViewState.EnumPopupSelected)
+	assert.Greater(t, m.FormViewState.EnumPopupScroll, 0)
+	rendered := m.FormViewState.Render(80, 24, true)
+	assert.Contains(t, rendered, "option-12")
+
+	// Filter to zero matches: Enter does not close or overwrite selection; Esc preserves option-01.
+	ApplyStartupKeys(m, []string{"no-such-match<Enter>"})
+	assert.True(t, m.FormViewState.EnumPopupOpen)
+	assert.Contains(t, m.FormViewState.Render(80, 24, true), "(no matching options)")
+	ApplyStartupKeys(m, []string{"<Esc>"})
+	assert.False(t, m.FormViewState.EnumPopupOpen)
+	assert.Equal(t, 0, m.FormViewState.Fields[0].EnumIdx)
+}
+
+func TestFormView_ValidationEdgeCasesAndSecretWidgetTypes(t *testing.T) {
+	fc := &FormDisplayConfig{
+		Title:         "Edge Validation",
+		CommandPrefix: "vault write",
+		ArgStyle:      FormArgStylePositionalKV,
+		Fields: []FormFieldSchema{
+			{Name: "emptyDefaultReq", Type: "string", Required: true, Default: ""},
+			{Name: "pin", Type: "integer", WriteOnly: true, Default: 1234},
+			{
+				Name:      "tokens",
+				Type:      "array",
+				WriteOnly: true,
+				MaxItems:  intPtr(2),
+				ItemsEnum: []string{"tok-a", "tok-b"},
+			},
+			{Name: "payload", Type: "string"},
+		},
+	}
+	m := newTestFormModel(t, KeyModeVim, fc, map[string]any{
+		"pin":     9876,
+		"tokens":  []any{"tok-a", "bad-secret-tok", "tok-b"},
+		"payload": "line\x1b]52;c;evil\x07end",
+	})
+
+	// Submitting while emptyDefaultReq is empty and tokens exceeds maxItems/enum blocks submission.
+	ApplyStartupKeys(m, []string{"<Ctrl+s>"})
+	assert.Nil(t, m.FormResult)
+	assert.Equal(t, 0, m.FormViewState.FocusIdx)
+	assert.Equal(t, "required", m.FormViewState.Fields[0].Err)
+	// Secret array invalid item error redacts the secret value rather than echoing it.
+	assert.NotContains(t, m.FormViewState.Fields[2].Err, "bad-secret-tok")
+
+	// Rendered view masks integer and array secret widgets as well.
+	rendered := m.FormViewState.Render(100, 26, true)
+	assert.NotContains(t, rendered, "9876")
+	assert.NotContains(t, rendered, "bad-secret-tok")
+
+	// Fix emptyDefaultReq and tokens; verify maxItems check first, then valid submission.
+	ApplyStartupKeys(m, []string{"ok<Tab><Tab><C-u>tok-a, tok-b, tok-a"})
+	assert.Contains(t, m.FormViewState.Fields[2].Err, "at most 2")
+	ApplyStartupKeys(m, []string{"<C-u>tok-a, tok-b<Ctrl+s>"})
+
+	require.NotNil(t, m.FormResult)
+	assert.True(t, m.FormResult.Submitted)
+	assert.Equal(t, 9876, m.FormResult.Values["pin"])
+	assert.Equal(t, []string{"tok-a", "tok-b"}, m.FormResult.Values["tokens"])
+	assert.NotContains(t, m.FormResult.Command, "9876")
+	assert.NotContains(t, m.FormResult.Command, "tok-a")
+	assert.NotContains(t, m.FormResult.Command, "\x1b")
+	assert.Contains(t, m.FormResult.Command, "pin='********'")
+	assert.Contains(t, m.FormResult.Command, "tokens='********'")
+}
+
+func TestFormView_QuitPreviewCancelAndWideSplitItemForm(t *testing.T) {
+	t.Run("F10 and Emacs Ctrl+g in form and preview never set PendingCLIExpr", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Quit Safety",
+			CommandPrefix: "run",
+			Fields:        []FormFieldSchema{{Name: "name", Type: "string", Default: "svc"}},
+		}
+		m := newTestFormModel(t, KeyModeEmacs, fc, nil)
+		m.OnFormPreview = func(vals map[string]any) (any, error) {
+			return map[string]any{"preview": vals["name"]}, nil
+		}
+		m.FormViewState.OnFormPreview = m.OnFormPreview
+		m.SnapshotMode = true
+
+		// Enter preview, press Ctrl+g in Emacs mode -> restores form.
+		ApplyStartupKeys(m, []string{"<Alt+d><Ctrl+g>"})
+		assert.Equal(t, "form", m.ViewMode)
+
+		// Enter preview again, press F10 -> cancels cleanly without PendingCLIExpr.
+		ApplyStartupKeys(m, []string{"<Alt+d><F10>"})
+		assert.Empty(t, m.PendingCLIExpr)
+		require.NotNil(t, m.FormResult)
+		assert.False(t, m.FormResult.Submitted)
+	})
+
+	t.Run("wide SplitPreviewAuto list shows ActionLabel hint and opens item form via split focus or F9", func(t *testing.T) {
+		items := []any{
+			map[string]any{
+				"name":        "deploy-edge",
+				"description": "Edge proxy deployment",
+			},
+		}
+		ds := &DisplaySchema{
+			Version: "v1",
+			List: &ListDisplayConfig{
+				TitleField:    "name",
+				SubtitleField: "description",
+				SplitPreview:  SplitPreviewAuto,
+				Form: &FormDisplayConfig{
+					ActionLabel:   "configure",
+					CommandPrefix: "edgectl apply {target}",
+					Fields:        []FormFieldSchema{{Name: "region", Type: "string", Default: "us-east-1"}},
+				},
+			},
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Info", Fields: []string{"description"}, Layout: DisplayLayoutParagraph},
+				},
+			},
+		}
+
+		// Width 120 activates SplitPreviewAuto; footer includes custom ActionLabel "configure".
+		snap := RenderModelSnapshot(items, ModelSnapshotConfig{
+			Width:   120,
+			Height:  26,
+			NoColor: true,
+			Configure: func(m *Model) {
+				m.DisplaySchema = ds
+			},
+		})
+		assert.Contains(t, snap, "configure")
+
+		// Enter focuses right split detail pane; pressing 'r' opens item form; Ctrl+c hard-quits even from nested form.
+		m := InitialModel(items)
+		m.Root = items
+		m.Node = items
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 120
+		m.WinHeight = 26
+		m.DisplaySchema = ds
+		m.updateViewMode(items)
+		require.Equal(t, "list", m.ViewMode)
+
+		ApplyStartupKeys(&m, []string{"<Enter>r"})
+		require.Equal(t, "form", m.ViewMode)
+		assert.Equal(t, "deploy-edge", m.FormViewState.Config.Target)
+
+		// Esc restores split-focused list state.
+		ApplyStartupKeys(&m, []string{"<Esc>"})
+		assert.Equal(t, "list", m.ViewMode)
+		assert.True(t, m.SplitFocusedRight)
+
+		// Function mode F9 opens item form directly from list view before menu key handling, and Ctrl+c hard-quits.
+		m.SplitFocusedRight = false
+		m.KeyMode = KeyModeFunction
+		ApplyStartupKeys(&m, []string{"<F9>"})
+		require.Equal(t, "form", m.ViewMode)
+		ApplyStartupKeys(&m, []string{"<Ctrl+c>"})
+		assert.Nil(t, m.FormParentState)
+		require.NotNil(t, m.FormResult)
+		assert.False(t, m.FormResult.Submitted)
+	})
+}
+
+func TestFormView_SecretEnumPopupFilterMaskingAndReset(t *testing.T) {
+	fc := &FormDisplayConfig{
+		Title:         "Secret Enum Popup",
+		CommandPrefix: "vault-cli rotate",
+		Fields: []FormFieldSchema{
+			{
+				Name:      "secretKey",
+				Type:      "string",
+				WriteOnly: true,
+				Format:    "password",
+				Enum:      []string{"sec-alpha-1", "sec-alpha-2", "sec-beta-3", "sec-gamma-4", "sec-delta-5", "sec-omega-6"},
+			},
+			{
+				Name: "region",
+				Type: "string",
+				Enum: []string{"us-east-1", "us-east-2", "us-west-1", "us-west-2", "eu-west-1", "ap-south-1"},
+			},
+		},
+	}
+
+	m := newTestFormModel(t, KeyModeVim, fc, nil)
+	m.DebugMode = true
+	m.SnapshotMode = true
+
+	// Open secret enum popup (> 5 options) and type secret filter characters.
+	ApplyStartupKeys(m, []string{"<Enter>omega"})
+	require.True(t, m.FormViewState.EnumPopupOpen)
+	assert.True(t, m.FormViewState.IsMaskedInput())
+
+	renderedSecretPopup := m.FormViewState.Render(90, 22, true)
+	assert.NotContains(t, renderedSecretPopup, "omega")
+	assert.NotContains(t, renderedSecretPopup, "sec-omega-6")
+	assert.Contains(t, renderedSecretPopup, "•")
+
+	// Keystrokes typed into the secret enum filter must not leak into LastKey or debug events.
+	assert.NotEqual(t, "a", m.LastKey)
+	for _, ev := range m.DebugEvents {
+		assert.NotContains(t, ev.Message, "omega")
+	}
+
+	// Select the filtered secret option, then advance to the non-secret >5 enum and open its popup.
+	ApplyStartupKeys(m, []string{"<Enter><Tab><Enter>west"})
+	require.True(t, m.FormViewState.EnumPopupOpen)
+	assert.False(t, m.FormViewState.IsMaskedInput())
+
+	renderedPlainPopup := m.FormViewState.Render(90, 22, true)
+	assert.Contains(t, renderedPlainPopup, "west")
+	assert.Contains(t, renderedPlainPopup, "us-west-1")
+}
+
+func TestFormView_LargeIntegerEnumPreservesNumericType(t *testing.T) {
+	rawSchema := `{
+	  "type": "object",
+	  "required": ["quota"],
+	  "properties": {
+	    "quota": {
+	      "type": "integer",
+	      "default": 1000000,
+	      "enum": [1000000, 2000000, 5000000]
+	    }
+	  }
+	}`
+	var rawMap map[string]any
+	require.NoError(t, json.Unmarshal([]byte(rawSchema), &rawMap))
+
+	fields, err := ExtractFormFieldsFromJSONSchema(rawMap, nil)
+	require.NoError(t, err)
+	require.Len(t, fields, 1)
+	assert.Equal(t, []string{"1000000", "2000000", "5000000"}, fields[0].Enum)
+
+	omitFalse := false
+	fc := &FormDisplayConfig{
+		ArgStyle:     FormArgStyleJSON,
+		OmitDefaults: &omitFalse,
+		Fields:       fields,
+	}
+
+	// Initial selection decoded from JSON as float64(2000000) resolves as int(2000000).
+	var initData map[string]any
+	require.NoError(t, json.Unmarshal([]byte(`{"quota":2000000}`), &initData))
+
+	m := newTestFormModel(t, KeyModeVim, fc, initData)
+	ApplyStartupKeys(m, []string{"<Ctrl+s>"})
+	require.NotNil(t, m.FormResult)
+	assert.True(t, m.FormResult.Submitted)
+	assert.Equal(t, 2000000, m.FormResult.Values["quota"])
+	assert.Equal(t, `{"quota":2000000}`, m.FormResult.Command)
+}
+
+func TestFormView_ProjectedListItemPreviewRestoresProjectionState(t *testing.T) {
+	root := map[string]any{
+		"items": []any{
+			map[string]any{"name": "alpha", "enabled": true},
+			map[string]any{"name": "beta", "enabled": false},
+			map[string]any{"name": "gamma", "enabled": true},
+		},
+	}
+	ds := &DisplaySchema{
+		Version: "v1",
+		List: &ListDisplayConfig{
+			TitleField: "name",
+			Form: &FormDisplayConfig{
+				ActionLabel:   "run",
+				CommandPrefix: "svcctl run {target}",
+				Fields:        []FormFieldSchema{{Name: "region", Type: "string", Default: "us-east-1"}},
+			},
+		},
+		Detail: &DetailDisplayConfig{
+			TitleField: "name",
+		},
+	}
+
+	m := InitialModel(root)
+	m.Root = root
+	m.Node = root
+	m.NoColor = true
+	m.KeyMode = KeyModeVim
+	m.WinWidth = 100
+	m.WinHeight = 26
+	m.DisplaySchema = ds
+	m.OnFormPreview = func(vals map[string]any) (any, error) {
+		return map[string]any{"previewRegion": vals["region"]}, nil
+	}
+	m.SnapshotMode = true
+
+	applyInitialExpr(&m, "_.items.filter(x, x.enabled)")
+	require.Equal(t, "list", m.ViewMode)
+	require.NotNil(t, m.ProjectionRoot)
+	require.Equal(t, "_.items.filter(x, x.enabled)", m.ProjectionExpr)
+
+	// Open item form (Ctrl+s in vim list mode), trigger preview (Alt+d), return to form (Esc), and cancel back to list (Esc).
+	ApplyStartupKeys(&m, []string{"<Ctrl+s><Alt+d><Esc><Esc>"})
+	assert.Equal(t, "list", m.ViewMode)
+	require.NotNil(t, m.ProjectionRoot)
+	assert.Equal(t, "_.items.filter(x, x.enabled)", m.ProjectionExpr)
+	assert.Equal(t, "(_.items.filter(x, x.enabled))[0]", m.formatNavPathForDisplay("[0]"))
+}
+
+func TestFormView_StartupKeysTerminalStopAndInteractiveCallbackCompletion(t *testing.T) {
+	t.Run("stops applying remaining startup keys after successful submit or cancel while allowing error retry", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Terminal Stop",
+			CommandPrefix: "run",
+			Fields:        []FormFieldSchema{{Name: "name", Type: "string", Required: true}},
+		}
+
+		// Duplicate <Ctrl+s><Ctrl+s> when first submit succeeds invokes OnFormSubmit once.
+		submitCalls := 0
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+		m.OnFormSubmit = func(res FormResult) error {
+			submitCalls++
+			return nil
+		}
+		m.FormViewState.OnFormSubmit = m.OnFormSubmit
+		ApplyStartupKeys(m, []string{"svc<Ctrl+s><Ctrl+s>"})
+		assert.Equal(t, 1, submitCalls)
+		require.NotNil(t, m.FormResult)
+		assert.True(t, m.FormResult.Submitted)
+
+		// <Esc><Ctrl+s> cancels the standalone form and ignores trailing <Ctrl+s>.
+		cancelSubmitCalls := 0
+		mCancel := newTestFormModel(t, KeyModeVim, fc, nil)
+		mCancel.OnFormSubmit = func(res FormResult) error {
+			cancelSubmitCalls++
+			return nil
+		}
+		mCancel.FormViewState.OnFormSubmit = mCancel.OnFormSubmit
+		ApplyStartupKeys(mCancel, []string{"svc<Esc><Ctrl+s>"})
+		assert.Equal(t, 0, cancelSubmitCalls)
+		require.NotNil(t, mCancel.FormResult)
+		assert.False(t, mCancel.FormResult.Submitted)
+	})
+
+	t.Run("interactive startup does not enforce snapshotSubmitTimeout on slow callbacks", func(t *testing.T) {
+		prevTimeout := snapshotSubmitTimeout
+		snapshotSubmitTimeout = 15 * time.Millisecond
+		defer func() { snapshotSubmitTimeout = prevTimeout }()
+
+		fc := &FormDisplayConfig{
+			Title:         "Slow Interactive Callback",
+			CommandPrefix: "run",
+			Fields:        []FormFieldSchema{{Name: "name", Type: "string", Default: "ok"}},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+		// SnapshotMode is false during interactive RunModelWithFormResult / RunForm startup.
+		m.SnapshotMode = false
+		m.OnFormSubmit = func(res FormResult) error {
+			time.Sleep(45 * time.Millisecond)
+			return nil
+		}
+		m.FormViewState.OnFormSubmit = m.OnFormSubmit
+
+		ApplyStartupKeys(m, []string{"<Ctrl+s>"})
+		require.NotNil(t, m.FormResult)
+		assert.True(t, m.FormResult.Submitted)
+		assert.NotContains(t, m.FormViewState.FlashMsg, "timed out")
+	})
+}

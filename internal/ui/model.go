@@ -247,18 +247,24 @@ type Model struct {
 	VirtualScrolling     bool   // Whether virtual scrolling is enabled
 	ScrollBufferRows     int    // Extra rows to render above/below viewport
 
-	// Display schema for rich TUI rendering (list/detail/status/diff views)
-	DisplaySchema    *DisplaySchema                  // Optional schema for list/detail/status/diff view modes
-	ColumnHints      map[string]formatter.ColumnHint // Optional column formatting hints independent of DisplaySchema
-	ViewMode         string                          // Current view mode: "", "list", "detail", "status", "diff"
-	ListViewState    *ListViewModel                  // State for list view rendering
-	DetailViewState  *DetailViewModel                // State for detail view rendering
-	StatusViewState  *StatusViewModel                // State for status view rendering
-	DiffViewState    *DiffViewModel                  // State for side-by-side diff view rendering
-	DetailSourcePath string                          // Path from which we drilled into detail view (to navigate back)
-	ListPanelMode    string                          // ListPanelModeSearch or ListPanelModeFilter — determines search panel behaviour in list view
-	ShowRawView      bool                            // Sticky override: force default table view instead of schema list/detail
-	PreRawViewMode   string                          // ViewMode saved when entering raw view, used to restore list/detail on toggle-back
+	// Display schema for rich TUI rendering (list/detail/status/diff/form views)
+	DisplaySchema          *DisplaySchema                  // Optional schema for list/detail/status/diff/form view modes
+	ColumnHints            map[string]formatter.ColumnHint // Optional column formatting hints independent of DisplaySchema
+	ViewMode               string                          // Current view mode: "", "list", "detail", "status", "diff", "form"
+	ListViewState          *ListViewModel                  // State for list view rendering
+	DetailViewState        *DetailViewModel                // State for detail view rendering
+	StatusViewState        *StatusViewModel                // State for status view rendering
+	DiffViewState          *DiffViewModel                  // State for side-by-side diff view rendering
+	FormViewState          *FormViewModel                  // State for schema-driven interactive form rendering
+	OnFormSubmit           FormSubmitFunc                  // Optional callback invoked when x-kvx-form is submitted
+	OnFormPreview          FormPreviewFunc                 // Optional callback invoked to preview current x-kvx-form values
+	FormResult             *FormResult                     // Captured outcome of an interactive form session
+	FormParentState        *formParentReturnState          // Saved list/detail state when an item action opens a form
+	FormPreviewReturnState *formPreviewReturnState         // Saved form state when OnFormPreview pushes a preview node
+	DetailSourcePath       string                          // Path from which we drilled into detail view (to navigate back)
+	ListPanelMode          string                          // ListPanelModeSearch or ListPanelModeFilter — determines search panel behaviour in list view
+	ShowRawView            bool                            // Sticky override: force default table view instead of schema list/detail
+	PreRawViewMode         string                          // ViewMode saved when entering raw view, used to restore list/detail on toggle-back
 
 	// Snapshot of list/detail/diff state captured when entering raw view, restored on toggle-back.
 	preRawListSelected     int
@@ -502,7 +508,298 @@ func (m *Model) navigateBack() (tea.Model, tea.Cmd) {
 		newModel.restoreCursorForPath(newModel.Path)
 		return newModel, nil
 	}
+	if m.FormPreviewReturnState != nil {
+		return m.restoreFormFromPreview()
+	}
 	return m, nil
+}
+
+func (m *Model) openItemForm(formSchema *DisplaySchema, initValues any) (tea.Model, tea.Cmd) {
+	var clonedKeys []string
+	if len(m.PathKeys) > 0 {
+		clonedKeys = make([]string, len(m.PathKeys))
+		copy(clonedKeys, m.PathKeys)
+	}
+	var clonedRows []table.Row
+	if len(m.AllRows) > 0 {
+		clonedRows = make([]table.Row, len(m.AllRows))
+		copy(clonedRows, m.AllRows)
+	}
+	var clonedRowKeys []string
+	if len(m.AllRowKeys) > 0 {
+		clonedRowKeys = make([]string, len(m.AllRowKeys))
+		copy(clonedRowKeys, m.AllRowKeys)
+	}
+	m.FormParentState = &formParentReturnState{
+		ViewMode:          m.ViewMode,
+		Node:              m.Node,
+		ProjectionRoot:    m.ProjectionRoot,
+		ProjectionExpr:    m.ProjectionExpr,
+		Path:              m.Path,
+		PathKeys:          clonedKeys,
+		DetailSourcePath:  m.DetailSourcePath,
+		PathInputValue:    m.PathInput.Value(),
+		ExprDisplay:       m.ExprDisplay,
+		ExprType:          m.ExprType,
+		AllRows:           clonedRows,
+		AllRowKeys:        clonedRowKeys,
+		TableCursor:       m.Tbl.Cursor(),
+		DisplaySchema:     m.DisplaySchema,
+		ListViewState:     m.ListViewState,
+		DetailViewState:   m.DetailViewState,
+		SplitFocusedRight: m.SplitFocusedRight,
+		SplitRightScroll:  m.SplitRightScroll,
+	}
+	m.SplitFocusedRight = false
+	m.DisplaySchema = formSchema
+	m.Node = initValues
+	m.ViewMode = "form"
+	m.ListViewState = nil
+	m.DetailViewState = nil
+	m.DiffViewState = nil
+	m.FormViewState = buildFormViewModel(
+		initValues, formSchema, m.KeyMode, m.NoColor,
+		m.OnFormSubmit, m.OnFormPreview, m.WinWidth, m.WinHeight,
+	)
+	m.applyLayout(true)
+	if m.FormViewState != nil {
+		return m, m.FormViewState.Init()
+	}
+	return m, nil
+}
+
+func (m *Model) restoreParentFromForm() (tea.Model, tea.Cmd) {
+	ps := m.FormParentState
+	if ps == nil {
+		return m, tea.Quit
+	}
+	m.FormParentState = nil
+	m.FormViewState = nil
+	m.ViewMode = ps.ViewMode
+	m.Node = ps.Node
+	m.ProjectionRoot = ps.ProjectionRoot
+	m.ProjectionExpr = ps.ProjectionExpr
+	m.Path = ps.Path
+	m.PathKeys = ps.PathKeys
+	m.DetailSourcePath = ps.DetailSourcePath
+	m.PathInput.SetValue(ps.PathInputValue)
+	m.PathInput.SetCursor(len(ps.PathInputValue))
+	m.ExprDisplay = ps.ExprDisplay
+	m.ExprType = ps.ExprType
+	m.AllRows = ps.AllRows
+	m.AllRowKeys = ps.AllRowKeys
+	m.Tbl.SetRows(ps.AllRows)
+	m.Tbl.SetCursor(ps.TableCursor)
+	m.DisplaySchema = ps.DisplaySchema
+	m.ListViewState = ps.ListViewState
+	m.DetailViewState = ps.DetailViewState
+	m.SplitFocusedRight = ps.SplitFocusedRight
+	m.SplitRightScroll = ps.SplitRightScroll
+	m.applyLayout(true)
+	return m, nil
+}
+
+func (m *Model) enterFormPreview(previewData any) (tea.Model, tea.Cmd) {
+	normalized, err := loader.LoadObject(previewData)
+	if err != nil || normalized == nil {
+		if previewData != nil {
+			normalized = previewData
+		} else {
+			normalized = map[string]any{}
+		}
+	}
+	var clonedKeys []string
+	if len(m.PathKeys) > 0 {
+		clonedKeys = make([]string, len(m.PathKeys))
+		copy(clonedKeys, m.PathKeys)
+	}
+	var clonedRows []table.Row
+	if len(m.AllRows) > 0 {
+		clonedRows = make([]table.Row, len(m.AllRows))
+		copy(clonedRows, m.AllRows)
+	}
+	var clonedRowKeys []string
+	if len(m.AllRowKeys) > 0 {
+		clonedRowKeys = make([]string, len(m.AllRowKeys))
+		copy(clonedRowKeys, m.AllRowKeys)
+	}
+	m.FormPreviewReturnState = &formPreviewReturnState{
+		Root:             m.Root,
+		Node:             m.Node,
+		ProjectionRoot:   m.ProjectionRoot,
+		ProjectionExpr:   m.ProjectionExpr,
+		Path:             m.Path,
+		PathKeys:         clonedKeys,
+		DetailSourcePath: m.DetailSourcePath,
+		PathInputValue:   m.PathInput.Value(),
+		ExprDisplay:      m.ExprDisplay,
+		ExprType:         m.ExprType,
+		AllRows:          clonedRows,
+		AllRowKeys:       clonedRowKeys,
+		TableCursor:      m.Tbl.Cursor(),
+		DisplaySchema:    m.DisplaySchema,
+		FormViewState:    m.FormViewState,
+		ParentState:      m.FormParentState,
+		ShowRawView:      m.ShowRawView,
+		PreRawViewMode:   m.PreRawViewMode,
+		DecodedActive:    m.DecodedActive,
+		DecodedPath:      m.DecodedPath,
+	}
+	m.FormParentState = nil
+	m.FormViewState = nil
+	m.ShowRawView = false
+	m.PreRawViewMode = ""
+	m.DecodedActive = false
+	m.DecodedPath = ""
+
+	if m.DisplaySchema != nil {
+		dsCopy := *m.DisplaySchema
+		dsCopy.Form = nil
+		m.DisplaySchema = &dsCopy
+	}
+	m.Root = normalized
+	m.ProjectionRoot = nil
+	m.ProjectionExpr = ""
+	m.ViewMode = ""
+	newModel := m.NavigateTo(normalized, "")
+	newModel.applyLayout(true)
+	return newModel, nil
+}
+
+func (m *Model) restoreFormFromPreview() (tea.Model, tea.Cmd) {
+	prs := m.FormPreviewReturnState
+	if prs == nil {
+		return m, nil
+	}
+	m.FormPreviewReturnState = nil
+	m.Root = prs.Root
+	m.Node = prs.Node
+	m.ProjectionRoot = prs.ProjectionRoot
+	m.ProjectionExpr = prs.ProjectionExpr
+	m.Path = prs.Path
+	m.PathKeys = prs.PathKeys
+	m.DetailSourcePath = prs.DetailSourcePath
+	m.PathInput.SetValue(prs.PathInputValue)
+	m.PathInput.SetCursor(len(prs.PathInputValue))
+	m.ExprDisplay = prs.ExprDisplay
+	m.ExprType = prs.ExprType
+	m.AllRows = prs.AllRows
+	m.AllRowKeys = prs.AllRowKeys
+	m.Tbl.SetRows(prs.AllRows)
+	m.Tbl.SetCursor(prs.TableCursor)
+	m.DisplaySchema = prs.DisplaySchema
+	m.FormViewState = prs.FormViewState
+	m.FormParentState = prs.ParentState
+	m.ShowRawView = prs.ShowRawView
+	m.PreRawViewMode = prs.PreRawViewMode
+	m.DecodedActive = prs.DecodedActive
+	m.DecodedPath = prs.DecodedPath
+	m.ViewMode = "form"
+	m.ListViewState = nil
+	m.DetailViewState = nil
+	m.DiffViewState = nil
+	m.AdvancedSearchActive = false
+	m.SearchContextActive = false
+	m.MapFilterActive = false
+	m.FilterActive = false
+	m.FilterBuffer = ""
+	if m.FormViewState != nil {
+		m.FormViewState.Width = m.WinWidth
+		m.FormViewState.Height = m.WinHeight
+		m.FormViewState.KeyMode = m.KeyMode
+		m.FormViewState.NoColor = m.NoColor
+		m.FormViewState.syncFocus()
+	}
+	m.applyLayout(true)
+	return m, textinput.Blink
+}
+
+func (m *Model) handleFormHardQuit() (tea.Model, tea.Cmd) {
+	if m.FormViewState != nil {
+		m.FormViewState.AsyncReqID++
+		m.FormViewState.Submitting = false
+		m.FormViewState.Previewing = false
+		m.FormViewState.PendingAsyncCmd = nil
+		res := m.FormViewState.BuildResult(false)
+		m.FormResult = &res
+	} else {
+		m.FormResult = &FormResult{Submitted: false, Values: map[string]any{}}
+	}
+	m.FormParentState = nil
+	return m, tea.Quit
+}
+
+func (m *Model) handleFormCancel() (tea.Model, tea.Cmd) {
+	if m.FormViewState != nil {
+		m.FormViewState.AsyncReqID++
+		m.FormViewState.Submitting = false
+		m.FormViewState.Previewing = false
+		m.FormViewState.PendingAsyncCmd = nil
+	}
+	if m.FormParentState != nil {
+		return m.restoreParentFromForm()
+	}
+	if m.FormViewState != nil {
+		res := m.FormViewState.BuildResult(false)
+		m.FormResult = &res
+	} else {
+		m.FormResult = &FormResult{Submitted: false, Values: map[string]any{}}
+	}
+	return m, tea.Quit
+}
+
+func (m *Model) handleFormSubmitResult(msg formSubmitResultMsg) (tea.Model, tea.Cmd) {
+	if m.FormViewState == nil || msg.ReqID != m.FormViewState.AsyncReqID {
+		return m, nil
+	}
+	m.FormViewState.Submitting = false
+	m.FormViewState.PendingAsyncCmd = nil
+	if msg.Err != nil {
+		return m, m.FormViewState.setFlash("⚠ "+msg.Err.Error(), true)
+	}
+	res := msg.Result
+	m.FormResult = &res
+	return m, tea.Quit
+}
+
+func (m *Model) handleFormPreviewResult(msg formPreviewResultMsg) (tea.Model, tea.Cmd) {
+	if m.FormViewState == nil || msg.ReqID != m.FormViewState.AsyncReqID {
+		return m, nil
+	}
+	m.FormViewState.Previewing = false
+	m.FormViewState.PendingAsyncCmd = nil
+	if msg.Err != nil {
+		return m, m.FormViewState.setFlash("⚠ "+msg.Err.Error(), true)
+	}
+	return m.enterFormPreview(msg.Data)
+}
+
+func (m *Model) tryOpenActiveItemForm(keyStr string) (bool, tea.Model, tea.Cmd) {
+	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail") {
+		return false, m, nil
+	}
+	if m.AdvancedSearchActive || m.InputFocused || m.MapFilterActive {
+		return false, m, nil
+	}
+	splitDetailFocused := m.ViewMode == "list" && m.SplitFocusedRight && m.isSplitPreviewActive()
+	allowSingle := m.ViewMode == "detail" || splitDetailFocused
+	isSplitEnter := splitDetailFocused && keyStr == "enter"
+	if !isSplitEnter && !mayMatchItemFormKey(keyStr, m.KeyMode, m.DisplaySchema, allowSingle) {
+		return false, m, nil
+	}
+	itemObj := m.selectedListOrDetailItemNode()
+	if itemObj == nil {
+		return false, m, nil
+	}
+	formSchema, initVals, hasForm := resolveItemFormSchema(itemObj, m.DisplaySchema)
+	if !hasForm {
+		return false, m, nil
+	}
+	if isSplitEnter || matchesItemFormHotkey(keyStr, m.KeyMode, formSchema.Form, allowSingle) {
+		resModel, cmd := m.openItemForm(formSchema, initVals)
+		return true, resModel, cmd
+	}
+	return false, m, nil
 }
 
 // navigateForward handles forward navigation (drilling into selected item).
@@ -3491,6 +3788,42 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case formHardQuitMsg:
+		if m.ViewMode == "form" {
+			return m.handleFormHardQuit()
+		}
+		return m, nil
+
+	case formCancelMsg:
+		if m.ViewMode == "form" {
+			return m.handleFormCancel()
+		}
+		return m, nil
+
+	case formSubmitResultMsg:
+		if m.ViewMode == "form" {
+			return m.handleFormSubmitResult(msg)
+		}
+		return m, nil
+
+	case formPreviewResultMsg:
+		if m.ViewMode == "form" {
+			return m.handleFormPreviewResult(msg)
+		}
+		return m, nil
+
+	case formFlashClearMsg:
+		if m.ViewMode == "form" && m.FormViewState != nil {
+			var formCmd tea.Cmd
+			var updated CustomView
+			updated, formCmd = m.FormViewState.Update(msg)
+			if fv, ok := updated.(*FormViewModel); ok {
+				m.FormViewState = fv
+			}
+			return m, formCmd
+		}
+		return m, nil
+
 	case tea.PasteMsg:
 		if m.isModalBlockingInput() {
 			return m, nil
@@ -3503,6 +3836,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.StatusViewState = sv
 			}
 			return m, statusCmd
+		}
+		if m.ViewMode == "form" && m.FormViewState != nil {
+			var formCmd tea.Cmd
+			var updated CustomView
+			updated, formCmd = m.FormViewState.Update(msg)
+			if fv, ok := updated.(*FormViewModel); ok {
+				m.FormViewState = fv
+			}
+			return m, formCmd
 		}
 
 	case SearchDebounceMsg:
@@ -3538,6 +3880,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.StatusViewState.Width = targetW
 			m.StatusViewState.Height = targetH
 		}
+		if m.FormViewState != nil {
+			m.FormViewState.Width = targetW
+			m.FormViewState.Height = targetH
+		}
 		// Apply layout WITHOUT forcing row regeneration - let it decide based on width changes
 		m.applyLayout(false) // Don't force regenerate on every resize
 		// Focus is handled by SyncTableState() below
@@ -3552,7 +3898,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyPressMsg:
 		keyStr := msg.String()
-		if m.ViewMode != "status" || m.StatusViewState == nil || !m.StatusViewState.IsMaskedInput() {
+		maskedStatus := m.ViewMode == "status" && m.StatusViewState != nil && m.StatusViewState.IsMaskedInput()
+		maskedForm := m.ViewMode == "form" && m.FormViewState != nil && m.FormViewState.IsMaskedInput()
+		if !maskedStatus && !maskedForm {
 			m.LastKey = keyStr
 			m.logKeyEvent(keyStr)
 		}
@@ -3615,11 +3963,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// Route non-F1 keys to status view before global menu key handling so active
-		// input and status actions take priority, while unhandled function keys
-		// (e.g. F12 custom popups/actions) return handled=false and reach handleMenuKey.
+		// Route non-F1 keys to status and form views before global menu key handling so
+		// editable text fields and form shortcuts take priority over search/copy/menu
+		// bindings, while unhandled function keys (e.g. F12) still reach handleMenuKey.
 		if m.ViewMode == "status" && m.StatusViewState != nil && keyStr != "f1" {
 			if handled, result, viewCmd := m.handleStatusViewKey(msg); handled {
+				return result, viewCmd
+			}
+		}
+		if m.ViewMode == "form" && m.FormViewState != nil && keyStr != "f1" {
+			if handled, result, viewCmd := m.handleFormViewKey(msg); handled {
 				return result, viewCmd
 			}
 		}
@@ -3632,10 +3985,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		// Route per-item x-kvx-form hotkeys (including F9 in function mode and
+		// Enter/hotkeys when split detail preview is focused) before menu/split handling.
+		if handled, result, viewCmd := m.tryOpenActiveItemForm(keyStr); handled {
+			return result, viewCmd
+		}
+
 		if handled, cmd := m.handleMenuKey(keyStr); handled {
 			return m, cmd
 		}
-		if m.ViewMode == "status" {
+		if m.ViewMode == "status" || m.ViewMode == "form" {
 			return m, nil
 		}
 
@@ -3980,6 +4339,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				newModel.applyLayout(true)
 				newModel.restoreCursorForPath(newModel.Path)
 				return newModel, nil
+			}
+			if m.FormPreviewReturnState != nil {
+				return m.restoreFormFromPreview()
 			}
 			return m, nil
 		} // Handle input mode
@@ -5056,6 +5418,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.logEvent("cancel-map-filter:esc")
 				return m, nil
 			}
+			if m.FormPreviewReturnState != nil {
+				return m.restoreFormFromPreview()
+			}
 			return m, nil
 		case "backspace", "ctrl+h":
 			// Handle backspace in map filter mode
@@ -5376,6 +5741,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.StatusViewState = sv
 		}
 		return m, statusCmd
+	}
+	if m.ViewMode == "form" && m.FormViewState != nil {
+		var formCmd tea.Cmd
+		var updated CustomView
+		updated, formCmd = m.FormViewState.Update(msg)
+		if fv, ok := updated.(*FormViewModel); ok {
+			m.FormViewState = fv
+		}
+		return m, formCmd
 	}
 	var cmds []tea.Cmd
 	if m.InputFocused {
@@ -7111,6 +7485,20 @@ func truncateForStatus(s string) string {
 
 func menuActionQuit(m *Model) tea.Cmd {
 	if m.ViewMode == "status" {
+		return tea.Quit
+	}
+	if m.ViewMode == "form" {
+		_, cmd := m.handleFormCancel()
+		return cmd
+	}
+	if m.FormPreviewReturnState != nil {
+		if m.FormPreviewReturnState.FormViewState != nil {
+			res := m.FormPreviewReturnState.FormViewState.BuildResult(false)
+			m.FormResult = &res
+		} else {
+			m.FormResult = &FormResult{Submitted: false, Values: map[string]any{}}
+		}
+		m.FormPreviewReturnState = nil
 		return tea.Quit
 	}
 	// Both expr and table modes use the PathInput value

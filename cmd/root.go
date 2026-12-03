@@ -1460,7 +1460,7 @@ func tableFormatOptionsFromConfig(cfg ui.ThemeConfigFile) formatter.TableFormatO
 	case schemaPath != "":
 		data, err := os.ReadFile(schemaPath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: cannot read schema file %s: %v\n", schemaPath, err)
+			fmt.Fprintf(os.Stderr, "warning: cannot read schema file %s: %s\n", formatter.EscapeControlChars(schemaPath), formatter.EscapeControlChars(err.Error()))
 		} else {
 			// Try standalone display schema first (has "displaySchema" key),
 			// then fall back to JSON Schema with x-kvx-* extensions.
@@ -1470,7 +1470,7 @@ func tableFormatOptionsFromConfig(cfg ui.ThemeConfigFile) formatter.TableFormatO
 				var ds *tui.DisplaySchema
 				schemaHints, ds, err = tui.ParseSchemaWithDisplay(data)
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "warning: cannot parse schema file %s: %v\n", schemaPath, err)
+					fmt.Fprintf(os.Stderr, "warning: cannot parse schema file %s: %s\n", formatter.EscapeControlChars(schemaPath), formatter.EscapeControlChars(err.Error()))
 				}
 				if ds != nil {
 					parsedDisplaySchema = ds
@@ -1479,19 +1479,19 @@ func tableFormatOptionsFromConfig(cfg ui.ThemeConfigFile) formatter.TableFormatO
 				// the file was intended as a display schema but had parse/validation issues.
 				if len(schemaHints) == 0 && ds == nil && err == nil &&
 					!strings.Contains(dsErr.Error(), "missing") {
-					fmt.Fprintf(os.Stderr, "warning: cannot parse schema file %s: %v\n", schemaPath, dsErr)
+					fmt.Fprintf(os.Stderr, "warning: cannot parse schema file %s: %s\n", formatter.EscapeControlChars(schemaPath), formatter.EscapeControlChars(dsErr.Error()))
 				}
 			}
 		}
 	case len(cfg.Formatting.Table.Schema) > 0:
 		data, err := json.Marshal(cfg.Formatting.Table.Schema)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: cannot serialize inline schema: %v\n", err)
+			fmt.Fprintf(os.Stderr, "warning: cannot serialize inline schema: %s\n", formatter.EscapeControlChars(err.Error()))
 		} else {
 			var ds *tui.DisplaySchema
 			schemaHints, ds, err = tui.ParseSchemaWithDisplay(data)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "warning: cannot parse inline schema: %v\n", err)
+				fmt.Fprintf(os.Stderr, "warning: cannot parse inline schema: %s\n", formatter.EscapeControlChars(err.Error()))
 			}
 			if ds != nil {
 				parsedDisplaySchema = ds
@@ -2413,6 +2413,9 @@ func runConfigGetInteractive(_ *cobra.Command) error {
 	return nil
 }
 
+// getProgramOptionsFn allows in-process CLI tests to inject headless Bubble Tea program options.
+var getProgramOptionsFn = getProgramOptions
+
 // getProgramOptions handles piped stdin by reopening the terminal for interactive input/output.
 // This allows Bubble Tea to work properly with piped data while still receiving keyboard input
 // and resize events on platforms like Windows.
@@ -2640,11 +2643,11 @@ var rootCmd = &cobra.Command{
 			rootData, _, err := loadInputData(args, expression, debugLog, dc, *logger.FromContext(rootCtx))
 			if err != nil {
 				if errors.Is(err, errShowHelp) {
-					// When --help was explicitly requested with -i, use empty data so
-					// the TUI can start with the F1 help overlay instead of recursing
-					// back into cmd.Help().
+					// Populate parsedDisplaySchema before deciding whether empty input should
+					// open a standalone x-kvx-form or print --help.
+					tableFormatOptionsFromConfig(cfg)
 					helpFlag := cmd.Flags().Lookup("help")
-					if helpFlag != nil && helpFlag.Changed {
+					if (helpFlag != nil && helpFlag.Changed) || ui.IsStandaloneFormSchema(parsedDisplaySchema) {
 						rootData = map[string]any{}
 					} else {
 						_ = cmd.Help()
@@ -2733,8 +2736,9 @@ var rootCmd = &cobra.Command{
 			if heightFlagSet {
 				runH = snapshotHeight
 			}
-			// If startup keys include F10, bypass TUI and emit the non-interactive output immediately.
-			if hasF10(startKeys) {
+			// Only bypass TUI when a lone F10 token is supplied (outside standalone form
+			// mode, where F10 cancels), so multi-step startup sequences execute in order.
+			if isLoneF10StartupKey(startKeys) && !ui.IsStandaloneFormSchema(parsedDisplaySchema) {
 				navigator.Debug = debugLog
 				node := rootData
 				if expression != "" {
@@ -2820,9 +2824,16 @@ var rootCmd = &cobra.Command{
 				}
 				yamlOpts := yamlFormatOptionsFromConfig(cfg)
 				tableOpts := tableFormatOptionsFromConfig(cfg)
-				// Only apply status fallback for auto/table; explicit formats (json/yaml/csv) are honored
+				// Only apply status/form fallback for auto/table; explicit formats (json/yaml/csv) are honored
 				if output == "auto" || output == "table" {
 					if text, ok := renderPlainTextStatus(node, parsedDisplaySchema); ok {
+						fmt.Print(text) //nolint:forbidigo
+						if debugLog && len(dc.events) > 0 {
+							printDebugEvents(dc.events)
+						}
+						return
+					}
+					if text, ok := renderPlainTextForm(node, parsedDisplaySchema); ok {
 						fmt.Print(text) //nolint:forbidigo
 						if debugLog && len(dc.events) > 0 {
 							printDebugEvents(dc.events)
@@ -2838,9 +2849,8 @@ var rootCmd = &cobra.Command{
 				}
 			}
 			helpTitle, helpText := loadHelp(configFile, effectiveKeyMode(cfg))
-			opts, cleanup := getProgramOptions()
-			defer cleanup()
-			if err := ui.RunModel(appName, rootData, helpTitle, helpText, debugLog, sink, expression, runW, runH, startKeys, noColor, "", nil, func(m *ui.Model) {
+			opts, cleanup := getProgramOptionsFn()
+			formRes, runErr := ui.RunModelWithFormResult(appName, rootData, helpTitle, helpText, debugLog, sink, expression, runW, runH, startKeys, noColor, "", nil, func(m *ui.Model) {
 				applySnapshotConfigToModel(m, cfg)
 				if len(parsedColumnHints) > 0 {
 					m.ColumnHints = parsedColumnHints
@@ -2848,9 +2858,14 @@ var rootCmd = &cobra.Command{
 				if parsedDisplaySchema != nil {
 					m.DisplaySchema = ui.MergeDisplaySchemaColumnHints(parsedDisplaySchema, parsedColumnHints)
 				}
-			}, opts...); err != nil {
-				fmt.Fprintln(os.Stderr, err)
+			}, opts...)
+			cleanup()
+			if runErr != nil {
+				fmt.Fprintln(os.Stderr, runErr)
 				os.Exit(1)
+			}
+			if formRes != nil && formRes.Submitted && formRes.Command != "" {
+				fmt.Fprintln(os.Stdout, formRes.Command)
 			}
 			if debugLog {
 				printDebugEvents(dc.events)
@@ -3057,11 +3072,17 @@ var rootCmd = &cobra.Command{
 		root, _, err = loadInputData(args, expression, debugLog, dc, *logger.FromContext(rootCtx))
 		if err != nil {
 			if errors.Is(err, errShowHelp) {
-				_ = cmd.Help()
-				return
+				tableFormatOptionsFromConfig(cfg)
+				if ui.IsStandaloneFormSchema(parsedDisplaySchema) {
+					root = map[string]any{}
+				} else {
+					_ = cmd.Help()
+					return
+				}
+			} else {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
 			}
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
 		}
 
 		// Eager auto-decode: recursively decode all serialized scalars before
@@ -3201,6 +3222,13 @@ var rootCmd = &cobra.Command{
 				}
 				return
 			}
+			if text, ok := renderPlainTextForm(node, parsedDisplaySchema); ok {
+				fmt.Print(text) //nolint:forbidigo
+				if debugLog && len(dc.events) > 0 {
+					printDebugEvents(dc.events)
+				}
+				return
+			}
 		}
 		treeOpts := treeFormatOptionsFromConfig(cfg, outputWidth, stdoutIsPiped())
 		mermaidOpts := mermaidFormatOptionsFromConfig(cfg)
@@ -3236,7 +3264,7 @@ func init() { //nolint:gochecknoinits
 	rootCmd.Flags().IntVar(&limitRecords, "limit", 0, "Limit total number of records displayed")
 	rootCmd.Flags().IntVar(&offsetRecords, "offset", 0, "Skip the first N records")
 	rootCmd.Flags().IntVar(&tailRecords, "tail", 0, "Show the last N records (mutually exclusive with --limit; ignores --offset)")
-	rootCmd.Flags().StringVar(&schemaFile, "schema", "", "path to a JSON Schema file for column/display hints; supports x-kvx-* extensions for card-list and detail views in interactive mode")
+	rootCmd.Flags().StringVar(&schemaFile, "schema", "", "path to a JSON Schema file for column/display hints; supports x-kvx-* extensions (x-kvx-list, x-kvx-detail, x-kvx-status, x-kvx-diff, x-kvx-form)")
 	// Tree output options
 	rootCmd.Flags().BoolVar(&treeNoValues, "tree-no-values", false, "Show structure only (hide values) in tree output")
 	rootCmd.Flags().IntVar(&treeMaxDepth, "tree-depth", 0, "Limit tree depth (0 = unlimited)")
@@ -3283,6 +3311,21 @@ func hasF10(keys []string) bool {
 		}
 	}
 	return false
+}
+
+func isLoneF10StartupKey(keys []string) bool {
+	found := ""
+	for _, k := range keys {
+		trimmed := strings.TrimSpace(k)
+		if trimmed == "" {
+			continue
+		}
+		if found != "" {
+			return false
+		}
+		found = trimmed
+	}
+	return strings.EqualFold(found, "<f10>") || strings.EqualFold(found, "f10")
 }
 
 // resolveConfigPath returns the explicit configFile if set, otherwise the XDG path

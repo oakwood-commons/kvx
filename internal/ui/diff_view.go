@@ -547,6 +547,10 @@ func (m *Model) handleDiffViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		if dv.resetActiveFilters() {
 			return true, m, nil
 		}
+		if action == VimActionBack && m.FormPreviewReturnState != nil {
+			resModel, cmd := m.restoreFormFromPreview()
+			return true, resModel, cmd
+		}
 		return true, m, nil
 	case VimActionForward, VimActionEnter, VimActionNextMatch, VimActionPrevMatch:
 		return true, m, nil
@@ -564,7 +568,13 @@ func (m *Model) handleDiffViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		}
 		return true, m, nil
 	case "esc":
-		dv.resetActiveFilters()
+		if dv.resetActiveFilters() {
+			return true, m, nil
+		}
+		if m.FormPreviewReturnState != nil {
+			resModel, cmd := m.restoreFormFromPreview()
+			return true, resModel, cmd
+		}
 		return true, m, nil
 	}
 
