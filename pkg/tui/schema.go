@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 
 	"charm.land/lipgloss/v2"
 
@@ -358,8 +359,10 @@ func toInt(v any) (int, bool) {
 			return int(n), true
 		}
 	case json.Number:
-		if i, err := ui.ParseJSONNumberInt64(n); err == nil && i >= int64(math.MinInt) && i <= int64(math.MaxInt) {
-			return int(i), true
+		if canon, ok := ui.NormalizeJSONIntegerString(n.String(), 20); ok {
+			if parsed, err := strconv.Atoi(canon); err == nil {
+				return parsed, true
+			}
 		}
 	}
 	return 0, false

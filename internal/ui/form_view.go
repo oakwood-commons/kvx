@@ -1046,18 +1046,19 @@ func (fv *FormViewModel) stepEnum(idx, dir int) {
 		return
 	}
 	allowUnset := !f.Schema.Required && f.Schema.Default == nil
-	if allowUnset {
+	switch {
+	case allowUnset:
 		span := n + 1
 		pos := f.EnumIdx + 1
 		pos = (pos + dir + span) % span
 		f.EnumIdx = pos - 1
-	} else if f.EnumIdx < 0 {
+	case f.EnumIdx < 0:
 		if dir >= 0 {
 			f.EnumIdx = 0
 		} else {
 			f.EnumIdx = n - 1
 		}
-	} else {
+	default:
 		f.EnumIdx = (f.EnumIdx + dir + n) % n
 	}
 	f.InvalidEnumInit = false
@@ -2646,8 +2647,8 @@ func coerceFormBool(v any) (bool, bool) {
 }
 
 func intOrInt64(i int64) any {
-	if i >= int64(math.MinInt) && i <= int64(math.MaxInt) {
-		return int(i)
+	if v, err := strconv.Atoi(strconv.FormatInt(i, 10)); err == nil {
+		return v
 	}
 	return i
 }

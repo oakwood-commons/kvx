@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/oakwood-commons/kvx/internal/ui"
 )
@@ -735,14 +736,18 @@ func parseNonNegativeSchemaInt(field string, v any) (int, error) {
 		}
 		return int(n), nil
 	case json.Number:
-		i, err := ui.ParseJSONNumberInt64(n)
+		canon, ok := ui.NormalizeJSONIntegerString(n.String(), 20)
+		if !ok {
+			return 0, fmt.Errorf("display schema: %s must be an integer (got %q)", field, n.String())
+		}
+		parsed, err := strconv.Atoi(canon)
 		if err != nil {
 			return 0, fmt.Errorf("display schema: %s must be an integer (got %q): %w", field, n.String(), err)
 		}
-		if i < 0 || i > int64(math.MaxInt) {
-			return 0, fmt.Errorf("display schema: %s must be >= 0 (got %d)", field, i)
+		if parsed < 0 {
+			return 0, fmt.Errorf("display schema: %s must be >= 0 (got %d)", field, parsed)
 		}
-		return int(i), nil
+		return parsed, nil
 	default:
 		return 0, fmt.Errorf("display schema: %s must be a non-negative integer, got %T", field, v)
 	}
