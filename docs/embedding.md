@@ -12,6 +12,7 @@ weight: 30
 | Seam | Entry Point | When to Use |
 |------|-------------|-------------|
 | **Full Interactive Viewer** | `tui.Run(root, cfg, opts...)` | Launch a turnkey interactive explorer for command output, API responses, or provider catalogs |
+| **Interactive Form & Command Builder** | `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Collect validated inputs via `x-kvx-form`, exit alt-screen cleanly, and receive `*tui.FormResult` |
 | **Deterministic Frame Snapshot** | `tui.RenderSnapshot(root, cfg)` | Test TUI views in `go test` or render non-interactive previews with `cfg.StartKeys` |
 | **Static Multi-Format Output** | `tui.Render` / `tui.RenderTable` | Emit CLI tables (`FormatAuto`, `FormatTable`), lists, trees, or Mermaid diagrams with visual parity |
 | **Headless Data & CEL Engine** | `core.New()` / `core.LoadObject` | Evaluate `--expression` and `--where` flags or normalize Go structs with zero Bubble Tea dependency |
@@ -62,6 +63,7 @@ Attach a `DisplaySchema` parsed from JSON Schema `x-kvx-*` extensions (`tui.Pars
 - **`DisplaySchema.List` (`x-kvx-list`)**: Renders root object slices as scrollable cards with badges and subtitles (`examples/display_schema`).
 - **`DisplaySchema.Detail` (`x-kvx-detail`)**: Renders drilled-in objects using `inline`, `paragraph`, `tags`, and `table` sections. Users can still press `v` (`Alt+v` / `F2`) to inspect the raw table unless disabled.
 - **`DisplaySchema.Status` (`x-kvx-status`)**: Renders an async waiting screen wired to `cfg.Done` (`<-chan tui.StatusResult`), `cfg.OnStatusInput` (for inline masked or unmasked token submission), and `cfg.OpenURL` (`examples/status-screen`).
+- **`DisplaySchema.Form` (`x-kvx-form`)**: Renders a schema-driven interactive form and live POSIX command builder wired to `tui.RunForm`, `cfg.OnFormSubmit`, and `cfg.OnFormPreview` (`examples/form`), or attaches per-item action forms inside `x-kvx-list` and `x-kvx-detail`.
 
 ## Customizing CEL Functions & Intellisense
 

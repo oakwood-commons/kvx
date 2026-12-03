@@ -80,6 +80,7 @@ ui:
 
 - `demo_services.json` and `demo_services_schema.json`: Microservice catalog with `x-kvx-list`, `x-kvx-detail`, serialized JSON config, and synthetic `Bearer` JWT strings
 - `status_device_auth.json` and `status_device_auth_schema.json`: Async status screen fixture (`x-kvx-status`) with hotkey actions and masked inline input
+- `deploy_form_schema.json`: Interactive form and command builder schema (`x-kvx-form`) with typed constraints, enum popup, and masked secret token
 - `sample_cluster.json`: Large nested cluster configuration
 - `sample_employees.csv`: CSV format example
 - `sample_nested.json`: Nested JSON with encoded strings for auto-decode testing

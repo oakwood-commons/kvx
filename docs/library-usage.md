@@ -183,7 +183,7 @@ tomlText, err := tui.MarshalTOML(filteredItems)
 
 ### Column Display Hints & JSON Schema (`ParseSchemaWithDisplay`)
 
-Extract both non-interactive `ColumnHint` rules and interactive `DisplaySchema` views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-status`) from a single JSON Schema document:
+Extract both non-interactive `ColumnHint` rules and interactive `DisplaySchema` views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-status`, `x-kvx-form`) from a single JSON Schema document:
 
 ```go
 hints, displaySchema, err := tui.ParseSchemaWithDisplay(schemaBytes)
@@ -300,6 +300,29 @@ cfg.OnStatusInput = func(value string) error {
 cfg.OpenURL = tui.OpenURL
 ```
 
+### Interactive Forms & Command Builder (`x-kvx-form`)
+
+Collect validated, typed inputs from a JSON Schema and return a `tui.FormResult` after Bubble Tea exits the alt-screen cleanly so your host CLI can execute on normal `stdout` / `stderr`:
+
+```go
+cfg := tui.DefaultConfig()
+cfg.AppName = "acme-cli"
+cfg.OnFormPreview = func(values map[string]any) (any, error) {
+	// Optional dry-run preview pushed onto kvx's navigation stack; Esc returns to the form.
+	// Use tui.RedactFormSecrets(displaySchema.Form, values) before returning maps containing raw inputs.
+	return computeDryRunPlan(tui.RedactFormSecrets(displaySchema.Form, values))
+}
+
+result, err := tui.RunForm(initialValues, schemaBytes, cfg)
+if err != nil {
+	log.Fatal(err)
+}
+if result.Submitted {
+	fmt.Println("Running:", result.Command)
+	runDeployment(result.Target, result.Values)
+}
+```
+
 ---
 
 ## Custom CEL Functions
@@ -341,6 +364,7 @@ _ = tui.Run(root, cfg)
 | [`examples/schema_hints`](../examples/schema_hints) | JSON Schema and programmatic `ColumnHint` table customization | `go run ./examples/schema_hints` |
 | [`examples/column_order`](../examples/column_order) | Custom key and column ordering in `RenderTable` and `RenderList` | `go run ./examples/column_order` |
 | [`examples/status-screen`](../examples/status-screen) | Async waiting screen with hotkeys and optional masked inline input | `go run ./examples/status-screen -with-input` |
+| [`examples/form`](../examples/form) | Schema-driven `x-kvx-form` interactive form, command preview, and `tui.RunForm` | `go run ./examples/form -snapshot` |
 | [`examples/custom_struct`](../examples/custom_struct) | Normalizing Go structs and evaluating CEL expressions | `go run ./examples/custom_struct` |
 | [`examples/core-cli`](../examples/core-cli) | Minimal headless CLI built on `pkg/core` | `go run ./examples/core-cli tests/sample.yaml "_.items[0]"` |
 | [`examples/diff`](../examples/diff) | Structural comparison and themed diff rendering with `pkg/diff` | `go run ./examples/diff` |
@@ -366,6 +390,7 @@ _ = tui.Run(root, cfg)
 | Symbol | Description |
 |--------|-------------|
 | `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI |
+| `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Launch an interactive `x-kvx-form` and return `*FormResult` (`Submitted`, `Target`, `Values`, `Command`) after alt-screen exit |
 | `tui.RenderSnapshot(root, cfg)` | Render a single TUI frame (supports `cfg.StartKeys`, `cfg.DisplaySchema`, `cfg.AutoDecode`) |
 | `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatCard`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |
 | `tui.RenderCard(node, opts)` | Render an unclipped, width-wrapped `x-kvx-detail` card with a rounded border by default (set `opts.Borderless = true` to omit the border; supports `inline`, `paragraph`, `tags`, `code`, and `table` sections plus optional `FooterHint`) |

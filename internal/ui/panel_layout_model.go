@@ -286,6 +286,9 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 			state.CustomFooter = bar
 		}
 	}
+	if state.CustomFooter == "" {
+		state.ExtraFooterHint = m.activeItemFormFooterHint()
+	}
 
 	return state
 }

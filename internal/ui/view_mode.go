@@ -16,6 +16,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.DetailViewState = nil
 		m.StatusViewState = nil
 		m.DiffViewState = nil
+		m.FormViewState = nil
 		return
 	}
 
@@ -34,6 +35,21 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.ListViewState = nil
 		m.DetailViewState = nil
 		m.DiffViewState = nil
+		m.FormViewState = nil
+		return
+	}
+
+	// Root form view takes priority when x-kvx-form is declared without a parent list.
+	if IsStandaloneFormSchema(m.DisplaySchema) {
+		m.ViewMode = "form"
+		m.FormViewState = buildFormViewModel(
+			node, m.DisplaySchema, m.KeyMode, m.NoColor,
+			m.OnFormSubmit, m.OnFormPreview, m.WinWidth, m.WinHeight,
+		)
+		m.ListViewState = nil
+		m.DetailViewState = nil
+		m.StatusViewState = nil
+		m.DiffViewState = nil
 		return
 	}
 
@@ -44,6 +60,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.DetailViewState = nil
 		m.StatusViewState = nil
 		m.DiffViewState = nil
+		m.FormViewState = nil
 		return
 	}
 
@@ -56,6 +73,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.ListViewState = nil
 		m.DetailViewState = nil
 		m.StatusViewState = nil
+		m.FormViewState = nil
 		return
 	}
 
@@ -68,6 +86,7 @@ func (m *Model) updateViewMode(node interface{}) {
 				m.DetailViewState = buildDetailViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
 				m.ListViewState = nil
 				m.DiffViewState = nil
+				m.FormViewState = nil
 				return
 			}
 		}
@@ -79,6 +98,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.ListViewState = buildListViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
 		m.DetailViewState = nil
 		m.DiffViewState = nil
+		m.FormViewState = nil
 		return
 	}
 
@@ -87,6 +107,7 @@ func (m *Model) updateViewMode(node interface{}) {
 	m.ListViewState = nil
 	m.DetailViewState = nil
 	m.DiffViewState = nil
+	m.FormViewState = nil
 }
 
 // schemaViewApplies reports whether a schema-driven list, detail, or diff view can
@@ -96,6 +117,9 @@ func (m *Model) schemaViewApplies() bool {
 		return false
 	}
 	if m.DisplaySchema.Status != nil && m.DisplaySchema.Status.TitleField != "" {
+		return false
+	}
+	if m.ViewMode == "form" || IsStandaloneFormSchema(m.DisplaySchema) {
 		return false
 	}
 	if m.DisplaySchema.Diff != nil && isDiffViewNode(m.Node, m.DisplaySchema.Diff) {
@@ -134,6 +158,10 @@ func (m *Model) activeCustomView() CustomView {
 	case "diff":
 		if m.DiffViewState != nil {
 			return m.DiffViewState
+		}
+	case "form":
+		if m.FormViewState != nil {
+			return m.FormViewState
 		}
 	}
 	return nil
@@ -332,6 +360,20 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return false, m, nil
 	}
 
+	// If the selected list item carries a per-item x-kvx-form action, check its
+	// mode-safe hotkey before type-ahead filtering.
+	if lv.Selected >= 0 && lv.Selected < len(items) && mayMatchItemFormKey(keyStr, m.KeyMode, m.DisplaySchema, false) {
+		if arr, ok := m.Node.([]interface{}); ok && items[lv.Selected].Index < len(arr) {
+			itemObj := arr[items[lv.Selected].Index]
+			if formSchema, initVals, hasForm := resolveItemFormSchema(itemObj, m.DisplaySchema); hasForm {
+				if matchesItemFormHotkey(keyStr, m.KeyMode, formSchema.Form, false) {
+					resModel, cmd := m.openItemForm(formSchema, initVals)
+					return true, resModel, cmd
+				}
+			}
+		}
+	}
+
 	switch action { //nolint:exhaustive // unhandled actions fall through to type-ahead filter
 	case VimActionUp:
 		if lv.Selected > 0 {
@@ -363,18 +405,24 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			m.SplitFocusedRight = true
 			return true, m, nil
 		}
-		// Drill into the selected item
+		// Drill into the selected item (or open its form directly when no detail view is configured).
 		if lv.Selected < len(items) {
 			item := items[lv.Selected]
-			m.DetailSourcePath = m.Path
-			m.storeCursorForPath(m.Path)
-
-			newPath := buildPathWithKey(m.Path, fmt.Sprintf("[%d]", item.Index))
 			arr, ok := m.Node.([]interface{})
 			if !ok || item.Index >= len(arr) {
 				return true, m, nil
 			}
 			childNode := arr[item.Index]
+			if (m.DisplaySchema == nil || m.DisplaySchema.Detail == nil) && action == VimActionEnter {
+				if formSchema, initVals, hasForm := resolveItemFormSchema(childNode, m.DisplaySchema); hasForm {
+					resModel, cmd := m.openItemForm(formSchema, initVals)
+					return true, resModel, cmd
+				}
+			}
+			m.DetailSourcePath = m.Path
+			m.storeCursorForPath(m.Path)
+
+			newPath := buildPathWithKey(m.Path, fmt.Sprintf("[%d]", item.Index))
 
 			// Force detail view mode before NavigateTo
 			m.ViewMode = "detail"
@@ -488,6 +536,14 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	}
 
 	dv := m.DetailViewState
+	if mayMatchItemFormKey(keyStr, m.KeyMode, m.DisplaySchema, true) {
+		if formSchema, initVals, hasForm := resolveItemFormSchema(dv.Object, m.DisplaySchema); hasForm {
+			if matchesItemFormHotkey(keyStr, m.KeyMode, formSchema.Form, true) {
+				resModel, cmd := m.openItemForm(formSchema, initVals)
+				return true, resModel, cmd
+			}
+		}
+	}
 	action := m.resolveViewAction(keyStr)
 
 	switch action { //nolint:exhaustive // only navigation subset applies in detail view
@@ -502,8 +558,13 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, m, nil
 
 	case VimActionForward, VimActionEnter:
-		// Consume forward/enter as no-ops; the detail view is a read-only
-		// sectioned display — drilling deeper into raw fields is not useful.
+		if action == VimActionEnter {
+			if formSchema, initVals, hasForm := resolveItemFormSchema(dv.Object, m.DisplaySchema); hasForm {
+				resModel, cmd := m.openItemForm(formSchema, initVals)
+				return true, resModel, cmd
+			}
+		}
+		// Consume forward/enter as no-ops when no form action is attached.
 		return true, m, nil
 
 	case VimActionBack:
@@ -560,19 +621,29 @@ func (m *Model) renderCustomViewContent() (string, bool) {
 		m.DiffViewState.KeyMode = m.KeyMode
 		m.DiffViewState.NoColor = m.NoColor
 	}
+	if m.ViewMode == "form" && m.FormViewState != nil {
+		m.FormViewState.KeyMode = m.KeyMode
+		m.FormViewState.NoColor = m.NoColor
+	}
 
 	width := m.WinWidth
 	height := m.WinHeight - 6 // account for borders, footer, status
-	if m.ViewMode == "status" {
-		// Status view never renders the 3-row bottom Expression/Search/Filter panel.
+	if m.ViewMode == "status" || m.ViewMode == "form" {
+		// Status and form views omit the 3-row bottom Expression/Search/Filter panel.
 		// Account for panel borders (2), footer (1), status flash line(s) (1+),
 		// optional debug bar, and optional non-modal info popup.
 		overhead := 4
 		if m.DebugMode {
 			overhead++
 		}
-		if m.StatusViewState != nil && m.StatusViewState.FlashMsg != "" && m.WinWidth > 2 {
-			wrapped := wrapPlainText(m.StatusViewState.FlashMsg, m.WinWidth-2)
+		flashText := ""
+		if m.ViewMode == "status" && m.StatusViewState != nil {
+			flashText = m.StatusViewState.FlashMsg
+		} else if m.ViewMode == "form" && m.FormViewState != nil {
+			flashText = m.FormViewState.FlashMsg
+		}
+		if flashText != "" && m.WinWidth > 2 {
+			wrapped := wrapPlainText(flashText, m.WinWidth-2)
 			if flashLines := len(strings.Split(wrapped, "\n")); flashLines > 1 {
 				overhead += flashLines - 1
 			}
@@ -651,5 +722,44 @@ func (m *Model) handleStatusViewKey(msg tea.KeyPressMsg) (bool, tea.Model, tea.C
 	if updated != nil {
 		m.StatusViewState = updated
 	}
+	return handled, m, cmd
+}
+
+// handleFormViewKey handles key events when in form view mode.
+// Unhandled function keys return handled=false so Model.Update can fall back to handleMenuKey.
+func (m *Model) handleFormViewKey(msg tea.KeyPressMsg) (bool, tea.Model, tea.Cmd) {
+	if m.ViewMode != "form" || m.FormViewState == nil {
+		return false, m, nil
+	}
+	m.FormViewState.KeyMode = m.KeyMode
+	m.FormViewState.NoColor = m.NoColor
+
+	updated, cmd, handled := m.FormViewState.handleKeyWithHandled(msg)
+	if updated != nil {
+		m.FormViewState = updated
+	}
+
+	// Execute synchronous quit, cancel, or submit (when OnFormSubmit is nil)
+	// directly so single-step transitions complete immediately in both interactive
+	// mode and ApplyStartupKeys without invoking arbitrary tea.Cmd closures.
+	if m.FormViewState != nil && m.FormViewState.PendingSyncAction != "" {
+		syncAction := m.FormViewState.PendingSyncAction
+		m.FormViewState.PendingSyncAction = ""
+		switch syncAction {
+		case "quit":
+			resModel, quitCmd := m.handleFormHardQuit()
+			return true, resModel, quitCmd
+		case "cancel":
+			resModel, cancelCmd := m.handleFormCancel()
+			return true, resModel, cancelCmd
+		case "submit":
+			resModel, submitCmd := m.handleFormSubmitResult(formSubmitResultMsg{
+				ReqID:  m.FormViewState.AsyncReqID,
+				Result: m.FormViewState.PendingSubmitResult,
+			})
+			return true, resModel, submitCmd
+		}
+	}
+
 	return handled, m, cmd
 }

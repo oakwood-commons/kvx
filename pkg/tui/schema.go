@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 
 	"charm.land/lipgloss/v2"
+
+	"github.com/oakwood-commons/kvx/internal/ui"
 )
 
 // ColumnHint provides display hints for a specific column in columnar table rendering.
@@ -102,7 +105,7 @@ func ParseSchema(schemaJSON []byte) (map[string]ColumnHint, error) {
 // This function is a superset of [ParseSchema].
 func ParseSchemaWithDisplay(schemaJSON []byte) (map[string]ColumnHint, *DisplaySchema, error) {
 	var raw map[string]any
-	if err := json.Unmarshal(schemaJSON, &raw); err != nil {
+	if err := ui.UnmarshalJSONWithNumbers(schemaJSON, &raw); err != nil {
 		return nil, nil, fmt.Errorf("invalid JSON schema: %w", err)
 	}
 	hints, err := parseSchemaObject(raw)
@@ -338,12 +341,28 @@ func formatWidth(format string) int {
 func toInt(v any) (int, bool) {
 	switch n := v.(type) {
 	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || math.Trunc(n) != n {
+			return 0, false
+		}
+		if math.MaxInt == math.MaxInt64 {
+			if n < float64(math.MinInt64) || n >= float64(math.MaxInt64) {
+				return 0, false
+			}
+		} else if n < float64(math.MinInt) || n > float64(math.MaxInt) {
+			return 0, false
+		}
 		return int(n), true
 	case int:
 		return n, true
+	case int64:
+		if n >= int64(math.MinInt) && n <= int64(math.MaxInt) {
+			return int(n), true
+		}
 	case json.Number:
-		if i, err := n.Int64(); err == nil {
-			return int(i), true
+		if canon, ok := ui.NormalizeJSONIntegerString(n.String(), 20); ok {
+			if parsed, err := strconv.Atoi(canon); err == nil {
+				return parsed, true
+			}
 		}
 	}
 	return 0, false

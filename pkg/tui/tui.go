@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/oakwood-commons/kvx/internal/ui"
+	"github.com/oakwood-commons/kvx/pkg/loader"
 )
 
 // defaultFallbackTermWidth is used when terminal size cannot be detected.
@@ -114,74 +116,103 @@ func Run(root interface{}, cfg Config, opts ...tea.ProgramOption) error {
 	}
 
 	configure := func(m *ui.Model) {
-		if cfg.AllowEditInput != nil {
-			m.AllowEditInput = *cfg.AllowEditInput
-		}
-		if cfg.AllowFilter != nil {
-			m.AllowFilter = *cfg.AllowFilter
-		}
-		if cfg.AllowSuggestions != nil {
-			m.AllowSuggestions = *cfg.AllowSuggestions
-		}
-		if cfg.AllowIntellisense != nil {
-			m.AllowIntellisense = *cfg.AllowIntellisense
-		}
-		if strings.TrimSpace(cfg.KeyHeader) != "" {
-			m.KeyHeader = cfg.KeyHeader
-		}
-		if strings.TrimSpace(cfg.ValueHeader) != "" {
-			m.ValueHeader = cfg.ValueHeader
-		}
-		if strings.TrimSpace(cfg.InputPromptUnfocused) != "" {
-			m.InputPromptUnfocused = cfg.InputPromptUnfocused
-		}
-		if strings.TrimSpace(cfg.InputPromptFocused) != "" {
-			m.InputPromptFocused = cfg.InputPromptFocused
-		}
-		if strings.TrimSpace(cfg.InputPlaceholder) != "" {
-			m.InputPlaceholder = cfg.InputPlaceholder
-			m.PathInput.Placeholder = cfg.InputPlaceholder
-		}
-		if strings.TrimSpace(cfg.HelpAboutTitle) != "" {
-			m.HelpAboutTitle = cfg.HelpAboutTitle
-		}
-		if len(cfg.HelpAboutLines) > 0 {
-			m.HelpAboutLines = cfg.HelpAboutLines
-		}
-		if cfg.HelpNavigationDescriptions != nil {
-			m.HelpNavigationDescriptions = cfg.HelpNavigationDescriptions
-		}
-		if cfg.AllowDecode != nil {
-			m.AllowDecode = *cfg.AllowDecode
-		}
-		if cfg.AutoDecode != "" {
-			m.AutoDecode = cfg.AutoDecode
-		}
-		applyColumnHintsToModel(m, cfg)
-		if cfg.Done != nil {
-			m.DoneChan = cfg.Done
-		}
-		if cfg.OnStatusInput != nil {
-			m.OnStatusInput = cfg.OnStatusInput
-		}
-		if cfg.OpenURL != nil {
-			m.OpenURLFn = cfg.OpenURL
-		}
-		if cfg.ExpressionProvider != nil {
-			m.ExprProvider = cfg.ExpressionProvider
-		}
-		if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
-			m.KeyMode = ui.KeyMode(cfg.KeyMode)
-		}
-		if cfg.SplitPreview != "" {
-			m.SplitPreviewMode = cfg.SplitPreview
-		}
-		if cfg.SplitRatio > 0 {
-			m.SplitLeftRatio = cfg.SplitRatio
-		}
+		configureModelFromConfig(m, cfg)
 	}
 
 	return ui.RunModel(appName, root, helpTitle, helpText, cfg.DebugEnabled, cfg.DebugSink, cfg.InitialExpr, cfg.Width, cfg.Height, cfg.StartKeys, cfg.NoColor, cfg.ExprModeEntryHelp, cfg.FunctionHelpOverrides, configure, opts...)
+}
+
+// RunForm launches a schema-driven interactive form (x-kvx-form), exits the
+// Bubble Tea alt-screen cleanly on submit or cancel, and returns the resulting
+// FormResult so host CLIs can execute commands on normal stdout/stderr.
+func RunForm(initialValues map[string]any, schemaJSON []byte, cfg Config, opts ...tea.ProgramOption) (*FormResult, error) {
+	if len(schemaJSON) > 0 {
+		if ds, dsErr := ParseDisplaySchema(schemaJSON); dsErr == nil {
+			cfg.DisplaySchema = ds
+		} else {
+			hints, ds, err := ParseSchemaWithDisplay(schemaJSON)
+			if err != nil {
+				return nil, fmt.Errorf("tui.RunForm: %w", err)
+			}
+			if ds != nil {
+				cfg.DisplaySchema = ds
+			}
+			if len(hints) > 0 && len(cfg.ColumnHints) == 0 {
+				cfg.ColumnHints = hints
+			}
+		}
+	}
+	if cfg.DisplaySchema == nil || cfg.DisplaySchema.Form == nil {
+		return nil, fmt.Errorf("tui.RunForm: schema with x-kvx-form is required")
+	}
+	// Ensure root form mode activates even if the input schema also declared list/status extensions.
+	dsCopy := *cfg.DisplaySchema
+	dsCopy.List = nil
+	dsCopy.Status = nil
+	cfg.DisplaySchema = &dsCopy
+
+	var root any = map[string]any{}
+	if initialValues != nil {
+		normalized, err := loader.LoadObject(ui.PreserveExactJSONNumbers(initialValues))
+		if err != nil {
+			return nil, fmt.Errorf("tui.RunForm: failed to normalize initial values: %w", err)
+		}
+		if normalized != nil {
+			root = normalized
+		}
+	}
+
+	cfg.Apply()
+
+	appName := strings.TrimSpace(cfg.AppName)
+	if appName == "" {
+		appName = "kvx"
+	}
+
+	menu := ui.DefaultMenuConfig()
+	if cfg.Menu != nil {
+		menu = *cfg.Menu
+	}
+	allowEdit := true
+	if cfg.AllowEditInput != nil {
+		allowEdit = *cfg.AllowEditInput
+	}
+
+	helpTitle := "Help"
+	if strings.TrimSpace(cfg.HelpAboutTitle) != "" {
+		helpTitle = strings.TrimSpace(cfg.HelpAboutTitle)
+	}
+	helpText := strings.TrimSpace(strings.Join(cfg.HelpAboutLines, "\n"))
+	if helpText == "" {
+		helpText = strings.TrimSpace(ui.GenerateHelpText(menu, allowEdit, cfg.HelpNavigationDescriptions, ui.DefaultKeyMode))
+	}
+
+	configure := func(m *ui.Model) {
+		configureModelFromConfig(m, cfg)
+	}
+
+	res, err := ui.RunModelWithFormResult(
+		appName, root, helpTitle, helpText,
+		cfg.DebugEnabled, cfg.DebugSink, cfg.InitialExpr,
+		cfg.Width, cfg.Height, cfg.StartKeys, cfg.NoColor,
+		cfg.ExprModeEntryHelp, cfg.FunctionHelpOverrides,
+		configure, opts...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		target := ""
+		if cfg.DisplaySchema != nil && cfg.DisplaySchema.Form != nil {
+			target = cfg.DisplaySchema.Form.Target
+		}
+		res = &FormResult{
+			Submitted: false,
+			Target:    target,
+			Values:    map[string]any{},
+		}
+	}
+	return res, nil
 }
 
 // RenderSnapshot renders a fullscreen snapshot of the TUI and returns it as a string.
@@ -229,49 +260,84 @@ func RenderSnapshot(root interface{}, cfg Config) string {
 		snapCfg.InitialExpr = cfg.InitialExpr
 	}
 	snapCfg.Configure = func(m *ui.Model) {
-		if cfg.AllowEditInput != nil {
-			m.AllowEditInput = *cfg.AllowEditInput
-		}
-		if cfg.AllowFilter != nil {
-			m.AllowFilter = *cfg.AllowFilter
-		}
-		if cfg.AllowSuggestions != nil {
-			m.AllowSuggestions = *cfg.AllowSuggestions
-		}
-		if cfg.AllowIntellisense != nil {
-			m.AllowIntellisense = *cfg.AllowIntellisense
-		}
-		if cfg.AllowDecode != nil {
-			m.AllowDecode = *cfg.AllowDecode
-		}
-		if cfg.AutoDecode != "" {
-			m.AutoDecode = cfg.AutoDecode
-		}
-		applyColumnHintsToModel(m, cfg)
-		if cfg.Done != nil {
-			m.DoneChan = cfg.Done
-		}
-		if cfg.OnStatusInput != nil {
-			m.OnStatusInput = cfg.OnStatusInput
-		}
-		if cfg.OpenURL != nil {
-			m.OpenURLFn = cfg.OpenURL
-		}
-		if cfg.ExpressionProvider != nil {
-			m.ExprProvider = cfg.ExpressionProvider
-		}
-		if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
-			m.KeyMode = ui.KeyMode(cfg.KeyMode)
-		}
-		if cfg.SplitPreview != "" {
-			m.SplitPreviewMode = cfg.SplitPreview
-		}
-		if cfg.SplitRatio > 0 {
-			m.SplitLeftRatio = cfg.SplitRatio
-		}
+		configureModelFromConfig(m, cfg)
 	}
 
 	return ui.RenderModelSnapshot(root, snapCfg)
+}
+
+func configureModelFromConfig(m *ui.Model, cfg Config) {
+	if cfg.AllowEditInput != nil {
+		m.AllowEditInput = *cfg.AllowEditInput
+	}
+	if cfg.AllowFilter != nil {
+		m.AllowFilter = *cfg.AllowFilter
+	}
+	if cfg.AllowSuggestions != nil {
+		m.AllowSuggestions = *cfg.AllowSuggestions
+	}
+	if cfg.AllowIntellisense != nil {
+		m.AllowIntellisense = *cfg.AllowIntellisense
+	}
+	if strings.TrimSpace(cfg.KeyHeader) != "" {
+		m.KeyHeader = cfg.KeyHeader
+	}
+	if strings.TrimSpace(cfg.ValueHeader) != "" {
+		m.ValueHeader = cfg.ValueHeader
+	}
+	if strings.TrimSpace(cfg.InputPromptUnfocused) != "" {
+		m.InputPromptUnfocused = cfg.InputPromptUnfocused
+	}
+	if strings.TrimSpace(cfg.InputPromptFocused) != "" {
+		m.InputPromptFocused = cfg.InputPromptFocused
+	}
+	if strings.TrimSpace(cfg.InputPlaceholder) != "" {
+		m.InputPlaceholder = cfg.InputPlaceholder
+		m.PathInput.Placeholder = cfg.InputPlaceholder
+	}
+	if strings.TrimSpace(cfg.HelpAboutTitle) != "" {
+		m.HelpAboutTitle = cfg.HelpAboutTitle
+	}
+	if len(cfg.HelpAboutLines) > 0 {
+		m.HelpAboutLines = cfg.HelpAboutLines
+	}
+	if cfg.HelpNavigationDescriptions != nil {
+		m.HelpNavigationDescriptions = cfg.HelpNavigationDescriptions
+	}
+	if cfg.AllowDecode != nil {
+		m.AllowDecode = *cfg.AllowDecode
+	}
+	if cfg.AutoDecode != "" {
+		m.AutoDecode = cfg.AutoDecode
+	}
+	applyColumnHintsToModel(m, cfg)
+	if cfg.Done != nil {
+		m.DoneChan = cfg.Done
+	}
+	if cfg.OnStatusInput != nil {
+		m.OnStatusInput = cfg.OnStatusInput
+	}
+	if cfg.OnFormSubmit != nil {
+		m.OnFormSubmit = cfg.OnFormSubmit
+	}
+	if cfg.OnFormPreview != nil {
+		m.OnFormPreview = cfg.OnFormPreview
+	}
+	if cfg.OpenURL != nil {
+		m.OpenURLFn = cfg.OpenURL
+	}
+	if cfg.ExpressionProvider != nil {
+		m.ExprProvider = cfg.ExpressionProvider
+	}
+	if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
+		m.KeyMode = ui.KeyMode(cfg.KeyMode)
+	}
+	if cfg.SplitPreview != "" {
+		m.SplitPreviewMode = cfg.SplitPreview
+	}
+	if cfg.SplitRatio > 0 {
+		m.SplitLeftRatio = cfg.SplitRatio
+	}
 }
 
 func applyColumnHintsToModel(m *ui.Model, cfg Config) {

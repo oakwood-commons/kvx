@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 
 	"github.com/oakwood-commons/kvx/internal/ui"
 )
@@ -48,6 +49,32 @@ type StatusResult = ui.StatusResult
 
 // DiffDisplayConfig controls how a diff report or entry array is rendered as an interactive diff screen.
 type DiffDisplayConfig = ui.DiffDisplayConfig
+
+// FormDisplayConfig controls how JSON Schema properties are rendered as an interactive form and command builder.
+type FormDisplayConfig = ui.FormDisplayConfig
+
+// FormFieldSchema describes a single typed field in an interactive form.
+type FormFieldSchema = ui.FormFieldSchema
+
+// FormResult carries the outcome of an interactive form session.
+type FormResult = ui.FormResult
+
+// Argument style constants for FormDisplayConfig.
+const (
+	FormArgStylePositionalKV = ui.FormArgStylePositionalKV
+	FormArgStyleFlags        = ui.FormArgStyleFlags
+	FormArgStyleJSON         = ui.FormArgStyleJSON
+
+	// MaskedSecretPlaceholder is substituted for writeOnly and password values in
+	// displayed or copied commands and redacted preview maps.
+	MaskedSecretPlaceholder = ui.MaskedSecretPlaceholder
+)
+
+// RedactFormSecrets returns a shallow copy of values with any secret fields in fc
+// replaced by [MaskedSecretPlaceholder] so preview payloads do not expose raw secrets.
+func RedactFormSecrets(fc *FormDisplayConfig, values map[string]any) map[string]any {
+	return ui.RedactFormSecrets(fc, values)
+}
 
 // DoneBehavior constants for StatusDisplayConfig.
 const (
@@ -94,7 +121,7 @@ const (
 func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 	// Quick check: is this a display schema doc?
 	var probe map[string]any
-	if err := json.Unmarshal(data, &probe); err != nil {
+	if err := ui.UnmarshalJSONWithNumbers(data, &probe); err != nil {
 		return nil, fmt.Errorf("invalid display schema JSON: %w", err)
 	}
 	if _, ok := probe["displaySchema"]; !ok {
@@ -102,7 +129,7 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 	}
 
 	var ds DisplaySchema
-	if err := json.Unmarshal(data, &ds); err != nil {
+	if err := ui.UnmarshalJSONWithNumbers(data, &ds); err != nil {
 		return nil, fmt.Errorf("invalid display schema: %w", err)
 	}
 
@@ -114,6 +141,34 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 			}
 			if f < 0.2 || f > 0.8 {
 				return nil, fmt.Errorf("display schema: list.splitRatio must be between 0.2 and 0.8 (got %v)", f)
+			}
+		}
+		if formVal, exists := firstPresentKey(listRaw, "x-kvx-form", "form"); exists && formVal != nil {
+			formMap, ok := formVal.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("display schema: list.form must be an object")
+			}
+			fc, err := ui.ParseFormExtension(formMap)
+			if err != nil {
+				return nil, err
+			}
+			if ds.List != nil {
+				ds.List.Form = fc
+			}
+		}
+	}
+	if detailRaw, ok := probe["detail"].(map[string]any); ok {
+		if formVal, exists := firstPresentKey(detailRaw, "x-kvx-form", "form"); exists && formVal != nil {
+			formMap, ok := formVal.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("display schema: detail.form must be an object")
+			}
+			fc, err := ui.ParseFormExtension(formMap)
+			if err != nil {
+				return nil, err
+			}
+			if ds.Detail != nil {
+				ds.Detail.Form = fc
 			}
 		}
 	}
@@ -144,6 +199,106 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		ds.Diff = dc
 	}
 
+	// Parse form / x-kvx-form strictly and extract properties if present.
+	if formVal, ok := probe["form"]; ok && formVal != nil {
+		formMap, ok := formVal.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: form must be an object")
+		}
+		fc, err := ui.ParseFormExtension(formMap)
+		if err != nil {
+			return nil, err
+		}
+		ds.Form = fc
+	}
+	if formVal, ok := probe["x-kvx-form"]; ok && formVal != nil {
+		formMap, ok := formVal.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-form must be an object")
+		}
+		fc, err := ui.ParseFormExtension(formMap)
+		if err != nil {
+			return nil, err
+		}
+		ds.Form = fc
+	}
+	if ds.Form == nil {
+		if itemsMap, ok := probe["items"].(map[string]any); ok {
+			if itemFormVal, exists := firstPresentKey(itemsMap, "x-kvx-form", "form"); exists && itemFormVal != nil {
+				formRaw, ok := itemFormVal.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("display schema: items.form must be an object")
+				}
+				fc, err := ui.ParseFormExtension(formRaw)
+				if err != nil {
+					return nil, err
+				}
+				if len(fc.Fields) == 0 && fc.SchemaField == "" {
+					fields, err := ui.ExtractFormFieldsFromJSONSchema(itemsMap, fc.FieldOrder)
+					if err != nil {
+						return nil, err
+					}
+					fc.Fields = fields
+				}
+				if ds.List != nil && ds.List.Form == nil {
+					ds.List.Form = fc
+				}
+				if ds.Detail != nil && ds.Detail.Form == nil {
+					ds.Detail.Form = fc
+				}
+				if ds.List == nil && ds.Detail == nil {
+					ds.Form = fc
+				}
+			}
+		}
+	}
+	if ds.Form != nil && len(ds.Form.Fields) == 0 && ds.Form.SchemaField == "" {
+		fields, err := ui.ExtractFormFieldsFromJSONSchema(probe, ds.Form.FieldOrder)
+		if err != nil {
+			return nil, err
+		}
+		if len(fields) == 0 {
+			if itemsMap, ok := probe["items"].(map[string]any); ok {
+				fields, err = ui.ExtractFormFieldsFromJSONSchema(itemsMap, ds.Form.FieldOrder)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		ds.Form.Fields = fields
+	}
+	if ds.List != nil && ds.List.Form != nil && len(ds.List.Form.Fields) == 0 && ds.List.Form.SchemaField == "" {
+		if itemsMap, ok := probe["items"].(map[string]any); ok {
+			fields, err := ui.ExtractFormFieldsFromJSONSchema(itemsMap, ds.List.Form.FieldOrder)
+			if err != nil {
+				return nil, err
+			}
+			ds.List.Form.Fields = fields
+		}
+		if len(ds.List.Form.Fields) == 0 {
+			fields, err := ui.ExtractFormFieldsFromJSONSchema(probe, ds.List.Form.FieldOrder)
+			if err != nil {
+				return nil, err
+			}
+			ds.List.Form.Fields = fields
+		}
+	}
+	if ds.Detail != nil && ds.Detail.Form != nil && len(ds.Detail.Form.Fields) == 0 && ds.Detail.Form.SchemaField == "" {
+		fields, err := ui.ExtractFormFieldsFromJSONSchema(probe, ds.Detail.Form.FieldOrder)
+		if err != nil {
+			return nil, err
+		}
+		if len(fields) == 0 {
+			if itemsMap, ok := probe["items"].(map[string]any); ok {
+				fields, err = ui.ExtractFormFieldsFromJSONSchema(itemsMap, ds.Detail.Form.FieldOrder)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		ds.Detail.Form.Fields = fields
+	}
+
 	if err := validateDisplaySchema(&ds); err != nil {
 		return nil, err
 	}
@@ -160,12 +315,19 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		target = raw
 	}
 
-	// Check for any x-kvx-* key
+	// Check for any x-kvx-* key on target (or x-kvx-form on array items)
 	hasExtension := false
 	for k := range target {
 		if len(k) > 5 && k[:5] == "x-kvx" {
 			hasExtension = true
 			break
+		}
+	}
+	if !hasExtension {
+		if itemsMap, ok := raw["items"].(map[string]any); ok {
+			if _, ok := itemsMap["x-kvx-form"]; ok {
+				hasExtension = true
+			}
 		}
 	}
 	if !hasExtension {
@@ -221,6 +383,17 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 			}
 			list.SplitRatio = f
 		}
+		if formVal, exists := firstPresentKey(listRaw, "x-kvx-form", "form"); exists && formVal != nil {
+			formMap, ok := formVal.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("display schema: list.form must be an object")
+			}
+			fc, err := ui.ParseFormExtension(formMap)
+			if err != nil {
+				return nil, err
+			}
+			list.Form = fc
+		}
 		ds.List = list
 	}
 
@@ -268,6 +441,17 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 				detail.Sections = append(detail.Sections, section)
 			}
 		}
+		if formVal, exists := firstPresentKey(detailRaw, "x-kvx-form", "form"); exists && formVal != nil {
+			formMap, ok := formVal.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("display schema: detail.form must be an object")
+			}
+			fc, err := ui.ParseFormExtension(formMap)
+			if err != nil {
+				return nil, err
+			}
+			detail.Form = fc
+		}
 		ds.Detail = detail
 	}
 
@@ -284,7 +468,80 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		ds.Diff = dc
 	}
 
+	// x-kvx-form on root schema (or items schema for array schemas)
+	if formVal, exists := target["x-kvx-form"]; exists && formVal != nil {
+		formRaw, ok := formVal.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-form must be an object")
+		}
+		fc, err := ui.ParseFormExtension(formRaw)
+		if err != nil {
+			return nil, err
+		}
+		if len(fc.Fields) == 0 && fc.SchemaField == "" {
+			fields, err := ui.ExtractFormFieldsFromJSONSchema(raw, fc.FieldOrder)
+			if err != nil {
+				return nil, err
+			}
+			fc.Fields = fields
+		}
+		ds.Form = fc
+	} else if itemsMap, ok := raw["items"].(map[string]any); ok {
+		if itemFormVal, exists := itemsMap["x-kvx-form"]; exists && itemFormVal != nil {
+			formRaw, ok := itemFormVal.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("display schema: items.x-kvx-form must be an object")
+			}
+			fc, err := ui.ParseFormExtension(formRaw)
+			if err != nil {
+				return nil, err
+			}
+			if len(fc.Fields) == 0 && fc.SchemaField == "" {
+				fields, err := ui.ExtractFormFieldsFromJSONSchema(itemsMap, fc.FieldOrder)
+				if err != nil {
+					return nil, err
+				}
+				fc.Fields = fields
+			}
+			if ds.List != nil && ds.List.Form == nil {
+				ds.List.Form = fc
+			}
+			if ds.Detail != nil && ds.Detail.Form == nil {
+				ds.Detail.Form = fc
+			}
+			if ds.List == nil && ds.Detail == nil {
+				ds.Form = fc
+			}
+		}
+	}
+
+	if ds.List != nil && ds.List.Form != nil && len(ds.List.Form.Fields) == 0 && ds.List.Form.SchemaField == "" {
+		if itemsMap, ok := raw["items"].(map[string]any); ok {
+			fields, err := ui.ExtractFormFieldsFromJSONSchema(itemsMap, ds.List.Form.FieldOrder)
+			if err != nil {
+				return nil, err
+			}
+			ds.List.Form.Fields = fields
+		}
+	}
+	if ds.Detail != nil && ds.Detail.Form != nil && len(ds.Detail.Form.Fields) == 0 && ds.Detail.Form.SchemaField == "" {
+		fields, err := ui.ExtractFormFieldsFromJSONSchema(raw, ds.Detail.Form.FieldOrder)
+		if err != nil {
+			return nil, err
+		}
+		ds.Detail.Form.Fields = fields
+	}
+
 	return ds, nil
+}
+
+func firstPresentKey(m map[string]any, keys ...string) (any, bool) {
+	for _, k := range keys {
+		if v, ok := m[k]; ok {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 // parseDiffExtension parses a raw x-kvx-diff map into a DiffDisplayConfig.
@@ -479,14 +736,18 @@ func parseNonNegativeSchemaInt(field string, v any) (int, error) {
 		}
 		return int(n), nil
 	case json.Number:
-		i, err := n.Int64()
+		canon, ok := ui.NormalizeJSONIntegerString(n.String(), 20)
+		if !ok {
+			return 0, fmt.Errorf("display schema: %s must be an integer (got %q)", field, n.String())
+		}
+		parsed, err := strconv.Atoi(canon)
 		if err != nil {
 			return 0, fmt.Errorf("display schema: %s must be an integer (got %q): %w", field, n.String(), err)
 		}
-		if i < 0 || i > int64(math.MaxInt) {
-			return 0, fmt.Errorf("display schema: %s must be >= 0 (got %d)", field, i)
+		if parsed < 0 {
+			return 0, fmt.Errorf("display schema: %s must be >= 0 (got %d)", field, parsed)
 		}
-		return int(i), nil
+		return parsed, nil
 	default:
 		return 0, fmt.Errorf("display schema: %s must be a non-negative integer, got %T", field, v)
 	}
@@ -545,6 +806,19 @@ func validateDisplaySchema(ds *DisplaySchema) error {
 	}
 	if ds.Diff != nil && ds.Diff.SplitWidthThreshold < 0 {
 		return fmt.Errorf("display schema: diff.splitWidthThreshold must be >= 0 (got %d)", ds.Diff.SplitWidthThreshold)
+	}
+	if err := ui.ValidateFormDisplayConfig(ds.Form); err != nil {
+		return err
+	}
+	if ds.List != nil {
+		if err := ui.ValidateFormDisplayConfig(ds.List.Form); err != nil {
+			return err
+		}
+	}
+	if ds.Detail != nil {
+		if err := ui.ValidateFormDisplayConfig(ds.Detail.Form); err != nil {
+			return err
+		}
 	}
 	return nil
 }

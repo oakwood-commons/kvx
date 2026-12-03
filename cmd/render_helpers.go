@@ -118,6 +118,54 @@ func renderPlainTextStatus(data any, ds *ui.DisplaySchema) (string, bool) {
 	return strings.Join(lines, "\n"), true
 }
 
+// renderPlainTextForm renders a standalone x-kvx-form schema summary (masking secret
+// values and assembling the masked command preview) when invoked non-interactively.
+func renderPlainTextForm(data any, ds *ui.DisplaySchema) (string, bool) {
+	resolvedFields, cmdStr, ok := ui.ResolvePlainTextForm(data, ds)
+	if !ok {
+		return "", false
+	}
+	fc := ds.Form
+
+	var lines []string
+	title := strings.TrimSpace(fc.Title)
+	if title == "" {
+		title = strings.TrimSpace(fc.Target)
+	}
+	if title != "" {
+		lines = append(lines, formatter.EscapeControlChars(title))
+	}
+	if strings.TrimSpace(fc.Description) != "" {
+		lines = append(lines, "  "+formatter.EscapeControlChars(strings.TrimSpace(fc.Description)))
+	}
+	if len(lines) > 0 {
+		lines = append(lines, "")
+	}
+
+	for _, rf := range resolvedFields {
+		f := rf.Schema
+		label := f.Title
+		if label == "" {
+			label = f.Name
+		}
+		req := ""
+		if f.Required {
+			req = " *"
+		}
+
+		line := fmt.Sprintf("  %s%s (%s)", formatter.EscapeControlChars(label), req, formatter.EscapeControlChars(f.Type))
+		if rf.HasValue {
+			line += ": " + rf.DisplayVal
+		}
+		lines = append(lines, line)
+	}
+	if strings.TrimSpace(cmdStr) != "" {
+		lines = append(lines, "", "  Command: "+formatter.EscapeControlChars(strings.TrimSpace(cmdStr)))
+	}
+	lines = append(lines, "")
+	return strings.Join(lines, "\n"), true
+}
+
 // isURL returns true if the value looks like an HTTP or HTTPS URL.
 func isURL(s string) bool {
 	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")

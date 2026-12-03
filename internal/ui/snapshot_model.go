@@ -84,6 +84,7 @@ func renderModelLayoutSnapshot(node interface{}, cfg ModelSnapshotConfig) string
 	if len(cfg.StartKeys) > 0 {
 		ApplyStartupKeys(&m, cfg.StartKeys)
 		settleSnapshotStatusSubmission(&m)
+		_ = settleSnapshotFormSubmission(&m)
 		m.PendingStartupCmds = nil
 	}
 	if containsF1(cfg.StartKeys) {
@@ -110,7 +111,7 @@ func renderModelLayoutSnapshot(node interface{}, cfg ModelSnapshotConfig) string
 		AppName:        cfg.AppName,
 		HelpTitle:      cfg.HelpTitle,
 		HelpText:       helpText,
-		SnapshotHeader: m.ViewMode != "status",
+		SnapshotHeader: m.ViewMode != "status" && m.ViewMode != "form",
 		InputVisible:   inputVisible,
 		HideFooter:     cfg.HideFooter,
 		ColumnHints:    cfg.ColumnHints,
@@ -261,4 +262,60 @@ func settleSnapshotStatusSubmission(m *Model) {
 			}
 		}
 	}
+}
+
+// settleSnapshotFormSubmission executes a StartKeys-triggered OnFormSubmit or
+// OnFormPreview callback with a bounded timeout matching settleSnapshotStatusSubmission.
+func settleSnapshotFormSubmission(m *Model) tea.Cmd {
+	if m == nil || m.ViewMode != "form" || m.FormViewState == nil || m.FormViewState.PendingAsyncCmd == nil {
+		return nil
+	}
+
+	asyncCmd := m.FormViewState.PendingAsyncCmd
+	m.FormViewState.PendingAsyncCmd = nil
+
+	resCh := make(chan tea.Msg, 1)
+	go func() {
+		resCh <- asyncCmd()
+	}()
+
+	timer := time.NewTimer(snapshotSubmitTimeout)
+	defer timer.Stop()
+
+	select {
+	case resMsg := <-resCh:
+		updated, followCmd := m.Update(resMsg)
+		if updated != nil {
+			if um, ok := updated.(*Model); ok {
+				*m = *um
+			}
+		}
+		return followCmd
+	case <-timer.C:
+		m.FormViewState.AsyncReqID++
+		m.FormViewState.Submitting = false
+		m.FormViewState.Previewing = false
+		return m.FormViewState.setFlash("⚠ Form callback timed out", true)
+	}
+}
+
+// settleInteractiveStartupFormCmd executes a StartKeys-triggered OnFormSubmit or
+// OnFormPreview callback synchronously without a snapshot timeout so interactive
+// startup sequences preserve full callback completion and retry ordering.
+func settleInteractiveStartupFormCmd(m *Model) tea.Cmd {
+	if m == nil || m.ViewMode != "form" || m.FormViewState == nil || m.FormViewState.PendingAsyncCmd == nil {
+		return nil
+	}
+
+	asyncCmd := m.FormViewState.PendingAsyncCmd
+	m.FormViewState.PendingAsyncCmd = nil
+
+	resMsg := asyncCmd()
+	updated, followCmd := m.Update(resMsg)
+	if updated != nil {
+		if um, ok := updated.(*Model); ok {
+			*m = *um
+		}
+	}
+	return followCmd
 }

@@ -402,7 +402,7 @@ func (m *Model) vimQuit() (tea.Model, tea.Cmd) {
 	return m, menuActionQuit(m)
 }
 
-// vimClearSearch clears any active search.
+// vimClearSearch clears any active search, or pops back from form preview.
 func (m *Model) vimClearSearch() (tea.Model, tea.Cmd) {
 	if m.AdvancedSearchActive || m.SearchContextActive {
 		m.clearSearchState()
@@ -411,6 +411,10 @@ func (m *Model) vimClearSearch() (tea.Model, tea.Cmd) {
 		m.SearchContextQuery = ""
 		m.SearchContextBasePath = ""
 		m.applyLayout(true)
+		return m, nil
+	}
+	if m.FormPreviewReturnState != nil {
+		return m.restoreFormFromPreview()
 	}
 	return m, nil
 }

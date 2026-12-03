@@ -5,7 +5,7 @@ weight: 5
 
 # Schema-Driven Views
 
-With `--schema <path>` on the CLI or `tui.ParseSchemaWithDisplay` in Go, a single JSON Schema document can drive both **non-interactive columnar table layout** and **rich interactive TUI views**: scrollable Card Lists (`x-kvx-list`), Sectioned Detail screens (`x-kvx-detail`), and Async Status & Waiting screens (`x-kvx-status`) with hotkey actions and masked inline input.
+With `--schema <path>` on the CLI or `tui.ParseSchemaWithDisplay` in Go, a single JSON Schema document can drive both **non-interactive columnar table layout** and **rich interactive TUI views**: scrollable Card Lists (`x-kvx-list`), Sectioned Detail screens (`x-kvx-detail`), Async Status & Waiting screens (`x-kvx-status`), and Interactive Forms & Command Builders (`x-kvx-form`).
 
 ## Part 1: Standard JSON Schema Column Hints
 
@@ -202,6 +202,100 @@ Key behaviors:
 - **Secret masking (`masked: true`)**: Echoes masked bullet characters, displays a live `(N chars)` length indicator when non-empty, and suppresses keystroke debug logging so pasted tokens never leak into `--debug` logs or terminal scrollback.
 - **Non-interactive CLI fallback**: Running `kvx status.json --schema status_schema.json` without `-i` renders a clean plain-text summary of the title, messages, and display fields for CI logs, while explicit `-o json` or `-o yaml` flags still emit machine-readable data.
 
+## Part 4: Interactive Forms & Command Builder (`x-kvx-form`)
+
+Attach `x-kvx-form` to an object JSON Schema (or per item inside `x-kvx-list` / `x-kvx-detail`) to render type-aware input widgets derived directly from standard JSON Schema `properties` and `required` keywords, alongside a live POSIX shell-escaped command preview and a focusable bottom action bar (`[ Submit ]  [ Preview ]  [ Copy Command ]`).
+
+### Declaring `x-kvx-form` in JSON Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["service", "environment"],
+  "x-kvx-form": {
+    "title": "Deploy Workload",
+    "description": "Configure deployment inputs and preview or copy the CLI command.",
+    "target": "deploy-workload",
+    "commandPrefix": "acme-cli deploy",
+    "argStyle": "flags",
+    "fieldOrder": ["service", "environment", "replicas", "dryRun", "tags", "apiToken"],
+    "omitDefaults": true
+  },
+  "properties": {
+    "service": {
+      "type": "string",
+      "title": "Service Name",
+      "minLength": 3,
+      "maxLength": 32,
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "environment": {
+      "type": "string",
+      "title": "Environment",
+      "default": "dev",
+      "enum": ["dev", "staging", "prod"]
+    },
+    "replicas": {
+      "type": "integer",
+      "title": "Replicas",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 20
+    },
+    "dryRun": {
+      "type": "boolean",
+      "title": "Dry Run",
+      "default": false
+    },
+    "tags": {
+      "type": "array",
+      "title": "Tags",
+      "items": { "type": "string", "enum": ["web", "api", "worker", "canary"] }
+    },
+    "apiToken": {
+      "type": "string",
+      "title": "API Token",
+      "format": "password",
+      "writeOnly": true
+    }
+  }
+}
+```
+
+### `x-kvx-form` Configuration Fields
+
+| `x-kvx-form` Field | Type | Description |
+|--------------------|------|-------------|
+| `title` | `string` | Heading shown in the top panel border |
+| `description` | `string` | Introductory text shown above the form fields |
+| `target` | `string` | Target command, solution, or operation identifier returned in `FormResult.Target` |
+| `commandPrefix` | `string` | Prefix prepended to assembled arguments (supports `{target}` when attached to list/detail items) |
+| `argStyle` | `string` | `"flags"` (`--key value` / `--bool-flag`, default), `"positional-kv"` (`key=value`), or `"json"` |
+| `fieldOrder` | `[]string` | Explicit field ordering; remaining fields sort required-first, then alphabetical |
+| `omitDefaults` | `bool` | Omit untouched default values from the command preview (default: `true`) |
+| `schemaField` / `valuesField` | `string` | Optional item keys for nested per-item schema and initial values inside `x-kvx-list` / `x-kvx-detail` |
+
+### Widgets, Validation, & Mode-Safe Shortcuts
+
+- **Widgets & constraints**:
+  - `boolean`: toggle (`Space` / `Left` / `Right` flips `[x]` / `[ ]`).
+  - `enum`: inline `Left` / `Right` selector; pressing `Enter` when `len(enum) > 5` opens a filterable popup list (`Esc` closes the popup without leaving the form).
+  - `integer` / `number`: numeric text input validating syntax plus `minimum` and `maximum` (`-` types literal negative numbers; `Alt+Up` / `Alt+Down` steps values within bounds; `Up` / `Down` and `Tab` / `Shift+Tab` move focus across fields).
+  - `array`: comma-separated text input parsed into `[]string`, validating `minItems`, `maxItems`, and `items.enum`.
+  - `string`: inline text input using `default` as placeholder, validating `required`, `minLength`, `maxLength`, and `pattern`, and masking `format: "password"` or `writeOnly: true` with bullets while suppressing keystroke debug logging and rendering `'********'` in command previews and `--snapshot`.
+- **Shortcuts across keymaps**:
+  - **Submit**: `Ctrl+s` (`vim` / `emacs`), `F9` (`function`), or `Enter` on `[ Submit ]`.
+  - **Preview / Dry-Run** *(when `Config.OnFormPreview` is set)*: `Alt+d` (`vim` / `emacs`), `F8` (`function`), or `Enter` on `[ Preview ]` (`Esc` returns from the preview screen with all field values preserved).
+  - **Copy Command**: `Alt+w` (`emacs`), `F5` (`function`), `y` on a non-text widget or action button (`vim`), or `Enter` on `[ Copy Command ]`.
+
+Run standalone from the CLI (no input data file required):
+
+```bash
+kvx --schema examples/data/deploy_form_schema.json -i
+kvx --schema examples/data/deploy_form_schema.json --snapshot --press "orders-api<Tab><Right>"
+```
+
 ## Standalone Display Schemas (`displaySchema: "v1"`)
 
 If you do not need JSON Schema validation keywords, you can also author a standalone display schema JSON document parsed via `tui.ParseDisplaySchema`:
@@ -218,4 +312,4 @@ If you do not need JSON Schema validation keywords, you can also author a standa
 }
 ```
 
-See [Library Usage](/docs/library-usage/#status-screens--masked-inline-input-x-kvx-status) and the runnable [`examples/display_schema`](../../examples/display_schema) and [`examples/status-screen`](../../examples/status-screen) programs for Go integration details.
+See [Library Usage](/docs/library-usage/#interactive-forms--command-builder-x-kvx-form) and the runnable [`examples/display_schema`](../../examples/display_schema), [`examples/status-screen`](../../examples/status-screen), and [`examples/form`](../../examples/form) programs for Go integration details.
