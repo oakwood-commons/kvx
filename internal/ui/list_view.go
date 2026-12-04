@@ -28,6 +28,7 @@ type ListViewModel struct {
 // ListViewItem is a pre-computed renderable card derived from an object.
 type ListViewItem struct {
 	Index           int      // Original array index
+	ID              string   // Stable item identity (id, name, or titleField)
 	Title           string   // Title text (from TitleField)
 	Subtitle        string   // Subtitle text (from SubtitleField)
 	Badges          []string // Badge labels (from BadgeFields)
@@ -45,6 +46,7 @@ func buildListViewModel(node interface{}, schema *DisplaySchema, width, height i
 	}
 
 	items := make([]ListViewItem, 0, len(arr))
+	seenIDs := make(map[string]int, len(arr))
 	for i, elem := range arr {
 		obj, ok := elem.(map[string]interface{})
 		if !ok {
@@ -52,6 +54,29 @@ func buildListViewModel(node interface{}, schema *DisplaySchema, width, height i
 		}
 		item := ListViewItem{Index: i}
 		item.Title = formatter.Stringify(obj[schema.List.TitleField])
+		if idVal := strings.TrimSpace(formatter.Stringify(obj["id"])); idVal != "" {
+			item.ID = idVal
+		} else if nameVal := strings.TrimSpace(formatter.Stringify(obj["name"])); nameVal != "" {
+			item.ID = nameVal
+		} else {
+			item.ID = item.Title
+		}
+		if seenIDs[item.ID] > 0 {
+			baseID := item.ID
+			n := seenIDs[baseID] + 1
+			for {
+				cand := fmt.Sprintf("%s#%d", baseID, n)
+				if seenIDs[cand] == 0 {
+					seenIDs[baseID] = n
+					seenIDs[cand] = 1
+					item.ID = cand
+					break
+				}
+				n++
+			}
+		} else {
+			seenIDs[item.ID] = 1
+		}
 		if schema.List.SubtitleField != "" {
 			item.Subtitle = formatter.Stringify(obj[schema.List.SubtitleField])
 		}

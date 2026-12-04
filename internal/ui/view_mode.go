@@ -16,6 +16,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.DetailViewState = nil
 		m.StatusViewState = nil
 		m.DiffViewState = nil
+		m.GraphViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -35,11 +36,12 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.ListViewState = nil
 		m.DetailViewState = nil
 		m.DiffViewState = nil
+		m.GraphViewState = nil
 		m.FormViewState = nil
 		return
 	}
 
-	// Root form view takes priority when x-kvx-form is declared without a parent list.
+	// Root form view takes priority when x-kvx-form is declared without a parent list or graph.
 	if IsStandaloneFormSchema(m.DisplaySchema) {
 		m.ViewMode = "form"
 		m.FormViewState = buildFormViewModel(
@@ -50,16 +52,18 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.DetailViewState = nil
 		m.StatusViewState = nil
 		m.DiffViewState = nil
+		m.GraphViewState = nil
 		return
 	}
 
-	// Sticky user override: fall back to the default table view for list/detail/diff.
+	// Sticky user override: fall back to the default table view for list/detail/diff/graph.
 	if m.ShowRawView {
 		m.ViewMode = ""
 		m.ListViewState = nil
 		m.DetailViewState = nil
 		m.StatusViewState = nil
 		m.DiffViewState = nil
+		m.GraphViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -73,6 +77,48 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.ListViewState = nil
 		m.DetailViewState = nil
 		m.StatusViewState = nil
+		m.GraphViewState = nil
+		m.FormViewState = nil
+		return
+	}
+
+	// When explicitly drilled into a single graph node, show its detail view on the node itself,
+	// while nested sub-objects beneath that node use standard table navigation.
+	if m.GraphDrillActive {
+		if normalizePathForModel(m.Path) == m.GraphDrillNodePath {
+			if _, isObj := node.(map[string]interface{}); isObj && m.DisplaySchema.Detail != nil {
+				m.ViewMode = "detail"
+				m.DetailViewState = buildDetailViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
+				m.ListViewState = nil
+				m.DiffViewState = nil
+				m.GraphViewState = nil
+				m.FormViewState = nil
+				return
+			}
+		}
+		m.ViewMode = ""
+		m.ListViewState = nil
+		m.DetailViewState = nil
+		m.DiffViewState = nil
+		m.GraphViewState = nil
+		m.FormViewState = nil
+		return
+	}
+
+	// Phased DAG graph view (x-kvx-graph).
+	if m.DisplaySchema.Graph != nil && isGraphViewNode(node, m.DisplaySchema.Graph) {
+		m.ViewMode = "graph"
+		gv := buildGraphViewModel(
+			node, m.DisplaySchema, m.KeyMode, m.NoColor, m.WinWidth, m.WinHeight,
+		)
+		if gv != nil && m.GraphSelectedID != "" {
+			gv.SelectByID(m.GraphSelectedID)
+		}
+		m.GraphViewState = gv
+		m.ListViewState = nil
+		m.DetailViewState = nil
+		m.StatusViewState = nil
+		m.DiffViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -86,6 +132,7 @@ func (m *Model) updateViewMode(node interface{}) {
 				m.DetailViewState = buildDetailViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
 				m.ListViewState = nil
 				m.DiffViewState = nil
+				m.GraphViewState = nil
 				m.FormViewState = nil
 				return
 			}
@@ -95,9 +142,19 @@ func (m *Model) updateViewMode(node interface{}) {
 	// Check if node is a homogeneous array of objects for list view
 	if m.DisplaySchema.List != nil && m.DisplaySchema.List.TitleField != "" && isHomogeneousObjectArray(node) {
 		m.ViewMode = "list"
-		m.ListViewState = buildListViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
+		lv := buildListViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
+		if lv != nil && m.ListSelectedID != "" && normalizePathForModel(m.Path) == m.ListSelectedPath {
+			for idx, it := range lv.Items {
+				if it.ID == m.ListSelectedID {
+					lv.Selected = idx
+					break
+				}
+			}
+		}
+		m.ListViewState = lv
 		m.DetailViewState = nil
 		m.DiffViewState = nil
+		m.GraphViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -107,6 +164,7 @@ func (m *Model) updateViewMode(node interface{}) {
 	m.ListViewState = nil
 	m.DetailViewState = nil
 	m.DiffViewState = nil
+	m.GraphViewState = nil
 	m.FormViewState = nil
 }
 
@@ -125,14 +183,20 @@ func (m *Model) schemaViewApplies() bool {
 	if m.DisplaySchema.Diff != nil && isDiffViewNode(m.Node, m.DisplaySchema.Diff) {
 		return true
 	}
+	if !m.GraphDrillActive && m.DisplaySchema.Graph != nil && isGraphViewNode(m.Node, m.DisplaySchema.Graph) {
+		return true
+	}
 	if m.DisplaySchema.List != nil && m.DisplaySchema.List.TitleField != "" && isHomogeneousObjectArray(m.Node) {
 		return true
 	}
 	if _, isMap := m.Node.(map[string]interface{}); isMap && m.DisplaySchema.Detail != nil {
-		if m.ViewMode == "list" || m.ViewMode == "detail" {
+		if m.GraphDrillActive && normalizePathForModel(m.Path) == m.GraphDrillNodePath {
 			return true
 		}
-		if m.ShowRawView && (m.PreRawViewMode == "list" || m.PreRawViewMode == "detail") {
+		if m.ViewMode == "list" || m.ViewMode == "graph" || m.ViewMode == "detail" {
+			return true
+		}
+		if m.ShowRawView && (m.PreRawViewMode == "list" || m.PreRawViewMode == "graph" || m.PreRawViewMode == "detail") {
 			return true
 		}
 	}
@@ -158,6 +222,10 @@ func (m *Model) activeCustomView() CustomView {
 	case "diff":
 		if m.DiffViewState != nil {
 			return m.DiffViewState
+		}
+	case "graph":
+		if m.GraphViewState != nil {
+			return m.GraphViewState
 		}
 	case "form":
 		if m.FormViewState != nil {
@@ -288,15 +356,25 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 					return true, m, nil
 				}
 				item := items[lv.Selected]
-				m.DetailSourcePath = m.Path
-				m.storeCursorForPath(m.Path)
-				newPath := buildPathWithKey(m.Path, fmt.Sprintf("[%d]", item.Index))
 				arr, ok := m.Node.([]interface{})
 				if !ok || item.Index >= len(arr) {
 					return true, m, nil
 				}
+				normSource := normalizePathForModel(m.Path)
+				normPath := normalizePathForModel(buildPathWithKey(m.Path, fmt.Sprintf("[%d]", item.Index)))
+				m.DetailSourcePath = m.Path
+				m.ListSelectedID = item.ID
+				m.ListSelectedPath = normSource
+				if item.ID != "" {
+					m.ListDrillStack = append(m.ListDrillStack, listDrillFrame{
+						SourcePath: normSource,
+						SelectedID: item.ID,
+						ItemPath:   normPath,
+					})
+				}
+				m.storeCursorForPath(m.Path)
 				m.ViewMode = "detail"
-				newModel := m.NavigateTo(arr[item.Index], normalizePathForModel(newPath))
+				newModel := m.NavigateTo(arr[item.Index], normPath)
 				newModel.PathKeys = parsePathKeys(newModel.Path)
 				newModel.applyLayout(true)
 				return true, newModel, nil
@@ -419,14 +497,23 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 					return true, resModel, cmd
 				}
 			}
+			normSource := normalizePathForModel(m.Path)
+			normPath := normalizePathForModel(buildPathWithKey(m.Path, fmt.Sprintf("[%d]", item.Index)))
 			m.DetailSourcePath = m.Path
+			m.ListSelectedID = item.ID
+			m.ListSelectedPath = normSource
+			if item.ID != "" {
+				m.ListDrillStack = append(m.ListDrillStack, listDrillFrame{
+					SourcePath: normSource,
+					SelectedID: item.ID,
+					ItemPath:   normPath,
+				})
+			}
 			m.storeCursorForPath(m.Path)
-
-			newPath := buildPathWithKey(m.Path, fmt.Sprintf("[%d]", item.Index))
 
 			// Force detail view mode before NavigateTo
 			m.ViewMode = "detail"
-			newModel := m.NavigateTo(childNode, normalizePathForModel(newPath))
+			newModel := m.NavigateTo(childNode, normPath)
 			newModel.PathKeys = parsePathKeys(newModel.Path)
 			newModel.applyLayout(true)
 			return true, newModel, nil
@@ -598,8 +685,8 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, m, nil
 	}
 
-	// esc always navigates back, regardless of mode.
-	if keyStr == "esc" {
+	// esc or backspace always navigates back, regardless of mode.
+	if keyStr == "esc" || keyStr == "backspace" {
 		result, cmd := m.navigateBack()
 		return true, result, cmd
 	}
@@ -620,6 +707,10 @@ func (m *Model) renderCustomViewContent() (string, bool) {
 	if m.ViewMode == "diff" && m.DiffViewState != nil {
 		m.DiffViewState.KeyMode = m.KeyMode
 		m.DiffViewState.NoColor = m.NoColor
+	}
+	if m.ViewMode == "graph" && m.GraphViewState != nil {
+		m.GraphViewState.KeyMode = m.KeyMode
+		m.GraphViewState.NoColor = m.NoColor
 	}
 	if m.ViewMode == "form" && m.FormViewState != nil {
 		m.FormViewState.KeyMode = m.KeyMode
@@ -689,6 +780,12 @@ func (m *Model) syncCustomViewFilter() {
 		m.DiffViewState.ScrollTop = 0
 		m.DiffViewState.DetailScroll = 0
 	}
+	if m.ViewMode == "graph" && m.GraphViewState != nil && m.GraphViewState.Filter != m.AdvancedSearchQuery {
+		m.GraphViewState.Filter = m.AdvancedSearchQuery
+		m.GraphViewState.StageIdx = 0
+		m.GraphViewState.NodeIdx = 0
+		m.GraphViewState.ScrollTop = 0
+	}
 }
 
 // customSearchTitle returns the panel title override for the search/filter panel
@@ -703,8 +800,8 @@ func (m *Model) customSearchTitle() string {
 	if t := cv.SearchTitle(); t != "" {
 		return t
 	}
-	// Model-level overrides (e.g. list/diff panel filter mode).
-	if (m.ViewMode == "list" || m.ViewMode == "diff") && m.ListPanelMode == ListPanelModeFilter {
+	// Model-level overrides (e.g. list/diff/graph panel filter mode).
+	if (m.ViewMode == "list" || m.ViewMode == "diff" || m.ViewMode == "graph") && m.ListPanelMode == ListPanelModeFilter {
 		return "Filter"
 	}
 	return "" // default "Search"

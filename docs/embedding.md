@@ -14,7 +14,7 @@ weight: 30
 | **Full Interactive Viewer** | `tui.Run(root, cfg, opts...)` | Launch a turnkey interactive explorer for command output, API responses, or provider catalogs |
 | **Interactive Form & Command Builder** | `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Collect validated inputs via `x-kvx-form`, exit alt-screen cleanly, and receive `*tui.FormResult` |
 | **Deterministic Frame Snapshot** | `tui.RenderSnapshot(root, cfg)` | Test TUI views in `go test` or render non-interactive previews with `cfg.StartKeys` |
-| **Static Multi-Format Output** | `tui.Render` / `tui.RenderTable` | Emit CLI tables (`FormatAuto`, `FormatTable`), lists, trees, or Mermaid diagrams with visual parity |
+| **Static Multi-Format Output** | `tui.Render` / `tui.RenderTable` / `tui.RenderGraph` | Emit CLI tables (`FormatAuto`, `FormatTable`), cards (`FormatCard`), phased DAGs (`FormatGraph`), lists, trees, or Mermaid diagrams with visual parity |
 | **Headless Data & CEL Engine** | `core.New()` / `core.LoadObject` | Evaluate `--expression` and `--where` flags or normalize Go structs with zero Bubble Tea dependency |
 
 ## Minimal Interactive Embed
@@ -62,8 +62,9 @@ Attach a `DisplaySchema` parsed from JSON Schema `x-kvx-*` extensions (`tui.Pars
 
 - **`DisplaySchema.List` (`x-kvx-list`)**: Renders root object slices as scrollable cards with badges and subtitles (`examples/display_schema`).
 - **`DisplaySchema.Detail` (`x-kvx-detail`)**: Renders drilled-in objects using `inline`, `paragraph`, `tags`, and `table` sections. Users can still press `v` (`Alt+v` / `F2`) to inspect the raw table unless disabled.
+- **`DisplaySchema.Graph` (`x-kvx-graph`)**: Renders phased directed acyclic graphs (`dependsOn` arrays or ID-keyed maps) with `h`/`j`/`k`/`l` stage navigation, `Enter` detail drill-in, and live execution updates pushed over `cfg.Updates` (`<-chan any`, coalescing buffered snapshots and keeping the final state interactive when closed; see `examples/dag_graph`).
 - **`DisplaySchema.Status` (`x-kvx-status`)**: Renders an async waiting screen wired to `cfg.Done` (`<-chan tui.StatusResult`), `cfg.OnStatusInput` (for inline masked or unmasked token submission), and `cfg.OpenURL` (`examples/status-screen`).
-- **`DisplaySchema.Form` (`x-kvx-form`)**: Renders a schema-driven interactive form and live POSIX command builder wired to `tui.RunForm`, `cfg.OnFormSubmit`, and `cfg.OnFormPreview` (`examples/form`), or attaches per-item action forms inside `x-kvx-list` and `x-kvx-detail`.
+- **`DisplaySchema.Form` (`x-kvx-form`)**: Renders a schema-driven interactive form and live POSIX command builder wired to `tui.RunForm`, `cfg.OnFormSubmit`, and `cfg.OnFormPreview` (`examples/form`), or attaches per-item action forms inside `x-kvx-list`, `x-kvx-detail`, and `x-kvx-graph`.
 
 ## Customizing CEL Functions & Intellisense
 
@@ -94,4 +95,4 @@ flowchart TD
 
 ## Concurrency Notes for Host Applications
 
-`tui.Run` drives a single interactive terminal session and should not be run concurrently in the same terminal. For concurrent background or server-side rendering, `tui.RenderTable`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, and `core.Engine` (`Evaluate`, `Rows`, `FilterWhere`, `EvaluateWhere`) isolate per-call render state and are verified under `CGO_ENABLED=1 go test -race ./...`.
+`tui.Run` drives a single interactive terminal session and should not be run concurrently in the same terminal. For concurrent background or server-side rendering, `tui.RenderTable`, `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, and `core.Engine` (`Evaluate`, `Rows`, `FilterWhere`, `EvaluateWhere`) isolate per-call render state and are verified under `CGO_ENABLED=1 go test -race ./...`.

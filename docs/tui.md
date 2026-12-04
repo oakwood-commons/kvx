@@ -12,11 +12,11 @@ Fast lookup reference for `kvx` interactive panels, keymaps, CLI flags, scripted
 - **Interactive TUI**: `kvx <file> -i` (or pipe `stdin`: `cat data.json | kvx -i`).
 - **One-shot TUI frame**: `kvx <file> --snapshot` renders the exact TUI layout once and exits. Combine with `--press "<keys>"` for deterministic UI automation.
 - **Dimensions**: `--width N` and `--height N` override auto-detected terminal dimensions across TUI, `--snapshot`, and bordered CLI tables.
-- **Schema views**: `--schema <file.json>` enables standard JSON Schema column hints plus `x-kvx-list`, `x-kvx-detail`, `x-kvx-status`, and `x-kvx-form` views (standalone forms run directly via `kvx --schema <form.json> -i` without an input file).
+- **Schema views**: `--schema <file.json>` enables standard JSON Schema column hints plus `x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, and `x-kvx-form` views (standalone forms run directly via `kvx --schema <form.json> -i` without an input file).
 
 ## Panels
 
-- **Data panel**: Displays the current table, Card-List (`x-kvx-list`), Sectioned Detail (`x-kvx-detail`), Status screen (`x-kvx-status`), Form (`x-kvx-form`), or decoded scalar tree. Bottom border shows the `_`-rooted CEL path on the left and `type: selection/total` on the right.
+- **Data panel**: Displays the current table, Card-List (`x-kvx-list`), Sectioned Detail (`x-kvx-detail`), Phased DAG (`x-kvx-graph`), Status screen (`x-kvx-status`), Form (`x-kvx-form`), or decoded scalar tree. Bottom border shows the `_`-rooted CEL path on the left and `type: selection/total` on the right.
 - **Function Palette (`Ctrl+Space`)**: Categorized overlay inside Expression mode showing signatures, descriptions, type-to-filter search, and live CEL examples.
 - **Input panel**: Single-line bordered input (`Expression` or `Search`), shown only while active.
 - **Info / Status row**: Displays copy confirmations, `decoded` badges, CEL completion hints, and evaluation errors.
@@ -67,8 +67,8 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 - On the CLI or at startup, `--auto-decode lazy` decodes target scalar results on navigation, and `--auto-decode eager` recursively decodes all string leaves (up to depth 20) before `--where` and `--expression` run.
 
 ### Master-Detail Split Preview (`s` and `Tab`)
-- On wide terminals (`>= 110` columns), `x-kvx-list` and object-array table nodes automatically split the data panel into a navigable left list (`~40%`) and a live right detail/preview pane (`~60%`), collapsing back to single-pane below `90` columns.
-- Press `s` (`Alt+s` in Emacs, `F7` in Function mode) on any array or map node (`>= 90` columns) to toggle the live right-hand preview manually, or configure `ui.split_preview` (`auto` | `always` | `off`) and `x-kvx-list.splitPreview`.
+- On wide terminals (`>= 110` columns), `x-kvx-list`, `x-kvx-graph`, and object-array table nodes automatically split the data panel into a navigable left pane (`~40%`) and a live right detail/preview pane (`~60%`), collapsing back to single-pane below `90` columns.
+- Press `s` (`Alt+s` in Emacs, `F7` in Function mode) on any array, graph, or map node (`>= 90` columns) to toggle the live right-hand preview manually, or configure `ui.split_preview` (`auto` | `always` | `off`), `x-kvx-list.splitPreview`, and `x-kvx-graph.splitPreview`.
 - Press `Tab` / `Shift+Tab` (when the input bar is closed) to focus the right preview pane and scroll vertically with `j` / `k` / `PgUp` / `PgDn` / `g` / `G`; press `Esc`, `h`, or `Tab` to return focus to the left list.
 
 ## CLI Flag Summary
@@ -76,11 +76,11 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | Flag | Description |
 |------|-------------|
 | `-i, --interactive` | Launch the interactive TUI |
-| `-o, --output <fmt>` | Output mode: `auto` (default), `table`, `list`, `tree`, `mermaid`, `yaml`, `json`, `toml`, `csv`, `raw` |
+| `-o, --output <fmt>` | Output mode: `auto` (default), `table`, `card`, `list`, `tree`, `mermaid`, `graph`, `yaml`, `json`, `toml`, `csv`, `raw` |
 | `-w, --where <cel>` | Per-item boolean CEL filter for list data (`_` = current item) |
 | `-e, --expression <cel>` | Evaluate CEL expression against root `_` |
 | `--auto-decode <mode>` | Decode serialized string leaves: `lazy`, `eager`, or `disabled` (default manual via `Enter`) |
-| `--schema <path>` | JSON Schema file for column hints and `x-kvx-*` TUI views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-status`, `x-kvx-form`) |
+| `--schema <path>` | JSON Schema file for column hints and `x-kvx-*` TUI views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, `x-kvx-form`) |
 | `--config-file <path>` | Load configuration from a custom YAML file instead of `~/.config/kvx/config.yaml` |
 | `--column-order <keys>` | Comma-separated preferred key/column order |
 | `--array-style <style>` | Array index format: `none` (default), `index`, `numbered`, `bullet` |
@@ -132,4 +132,4 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 }
 ```
 
-See the [Schema-Driven Views tutorial](/docs/tutorials/schema-views/) and [Library Usage](/docs/library-usage/#column-display-hints--json-schema-parseschemawithdisplay) for full examples covering `x-kvx-list`, `x-kvx-detail`, `x-kvx-status`, and `x-kvx-form`.
+See the [Schema-Driven Views tutorial](/docs/tutorials/schema-views/) and [Library Usage](/docs/library-usage/#column-display-hints--json-schema-parseschemawithdisplay) for full examples covering `x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, and `x-kvx-form`.

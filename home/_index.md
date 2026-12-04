@@ -47,7 +47,7 @@ type: docs
 
 3. **Filter with `--where`, Query with CEL, and Decode Nested Payloads**
 
-   Combine per-item predicates (`-w`), full CEL expressions (`-e`), recursive scalar decoding (`--auto-decode`), and 10 output formats (`-o`):
+   Combine per-item predicates (`-w`), full CEL expressions (`-e`), recursive scalar decoding (`--auto-decode`), and 12 output formats (`-o`):
 
    ```bash
    # Keep running services, decode embedded JSON/JWT strings, and emit JSON
@@ -65,7 +65,7 @@ type: docs
       <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
       <h3>Schema-Driven TUI Views</h3>
     </div>
-    <p>Attach standard JSON Schema hints and <code>x-kvx-*</code> extensions to render scrollable Card Lists, Sectioned Detail screens, Async Status views, and Interactive Forms (<code>x-kvx-form</code>). Press <code>v</code> on list/detail/diff views to toggle the raw table.</p>
+    <p>Attach standard JSON Schema hints and <code>x-kvx-*</code> extensions to render scrollable Card Lists, Sectioned Detail screens, Phased DAGs (<code>x-kvx-graph</code>), Async Status views, and Interactive Forms (<code>x-kvx-form</code>). Press <code>v</code> on list/detail/diff/graph views to toggle the raw table.</p>
   </div>
   <div class="bp-card">
     <div class="bp-card-head">
@@ -99,7 +99,8 @@ Select an output mode with `-o` / `--output` (defaults to `auto`, which renders 
 | Mode | Flag | Best For |
 |------|------|----------|
 | **Auto** | `-o auto` *(default)* | Width-aware CLI tables that automatically switch to vertical lists on narrow terminals |
-| **Table** | `-o table` | Bordered `KEY`/`VALUE` maps and multi-column object tables with `--schema` and `--column-order` |
+| **Table / Card** | `-o table`, `-o card` | Bordered `KEY`/`VALUE` maps, multi-column object tables, and unclipped `x-kvx-detail` cards (`--schema`, `--column-order`) |
+| **Graph** | `-o graph` | Phased `LR`/`TD` terminal DAG diagrams for `x-kvx-graph` and `dependsOn` workflows |
 | **List** | `-o list` | Stacked vertical properties per record when objects have many wide fields |
 | **Tree** | `-o tree` | Box-drawing hierarchy inspection (`--tree-depth`, `--tree-no-values`, `--tree-expand-arrays`) |
 | **Mermaid** | `-o mermaid` | Flowchart syntax for Markdown docs and architecture notes (`--mermaid-direction TD\|LR\|BT\|RL`) |
@@ -115,7 +116,7 @@ Select an output mode with `-o` / `--output` (defaults to `auto`, which renders 
 - [Interactive Mode](docs/tutorials/interactive-mode/): Navigate trees, search, copy paths or values, and script snapshots
 - [CEL Expressions](docs/tutorials/expressions/): Query with `-e`, filter lists with `-w`, and browse the `Ctrl+Space` Function Palette
 - [Formats, JWTs & Decoding](docs/tutorials/formats-and-decoding/): Inspect 6 input formats, `Bearer` JWTs, and nested serialized strings
-- [Schema-Driven Views](docs/tutorials/schema-views/): Build Card-List (`x-kvx-list`), Detail (`x-kvx-detail`), Status (`x-kvx-status`), and Form (`x-kvx-form`) UIs
+- [Schema-Driven Views](docs/tutorials/schema-views/): Build Card-List (`x-kvx-list`), Detail (`x-kvx-detail`), Phased DAG (`x-kvx-graph`), Status (`x-kvx-status`), and Form (`x-kvx-form`) UIs
 - [Configuration & Themes](docs/tutorials/configuration/): Preview the 4 built-in themes, configure keymaps, and enable shell completion
 
 ### Reference & Go Library

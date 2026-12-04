@@ -6,6 +6,7 @@ import (
 	"math"
 	"sort"
 	"strconv"
+	"strings"
 
 	"charm.land/lipgloss/v2"
 
@@ -99,7 +100,8 @@ func ParseSchema(schemaJSON []byte) (map[string]ColumnHint, error) {
 // ParseSchemaWithDisplay extracts both [ColumnHint] values and an optional
 // [DisplaySchema] from a JSON Schema document. The display schema is derived
 // from x-kvx-* vendor extension keys (e.g., x-kvx-list, x-kvx-detail,
-// x-kvx-status, x-kvx-icon, x-kvx-collectionTitle).
+// x-kvx-graph, x-kvx-status, x-kvx-diff, x-kvx-form, x-kvx-icon,
+// x-kvx-collectionTitle).
 //
 // When no x-kvx-* extensions are present, the returned *DisplaySchema is nil.
 // This function is a superset of [ParseSchema].
@@ -117,6 +119,20 @@ func ParseSchemaWithDisplay(schemaJSON []byte) (map[string]ColumnHint, *DisplayS
 		return hints, nil, err
 	}
 	if ds != nil {
+		if ds.Graph != nil {
+			if nodeSub := findGraphNodeSubschema(raw, ds.Graph); nodeSub != nil {
+				if subHints, subErr := parseSchemaObject(nodeSub); subErr == nil && len(subHints) > 0 {
+					if hints == nil {
+						hints = make(map[string]ColumnHint, len(subHints))
+					}
+					for k, h := range subHints {
+						if _, exists := hints[k]; !exists {
+							hints[k] = h
+						}
+					}
+				}
+			}
+		}
 		if err := validateDisplaySchema(ds); err != nil {
 			return hints, nil, err
 		}
@@ -125,6 +141,84 @@ func ParseSchemaWithDisplay(schemaJSON []byte) (map[string]ColumnHint, *DisplayS
 		}
 	}
 	return hints, ds, nil
+}
+
+// findGraphNodeSubschema locates the item/entry object subschema for x-kvx-graph
+// schemas that wrap nodes inside a root property (e.g. properties.<nodesField>.items)
+// or map entries via additionalProperties.
+func findGraphNodeSubschema(raw map[string]any, gc *GraphDisplayConfig) map[string]any {
+	if raw == nil {
+		return nil
+	}
+	extractEntrySub := func(container map[string]any) map[string]any {
+		if container == nil {
+			return nil
+		}
+		if items, ok := container["items"].(map[string]any); ok {
+			if _, hasProps := items["properties"].(map[string]any); hasProps {
+				return items
+			}
+		}
+		if addProps, ok := container["additionalProperties"].(map[string]any); ok {
+			if _, hasProps := addProps["properties"].(map[string]any); hasProps {
+				return addProps
+			}
+		}
+		return nil
+	}
+
+	if gc != nil && strings.TrimSpace(gc.NodesField) != "" {
+		fieldPath := strings.TrimSpace(gc.NodesField)
+		if props, ok := raw["properties"].(map[string]any); ok {
+			if direct, ok := props[fieldPath].(map[string]any); ok {
+				if sub := extractEntrySub(direct); sub != nil {
+					return sub
+				}
+			}
+		}
+		parts := strings.Split(fieldPath, ".")
+		cur := raw
+		found := true
+		for idx := 0; idx < len(parts); idx++ {
+			seg := parts[idx]
+			if seg == "" {
+				continue
+			}
+			props, ok := cur["properties"].(map[string]any)
+			if !ok {
+				found = false
+				break
+			}
+			rem := strings.Join(parts[idx:], ".")
+			if exact, ok := props[rem].(map[string]any); ok {
+				cur = exact
+				break
+			}
+			next, ok := props[seg].(map[string]any)
+			if !ok {
+				found = false
+				break
+			}
+			cur = next
+		}
+		if found && cur != nil {
+			if sub := extractEntrySub(cur); sub != nil {
+				return sub
+			}
+		}
+	}
+
+	if props, ok := raw["properties"].(map[string]any); ok {
+		for _, wk := range []string{"nodes", "actions", "actionPlan"} {
+			if cand, ok := props[wk].(map[string]any); ok {
+				if sub := extractEntrySub(cand); sub != nil {
+					return sub
+				}
+			}
+		}
+	}
+
+	return extractEntrySub(raw)
 }
 
 func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //nolint:unparam

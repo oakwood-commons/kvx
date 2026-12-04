@@ -50,6 +50,9 @@ type StatusResult = ui.StatusResult
 // DiffDisplayConfig controls how a diff report or entry array is rendered as an interactive diff screen.
 type DiffDisplayConfig = ui.DiffDisplayConfig
 
+// GraphDisplayConfig controls how a workflow DAG is rendered in phased stages (x-kvx-graph).
+type GraphDisplayConfig = ui.GraphDisplayConfig
+
 // FormDisplayConfig controls how JSON Schema properties are rendered as an interactive form and command builder.
 type FormDisplayConfig = ui.FormDisplayConfig
 
@@ -82,7 +85,7 @@ const (
 	DoneBehaviorWaitForKey     = ui.DoneBehaviorWaitForKey
 )
 
-// SplitPreview mode constants for ListDisplayConfig and Config.
+// SplitPreview mode constants for ListDisplayConfig, GraphDisplayConfig, and Config.
 const (
 	SplitPreviewAuto   = ui.SplitPreviewAuto
 	SplitPreviewAlways = ui.SplitPreviewAlways
@@ -199,6 +202,29 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		ds.Diff = dc
 	}
 
+	if graphRaw, ok := probe["graph"].(map[string]any); ok {
+		if v, exists := graphRaw["splitRatio"]; exists && v != nil {
+			f, ok := toFloat64(v)
+			if !ok {
+				return nil, fmt.Errorf("display schema: graph.splitRatio must be a finite number, got %T", v)
+			}
+			if f < 0.2 || f > 0.8 {
+				return nil, fmt.Errorf("display schema: graph.splitRatio must be between 0.2 and 0.8 (got %v)", f)
+			}
+		}
+	}
+	if graphRaw, ok := probe["x-kvx-graph"]; ok && graphRaw != nil {
+		graphMap, ok := graphRaw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-graph must be an object")
+		}
+		gc, err := parseGraphExtension(graphMap)
+		if err != nil {
+			return nil, err
+		}
+		ds.Graph = gc
+	}
+
 	// Parse form / x-kvx-form strictly and extract properties if present.
 	if formVal, ok := probe["form"]; ok && formVal != nil {
 		formMap, ok := formVal.(map[string]any)
@@ -222,9 +248,17 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		}
 		ds.Form = fc
 	}
+	var graphNodeSub map[string]any
+	if ds.Graph != nil {
+		graphNodeSub = findGraphNodeSubschema(probe, ds.Graph)
+	}
 	if ds.Form == nil {
-		if itemsMap, ok := probe["items"].(map[string]any); ok {
-			if itemFormVal, exists := firstPresentKey(itemsMap, "x-kvx-form", "form"); exists && itemFormVal != nil {
+		itemContainer := graphNodeSub
+		if itemContainer == nil {
+			itemContainer, _ = probe["items"].(map[string]any)
+		}
+		if itemContainer != nil {
+			if itemFormVal, exists := firstPresentKey(itemContainer, "x-kvx-form", "form"); exists && itemFormVal != nil {
 				formRaw, ok := itemFormVal.(map[string]any)
 				if !ok {
 					return nil, fmt.Errorf("display schema: items.form must be an object")
@@ -234,7 +268,7 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 					return nil, err
 				}
 				if len(fc.Fields) == 0 && fc.SchemaField == "" {
-					fields, err := ui.ExtractFormFieldsFromJSONSchema(itemsMap, fc.FieldOrder)
+					fields, err := ui.ExtractFormFieldsFromJSONSchema(itemContainer, fc.FieldOrder)
 					if err != nil {
 						return nil, err
 					}
@@ -253,17 +287,9 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		}
 	}
 	if ds.Form != nil && len(ds.Form.Fields) == 0 && ds.Form.SchemaField == "" {
-		fields, err := ui.ExtractFormFieldsFromJSONSchema(probe, ds.Form.FieldOrder)
+		fields, err := extractImplicitFormFields(probe, graphNodeSub, ds.Form.FieldOrder)
 		if err != nil {
 			return nil, err
-		}
-		if len(fields) == 0 {
-			if itemsMap, ok := probe["items"].(map[string]any); ok {
-				fields, err = ui.ExtractFormFieldsFromJSONSchema(itemsMap, ds.Form.FieldOrder)
-				if err != nil {
-					return nil, err
-				}
-			}
 		}
 		ds.Form.Fields = fields
 	}
@@ -284,17 +310,9 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		}
 	}
 	if ds.Detail != nil && ds.Detail.Form != nil && len(ds.Detail.Form.Fields) == 0 && ds.Detail.Form.SchemaField == "" {
-		fields, err := ui.ExtractFormFieldsFromJSONSchema(probe, ds.Detail.Form.FieldOrder)
+		fields, err := extractImplicitFormFields(probe, graphNodeSub, ds.Detail.Form.FieldOrder)
 		if err != nil {
 			return nil, err
-		}
-		if len(fields) == 0 {
-			if itemsMap, ok := probe["items"].(map[string]any); ok {
-				fields, err = ui.ExtractFormFieldsFromJSONSchema(itemsMap, ds.Detail.Form.FieldOrder)
-				if err != nil {
-					return nil, err
-				}
-			}
 		}
 		ds.Detail.Form.Fields = fields
 	}
@@ -468,7 +486,25 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		ds.Diff = dc
 	}
 
-	// x-kvx-form on root schema (or items schema for array schemas)
+	// x-kvx-graph
+	if graphVal, exists := target["x-kvx-graph"]; exists && graphVal != nil {
+		graphRaw, ok := graphVal.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-graph must be an object")
+		}
+		gc, err := parseGraphExtension(graphRaw)
+		if err != nil {
+			return nil, err
+		}
+		ds.Graph = gc
+	}
+
+	var graphNodeSub map[string]any
+	if ds.Graph != nil {
+		graphNodeSub = findGraphNodeSubschema(raw, ds.Graph)
+	}
+
+	// x-kvx-form on root schema (or item/entry subschema for array and wrapped graph schemas)
 	if formVal, exists := target["x-kvx-form"]; exists && formVal != nil {
 		formRaw, ok := formVal.(map[string]any)
 		if !ok {
@@ -479,38 +515,44 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 			return nil, err
 		}
 		if len(fc.Fields) == 0 && fc.SchemaField == "" {
-			fields, err := ui.ExtractFormFieldsFromJSONSchema(raw, fc.FieldOrder)
+			fields, err := extractImplicitFormFields(raw, graphNodeSub, fc.FieldOrder)
 			if err != nil {
 				return nil, err
 			}
 			fc.Fields = fields
 		}
 		ds.Form = fc
-	} else if itemsMap, ok := raw["items"].(map[string]any); ok {
-		if itemFormVal, exists := itemsMap["x-kvx-form"]; exists && itemFormVal != nil {
-			formRaw, ok := itemFormVal.(map[string]any)
-			if !ok {
-				return nil, fmt.Errorf("display schema: items.x-kvx-form must be an object")
-			}
-			fc, err := ui.ParseFormExtension(formRaw)
-			if err != nil {
-				return nil, err
-			}
-			if len(fc.Fields) == 0 && fc.SchemaField == "" {
-				fields, err := ui.ExtractFormFieldsFromJSONSchema(itemsMap, fc.FieldOrder)
+	} else {
+		itemContainer := graphNodeSub
+		if itemContainer == nil {
+			itemContainer, _ = raw["items"].(map[string]any)
+		}
+		if itemContainer != nil {
+			if itemFormVal, exists := itemContainer["x-kvx-form"]; exists && itemFormVal != nil {
+				formRaw, ok := itemFormVal.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("display schema: items.x-kvx-form must be an object")
+				}
+				fc, err := ui.ParseFormExtension(formRaw)
 				if err != nil {
 					return nil, err
 				}
-				fc.Fields = fields
-			}
-			if ds.List != nil && ds.List.Form == nil {
-				ds.List.Form = fc
-			}
-			if ds.Detail != nil && ds.Detail.Form == nil {
-				ds.Detail.Form = fc
-			}
-			if ds.List == nil && ds.Detail == nil {
-				ds.Form = fc
+				if len(fc.Fields) == 0 && fc.SchemaField == "" {
+					fields, err := ui.ExtractFormFieldsFromJSONSchema(itemContainer, fc.FieldOrder)
+					if err != nil {
+						return nil, err
+					}
+					fc.Fields = fields
+				}
+				if ds.List != nil && ds.List.Form == nil {
+					ds.List.Form = fc
+				}
+				if ds.Detail != nil && ds.Detail.Form == nil {
+					ds.Detail.Form = fc
+				}
+				if ds.List == nil && ds.Detail == nil {
+					ds.Form = fc
+				}
 			}
 		}
 	}
@@ -525,7 +567,7 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		}
 	}
 	if ds.Detail != nil && ds.Detail.Form != nil && len(ds.Detail.Form.Fields) == 0 && ds.Detail.Form.SchemaField == "" {
-		fields, err := ui.ExtractFormFieldsFromJSONSchema(raw, ds.Detail.Form.FieldOrder)
+		fields, err := extractImplicitFormFields(raw, graphNodeSub, ds.Detail.Form.FieldOrder)
 		if err != nil {
 			return nil, err
 		}
@@ -533,6 +575,31 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 	}
 
 	return ds, nil
+}
+
+func extractImplicitFormFields(root, nodeSub map[string]any, fieldOrder []string) ([]FormFieldSchema, error) {
+	if nodeSub != nil {
+		fields, err := ui.ExtractFormFieldsFromJSONSchema(nodeSub, fieldOrder)
+		if err != nil {
+			return nil, err
+		}
+		if len(fields) > 0 {
+			return fields, nil
+		}
+	}
+	fields, err := ui.ExtractFormFieldsFromJSONSchema(root, fieldOrder)
+	if err != nil {
+		return nil, err
+	}
+	if len(fields) == 0 {
+		if itemsMap, ok := root["items"].(map[string]any); ok {
+			fields, err = ui.ExtractFormFieldsFromJSONSchema(itemsMap, fieldOrder)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return fields, nil
 }
 
 func firstPresentKey(m map[string]any, keys ...string) (any, bool) {
@@ -579,6 +646,53 @@ func parseDiffExtension(raw map[string]any) (*DiffDisplayConfig, error) {
 		dc.SplitWidthThreshold = n
 	}
 	return dc, nil
+}
+
+// parseGraphExtension parses a raw x-kvx-graph map into a GraphDisplayConfig.
+func parseGraphExtension(raw map[string]any) (*GraphDisplayConfig, error) {
+	gc := &GraphDisplayConfig{}
+	if v, ok := raw["title"].(string); ok {
+		gc.Title = v
+	}
+	if v, ok := raw["nodesField"].(string); ok {
+		gc.NodesField = v
+	}
+	if v, ok := raw["idField"].(string); ok {
+		gc.IDField = v
+	}
+	if v, ok := raw["labelField"].(string); ok {
+		gc.LabelField = v
+	}
+	if v, ok := raw["dependsOnField"].(string); ok {
+		gc.DependsOnField = v
+	}
+	if v, ok := raw["phaseField"].(string); ok {
+		gc.PhaseField = v
+	}
+	if v, ok := raw["statusField"].(string); ok {
+		gc.StatusField = v
+	}
+	if v, ok := raw["subtitleField"].(string); ok {
+		gc.SubtitleField = v
+	}
+	if v, exists := raw["splitPreview"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("display schema: graph.splitPreview must be a string, got %T", v)
+		}
+		gc.SplitPreview = s
+	}
+	if v, exists := raw["splitRatio"]; exists && v != nil {
+		f, ok := toFloat64(v)
+		if !ok {
+			return nil, fmt.Errorf("display schema: graph.splitRatio must be a finite number, got %T", v)
+		}
+		if f < 0.2 || f > 0.8 {
+			return nil, fmt.Errorf("display schema: graph.splitRatio must be between 0.2 and 0.8 (got %v)", f)
+		}
+		gc.SplitRatio = f
+	}
+	return gc, nil
 }
 
 // parseStatusExtension parses a raw x-kvx-status map into a StatusDisplayConfig.
@@ -806,6 +920,19 @@ func validateDisplaySchema(ds *DisplaySchema) error {
 	}
 	if ds.Diff != nil && ds.Diff.SplitWidthThreshold < 0 {
 		return fmt.Errorf("display schema: diff.splitWidthThreshold must be >= 0 (got %d)", ds.Diff.SplitWidthThreshold)
+	}
+	if ds.Graph != nil {
+		switch ds.Graph.SplitPreview {
+		case "", SplitPreviewAuto, SplitPreviewAlways, SplitPreviewOff:
+			// valid
+		default:
+			return fmt.Errorf("display schema: graph.splitPreview: unknown mode %q (expected %q, %q, or %q)", ds.Graph.SplitPreview, SplitPreviewAuto, SplitPreviewAlways, SplitPreviewOff)
+		}
+		if ds.Graph.SplitRatio != 0 {
+			if math.IsNaN(ds.Graph.SplitRatio) || math.IsInf(ds.Graph.SplitRatio, 0) || ds.Graph.SplitRatio < 0.2 || ds.Graph.SplitRatio > 0.8 {
+				return fmt.Errorf("display schema: graph.splitRatio must be between 0.2 and 0.8 (got %v)", ds.Graph.SplitRatio)
+			}
+		}
 	}
 	if err := ui.ValidateFormDisplayConfig(ds.Form); err != nil {
 		return err

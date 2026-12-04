@@ -116,24 +116,32 @@ type formCancelMsg struct{}
 type formHardQuitMsg struct{}
 
 type formParentReturnState struct {
-	ViewMode          string
-	Node              any
-	ProjectionRoot    any
-	ProjectionExpr    string
-	Path              string
-	PathKeys          []string
-	DetailSourcePath  string
-	PathInputValue    string
-	ExprDisplay       string
-	ExprType          string
-	AllRows           []table.Row
-	AllRowKeys        []string
-	TableCursor       int
-	DisplaySchema     *DisplaySchema
-	ListViewState     *ListViewModel
-	DetailViewState   *DetailViewModel
-	SplitFocusedRight bool
-	SplitRightScroll  int
+	ViewMode           string
+	Node               any
+	ProjectionRoot     any
+	ProjectionExpr     string
+	Path               string
+	PathKeys           []string
+	DetailSourcePath   string
+	PathInputValue     string
+	ExprDisplay        string
+	ExprType           string
+	AllRows            []table.Row
+	AllRowKeys         []string
+	TableCursor        int
+	DisplaySchema      *DisplaySchema
+	ListViewState      *ListViewModel
+	ListSelectedID     string
+	ListSelectedPath   string
+	ListDrillStack     []listDrillFrame
+	DetailViewState    *DetailViewModel
+	GraphViewState     *GraphViewModel
+	GraphSelectedID    string
+	GraphDrillActive   bool
+	GraphDrillNodePath string
+	SplitFocusedRight  bool
+	SplitRightScroll   int
+	LiveUpdateSeq      int
 }
 
 type formPreviewReturnState struct {
@@ -2397,6 +2405,8 @@ func baseItemFormFromParentSchema(parentSchema *DisplaySchema) *FormDisplayConfi
 		return parentSchema.List.Form
 	case parentSchema.List != nil && parentSchema.Form != nil:
 		return parentSchema.Form
+	case parentSchema.Graph != nil && parentSchema.Form != nil:
+		return parentSchema.Form
 	default:
 		return nil
 	}
@@ -2419,7 +2429,7 @@ func mayMatchItemFormKey(keyStr string, keyMode KeyMode, parentSchema *DisplaySc
 // activeItemFormFooterHint returns a styled key + label hint for the bottom footer
 // when the currently focused list or detail item exposes an x-kvx-form action.
 func (m *Model) activeItemFormFooterHint() string {
-	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail") {
+	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail" && m.ViewMode != "graph") {
 		return ""
 	}
 	itemObj := m.selectedListOrDetailItemNode()
@@ -2437,7 +2447,7 @@ func (m *Model) activeItemFormFooterHint() string {
 	}
 	label = formatter.EscapeControlChars(label)
 
-	allowSingle := m.ViewMode == "detail" || (m.ViewMode == "list" && m.SplitFocusedRight && m.isSplitPreviewActive())
+	allowSingle := m.ViewMode == "detail" || ((m.ViewMode == "list" || m.ViewMode == "graph") && m.SplitFocusedRight && m.isSplitPreviewActive())
 	keyDisplay := itemFormDisplayKey(m.KeyMode, fc, allowSingle)
 	if keyDisplay == "" {
 		return ""
@@ -2465,6 +2475,12 @@ func (m *Model) selectedListOrDetailItemNode() any {
 				if arr, ok := m.Node.([]any); ok && items[m.ListViewState.Selected].Index < len(arr) {
 					return arr[items[m.ListViewState.Selected].Index]
 				}
+			}
+		}
+	case "graph":
+		if m.GraphViewState != nil {
+			if selNode, ok := m.GraphViewState.SelectedNode(); ok {
+				return selNode.RawObject
 			}
 		}
 	}
@@ -2577,6 +2593,14 @@ func inferItemTarget(obj map[string]any, ds *DisplaySchema) string {
 		}
 		if ds.List != nil && ds.List.TitleField != "" {
 			candidates = append(candidates, ds.List.TitleField)
+		}
+		if ds.Graph != nil {
+			if ds.Graph.LabelField != "" {
+				candidates = append(candidates, ds.Graph.LabelField)
+			}
+			if ds.Graph.IDField != "" {
+				candidates = append(candidates, ds.Graph.IDField)
+			}
 		}
 	}
 	candidates = append(candidates, "name", "id", "title")

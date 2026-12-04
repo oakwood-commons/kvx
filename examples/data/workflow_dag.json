@@ -1,0 +1,50 @@
+{
+  "workflow": "release-pipeline",
+  "actionPlan": [
+    {
+      "id": "validate",
+      "title": "Validate Manifest",
+      "provider": "schema",
+      "status": "succeeded",
+      "duration": "95ms",
+      "wouldDo": "Validate input parameters and workflow schema",
+      "dependsOn": []
+    },
+    {
+      "id": "lint",
+      "title": "Run Linter",
+      "provider": "exec",
+      "status": "succeeded",
+      "duration": "620ms",
+      "wouldDo": "Execute static analysis across packages",
+      "dependsOn": ["validate"]
+    },
+    {
+      "id": "test",
+      "title": "Unit Tests",
+      "provider": "exec",
+      "status": "running",
+      "duration": "1.8s",
+      "wouldDo": "Run unit test suite with race detection",
+      "dependsOn": ["validate"]
+    },
+    {
+      "id": "package",
+      "title": "Build Archive",
+      "provider": "archive",
+      "status": "pending",
+      "duration": "0s",
+      "wouldDo": "Bundle release binary and checksums",
+      "dependsOn": ["lint", "test"]
+    },
+    {
+      "id": "publish",
+      "title": "Publish Release",
+      "provider": "http",
+      "status": "pending",
+      "duration": "0s",
+      "wouldDo": "Upload signed release artifacts",
+      "dependsOn": ["package"]
+    }
+  ]
+}

@@ -43,6 +43,7 @@ type splitPreviewCacheKey struct {
 	extraHintsLen int
 	displaySchema *DisplaySchema
 	filterSummary string
+	liveUpdateSeq int
 	theme         ThemeConfig
 }
 
@@ -90,11 +91,14 @@ func (m *Model) isSplitPreviewApplicable() bool {
 	if m == nil {
 		return false
 	}
-	if m.ViewMode != "" && m.ViewMode != "list" {
+	if m.ViewMode != "" && m.ViewMode != "list" && m.ViewMode != "graph" {
 		return false
 	}
 	if m.ViewMode == "list" {
 		return m.ListViewState != nil
+	}
+	if m.ViewMode == "graph" {
+		return m.GraphViewState != nil
 	}
 	return isCompositeNode(m.Node)
 }
@@ -103,9 +107,15 @@ func (m *Model) effectiveSplitPreviewMode() string {
 	if m == nil {
 		return SplitPreviewAuto
 	}
-	if !m.ShowRawView && m.DisplaySchema != nil && m.DisplaySchema.List != nil {
-		if s := strings.ToLower(strings.TrimSpace(m.DisplaySchema.List.SplitPreview)); s != "" && IsValidSplitPreviewMode(s) {
-			return s
+	if !m.ShowRawView && m.DisplaySchema != nil {
+		if m.ViewMode == "graph" && m.DisplaySchema.Graph != nil {
+			if s := strings.ToLower(strings.TrimSpace(m.DisplaySchema.Graph.SplitPreview)); s != "" && IsValidSplitPreviewMode(s) {
+				return s
+			}
+		} else if m.DisplaySchema.List != nil {
+			if s := strings.ToLower(strings.TrimSpace(m.DisplaySchema.List.SplitPreview)); s != "" && IsValidSplitPreviewMode(s) {
+				return s
+			}
 		}
 	}
 	if s := strings.ToLower(strings.TrimSpace(m.SplitPreviewMode)); s != "" && IsValidSplitPreviewMode(s) {
@@ -118,10 +128,17 @@ func (m *Model) effectiveSplitLeftRatio() float64 {
 	if m == nil {
 		return DefaultSplitLeftRatio
 	}
-	if !m.ShowRawView && m.DisplaySchema != nil && m.DisplaySchema.List != nil {
-		r := m.DisplaySchema.List.SplitRatio
-		if r >= 0.20 && r <= 0.80 && !math.IsNaN(r) && !math.IsInf(r, 0) {
-			return r
+	if !m.ShowRawView && m.DisplaySchema != nil {
+		if m.ViewMode == "graph" && m.DisplaySchema.Graph != nil {
+			r := m.DisplaySchema.Graph.SplitRatio
+			if r >= 0.20 && r <= 0.80 && !math.IsNaN(r) && !math.IsInf(r, 0) {
+				return r
+			}
+		} else if m.DisplaySchema.List != nil {
+			r := m.DisplaySchema.List.SplitRatio
+			if r >= 0.20 && r <= 0.80 && !math.IsNaN(r) && !math.IsInf(r, 0) {
+				return r
+			}
 		}
 	}
 	if m.SplitLeftRatio >= 0.20 && m.SplitLeftRatio <= 0.80 && !math.IsNaN(m.SplitLeftRatio) && !math.IsInf(m.SplitLeftRatio, 0) {
@@ -136,6 +153,9 @@ func (m *Model) isAutoSplitTargetNode() bool {
 	}
 	if m.ViewMode == "list" {
 		return true
+	}
+	if m.ViewMode == "graph" {
+		return m.GraphViewState != nil && m.GraphViewState.Plan.TotalNodes > 0
 	}
 	return m.ViewMode == "" && isHomogeneousObjectArray(m.Node)
 }
@@ -222,6 +242,15 @@ func (m *Model) copySplitConfigTo(dst *Model) {
 	dst.SplitAutoExpanded = m.SplitAutoExpanded
 	dst.SplitUserSet = m.SplitUserSet
 	dst.SplitUserEnabled = m.SplitUserEnabled
+	dst.GraphSelectedID = m.GraphSelectedID
+	dst.DoneChan = m.DoneChan
+	dst.UpdatesChan = m.UpdatesChan
+	dst.UpdatesStop = m.UpdatesStop
+	dst.liveUpdateSeq = m.liveUpdateSeq
+	dst.OnStatusInput = m.OnStatusInput
+	dst.OnFormSubmit = m.OnFormSubmit
+	dst.OnFormPreview = m.OnFormPreview
+	dst.OpenURLFn = m.OpenURLFn
 	dst.SplitFocusedRight = false
 	dst.SplitRightScroll = 0
 	if !dst.ShowRawView && dst.DisplaySchema != nil {
@@ -301,6 +330,9 @@ func (m *Model) splitFilterSummary() string {
 	if m.ViewMode == "list" && m.ListViewState != nil {
 		return m.ListViewState.Filter + "\x00" + m.ListViewState.SearchQuery
 	}
+	if m.ViewMode == "graph" && m.GraphViewState != nil {
+		return m.GraphViewState.Filter + "\x00" + m.GraphViewState.SearchQuery
+	}
 	if m.AdvancedSearchActive {
 		return fmt.Sprintf("s:%s:%t", m.AdvancedSearchQuery, m.AdvancedSearchCommitted)
 	}
@@ -326,10 +358,27 @@ func unquoteSelectedTableKey(selectedKey string) (rawKey string, arrayIdx int, i
 	return selectedKey, -1, false
 }
 
+// selectedSplitPreviewTarget returns the currently highlighted child value, display label, and index.
+func (m *Model) selectedSplitPreviewTarget() (item any, label string, idx int, ok bool) {
+	return m.resolveSplitSelectedItem()
+}
+
 // resolveSplitSelectedItem returns the currently highlighted child value, display label, and index.
 func (m *Model) resolveSplitSelectedItem() (item any, label string, idx int, ok bool) {
 	if m == nil {
 		return nil, "", -1, false
+	}
+	if m.ViewMode == "graph" && m.GraphViewState != nil {
+		m.syncCustomViewFilter()
+		selNode, hasSel := m.GraphViewState.SelectedNode()
+		if !hasSel {
+			return nil, "", -1, false
+		}
+		itemTitle := strings.TrimSpace(selNode.Label)
+		if itemTitle == "" {
+			itemTitle = selNode.ID
+		}
+		return selNode.RawObject, itemTitle, selNode.FlatIndex, true
 	}
 	if m.ViewMode == "list" && m.ListViewState != nil {
 		m.syncCustomViewFilter()
@@ -450,6 +499,7 @@ func (m *Model) ensureSplitPreviewCached(rightWidth int, noColor bool, extraHint
 	if !ok {
 		emptyMsg := "  (empty)"
 		if (m.ViewMode == "list" && m.ListViewState != nil && len(m.ListViewState.Items) > 0) ||
+			(m.ViewMode == "graph" && m.GraphViewState != nil && m.GraphViewState.Plan.TotalNodes > 0) ||
 			m.AdvancedSearchActive || m.MapFilterActive || m.FilterActive {
 			emptyMsg = "  (no matches)"
 		}
@@ -459,7 +509,15 @@ func (m *Model) ensureSplitPreviewCached(rightWidth int, noColor bool, extraHint
 		}
 	}
 
-	selectionToken := fmt.Sprintf("%s\x00%s\x00%s\x00%d", m.Path, m.ViewMode, keyLabel, idx)
+	tokenKey := keyLabel
+	tokenIdx := idx
+	if m.ViewMode == "graph" && m.GraphViewState != nil {
+		if selNode, hasSel := m.GraphViewState.SelectedNode(); hasSel {
+			tokenKey = selNode.ID
+			tokenIdx = 0
+		}
+	}
+	selectionToken := fmt.Sprintf("%s\x00%s\x00%s\x00%d", m.Path, m.ViewMode, tokenKey, tokenIdx)
 	if m.lastSplitSelectionToken != selectionToken {
 		m.lastSplitSelectionToken = selectionToken
 		m.SplitRightScroll = 0
@@ -467,8 +525,8 @@ func (m *Model) ensureSplitPreviewCached(rightWidth int, noColor bool, extraHint
 
 	cacheKey := splitPreviewCacheKey{
 		path:          m.Path,
-		selectedKey:   keyLabel,
-		selectedIdx:   idx,
+		selectedKey:   tokenKey,
+		selectedIdx:   tokenIdx,
 		viewMode:      m.ViewMode,
 		showRaw:       m.ShowRawView,
 		focusedCap:    m.SplitFocusedRight,
@@ -478,6 +536,7 @@ func (m *Model) ensureSplitPreviewCached(rightWidth int, noColor bool, extraHint
 		extraHintsLen: len(extraHints),
 		displaySchema: m.DisplaySchema,
 		filterSummary: m.splitFilterSummary(),
+		liveUpdateSeq: m.liveUpdateSeq,
 		theme:         ThemeConfigFromTheme(CurrentTheme()),
 	}
 	if m.splitPreviewCache != nil && m.splitPreviewCache.key == cacheKey {

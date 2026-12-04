@@ -64,12 +64,14 @@ kvx data.yaml -e '_.metadata' --column-order version,name -o list
 
 ## Output Formats
 
-Select an output mode with `-o` / `--output`. `kvx` supports `auto` (default) plus 9 explicit output formats:
+Select an output mode with `-o` / `--output`. `kvx` supports `auto` (default) plus 11 explicit output formats:
 
 | Format | Example | Behavior |
 |--------|---------|----------|
-| `auto` *(default)* | `kvx data.yaml -e '_.items'` | Renders a bordered columnar table when readable in the current terminal width; falls back to vertical `list` layout when columns would truncate |
+| `auto` *(default)* | `kvx data.yaml -e '_.items'` | Renders phased DAGs for `x-kvx-graph`, detail cards for single objects with `x-kvx-detail`, or a bordered columnar table when readable, falling back to `list` |
 | `table` | `kvx data.yaml -e '_.items' -o table` | Forces bordered `KEY`/`VALUE` or columnar table output |
+| `card` | `kvx item.json --schema schema.json -o card` | Renders an unclipped, width-wrapped `x-kvx-detail` card (`--borderless` omits the outer border) |
+| `graph` | `kvx workflow.json --schema schema.json -o graph` | Renders phased `LR`/`TD` DAG stages from `x-kvx-graph` or auto-detected `dependsOn` collections |
 | `list` | `kvx data.yaml -e '_.items' -o list` | Stacks each record vertically with indented `key: value` lines |
 | `tree` | `kvx data.yaml -o tree --tree-depth 3` | Renders an ASCII box-drawing hierarchy (`--tree-depth`, `--tree-no-values`, `--tree-expand-arrays`, `--tree-max-string`) |
 | `mermaid` | `kvx data.yaml -o mermaid --mermaid-direction LR` | Emits Mermaid flowchart syntax (`TD`, `LR`, `BT`, `RL`) ready to paste into Markdown |

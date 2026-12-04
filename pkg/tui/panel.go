@@ -49,9 +49,12 @@ const (
 	FormatTree OutputFormat = "tree"
 	// FormatMermaid renders data as a Mermaid flowchart diagram.
 	FormatMermaid OutputFormat = "mermaid"
+	// FormatGraph renders data as a phased terminal DAG diagram.
+	FormatGraph OutputFormat = "graph"
 	// FormatCard renders a single object (or object slice) as an unclipped x-kvx-detail card.
 	FormatCard OutputFormat = "card"
-	// FormatAuto renders an x-kvx-detail card for single objects when Schema.Detail is set,
+	// FormatAuto renders a phased DAG for collections when Schema.Graph is set,
+	// an x-kvx-detail card for single objects when Schema.Detail is set,
 	// or a table when readable, falling back to list view.
 	FormatAuto OutputFormat = "auto"
 )
@@ -858,6 +861,30 @@ type TreeOptions = formatter.TreeOptions
 // MermaidOptions controls Mermaid diagram output formatting.
 type MermaidOptions = formatter.MermaidOptions
 
+// GraphOptions controls phased terminal DAG output formatting.
+type GraphOptions struct {
+	// Width is the available terminal width in columns (if <= 0, auto-detect terminal width).
+	Width int
+
+	// NoColor disables ANSI color sequences while preserving box-drawing borders.
+	NoColor bool
+
+	// Direction overrides layout orientation: "auto" (default: LR when stages fit
+	// Width, TD otherwise), "LR", or "TD".
+	Direction string
+
+	// Config provides optional x-kvx-graph field mappings. When nil, common
+	// dependsOn arrays/maps and wrapper keys (nodes, actions, actionPlan) are
+	// detected automatically.
+	Config *GraphDisplayConfig
+
+	// ColumnHints provides optional per-property semantic formatting hints.
+	ColumnHints map[string]ColumnHint
+
+	// SelectedID highlights the matching node card for interactive navigation.
+	SelectedID string
+}
+
 // RenderTree renders data as an ASCII tree structure.
 // Maps become branches with keys as labels, arrays show indexed children,
 // and scalar values are displayed inline at leaves.
@@ -874,6 +901,28 @@ func RenderTree(node any, opts TreeOptions) string {
 //	fmt.Print(tui.RenderMermaid(data, tui.MermaidOptions{}))
 func RenderMermaid(node any, opts MermaidOptions) string {
 	return formatter.FormatAsMermaid(node, opts)
+}
+
+// RenderGraph renders data as a phased terminal DAG diagram.
+// If opts.Width <= 0, terminal width is auto-detected.
+func RenderGraph(node any, opts GraphOptions) string {
+	if opts.Width <= 0 {
+		opts.Width, _ = DetectTerminalSize()
+	}
+	th := ui.CurrentTheme()
+	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
+	fmtHints := toFormatterHints(opts.ColumnHints)
+	if len(fmtHints) > 0 {
+		styles.ColumnHints = fmtHints
+	}
+	return formatter.FormatAsGraphWith(node, formatter.GraphOptions{
+		Width:       opts.Width,
+		NoColor:     opts.NoColor,
+		Direction:   opts.Direction,
+		Config:      opts.Config,
+		ColumnHints: fmtHints,
+		SelectedID:  opts.SelectedID,
+	}, styles)
 }
 
 func isStringKeyMapNode(node any) bool {
@@ -958,10 +1007,10 @@ func RenderCard(node any, opts TableOptions) string {
 
 // Render formats data according to the given OutputFormat.
 //
-// FormatTable, FormatCard, FormatList, and FormatAuto accept TableOptions for
-// fine-tuning (borders, columnar mode, column hints, display schema, etc.).
-// Serialization formats (FormatYAML, FormatJSON, FormatCSV, FormatTOML) ignore
-// opts and render plain serialized output.
+// FormatTable, FormatCard, FormatGraph, FormatList, and FormatAuto accept
+// TableOptions for fine-tuning (borders, columnar mode, column hints, display
+// schema, etc.). Serialization formats (FormatYAML, FormatJSON, FormatCSV,
+// FormatTOML) ignore opts and render plain serialized output.
 //
 // Example:
 //
@@ -1007,7 +1056,31 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 		return RenderTree(node, TreeOptions{})
 	case FormatMermaid:
 		return RenderMermaid(node, MermaidOptions{})
+	case FormatGraph:
+		width := opts.Width
+		if width <= 0 {
+			width, _ = DetectTerminalSize()
+		}
+		var graphCfg *GraphDisplayConfig
+		if opts.Schema != nil {
+			graphCfg = opts.Schema.Graph
+		}
+		th := ui.CurrentTheme()
+		styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
+		fmtHints := mergedFormatterHints(opts)
+		if len(fmtHints) > 0 {
+			styles.ColumnHints = fmtHints
+		}
+		return formatter.FormatAsGraphWith(node, formatter.GraphOptions{
+			Width:       width,
+			NoColor:     opts.NoColor,
+			Config:      graphCfg,
+			ColumnHints: fmtHints,
+		}, styles)
 	case FormatAuto:
+		if opts.Schema != nil && opts.Schema.Graph != nil && formatter.IsGraphCollection(node, opts.Schema.Graph, true) {
+			return Render(node, FormatGraph, opts)
+		}
 		if opts.Schema != nil && opts.Schema.Detail != nil && isStringKeyMapNode(node) {
 			return RenderCard(node, opts)
 		}

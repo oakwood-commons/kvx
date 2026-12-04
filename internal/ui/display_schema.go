@@ -35,6 +35,10 @@ type DisplaySchema struct {
 	// view for normalized diff reports or arrays of diff entries.
 	Diff *DiffDisplayConfig `json:"diff,omitempty"`
 
+	// Graph configures a phased terminal DAG view for workflow action plans
+	// or dependency graphs (x-kvx-graph).
+	Graph *GraphDisplayConfig `json:"graph,omitempty"`
+
 	// Form configures a schema-driven interactive form and CLI command builder.
 	Form *FormDisplayConfig `json:"form,omitempty"`
 
@@ -285,6 +289,9 @@ type DiffDisplayConfig struct {
 	SplitWidthThreshold int `json:"splitWidthThreshold,omitempty"`
 }
 
+// GraphDisplayConfig controls phased terminal DAG extraction and rendering (x-kvx-graph).
+type GraphDisplayConfig = formatter.GraphDisplayConfig
+
 // Argument style constants for FormDisplayConfig.
 const (
 	FormArgStylePositionalKV = "positional-kv"
@@ -407,9 +414,9 @@ type FormSubmitFunc func(result FormResult) error
 type FormPreviewFunc func(values map[string]any) (any, error)
 
 // IsStandaloneFormSchema reports whether ds activates a top-level root form view
-// rather than a list or status screen.
+// rather than a list, graph, or status screen.
 func IsStandaloneFormSchema(ds *DisplaySchema) bool {
-	if ds == nil || ds.Form == nil || ds.List != nil {
+	if ds == nil || ds.Form == nil || ds.List != nil || ds.Graph != nil {
 		return false
 	}
 	if ds.Status != nil && ds.Status.TitleField != "" {

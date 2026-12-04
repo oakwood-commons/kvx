@@ -21,7 +21,7 @@ Requires Go 1.27 or later.
 |---------|--------|-------------------|
 | `pkg/core` | `github.com/oakwood-commons/kvx/pkg/core` | Load structured data, evaluate CEL expressions, filter typed slices (`FilterWhere`), and extract rows with zero terminal UI dependency |
 | `pkg/diff` | `github.com/oakwood-commons/kvx/pkg/diff` | Compare structured documents or typed Go structs semantically (`diff.Compare`), construct custom `diff.Report` payloads (`diff.New` + `Report.Add`), and render Lipgloss v2 themed `+`/`~`/`-` summaries (`diff.Render`) |
-| `pkg/tui` | `github.com/oakwood-commons/kvx/pkg/tui` | Render bordered tables, trees, lists, or Mermaid diagrams, run deterministic TUI snapshots, or launch the interactive TUI |
+| `pkg/tui` | `github.com/oakwood-commons/kvx/pkg/tui` | Render bordered tables, cards, phased DAGs, trees, lists, or Mermaid diagrams, run deterministic TUI snapshots, or launch the interactive TUI |
 
 ### Render a Bordered Table (Headless)
 
@@ -183,7 +183,7 @@ tomlText, err := tui.MarshalTOML(filteredItems)
 
 ### Column Display Hints & JSON Schema (`ParseSchemaWithDisplay`)
 
-Extract both non-interactive `ColumnHint` rules and interactive `DisplaySchema` views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-status`, `x-kvx-form`) from a single JSON Schema document:
+Extract both non-interactive `ColumnHint` rules and interactive `DisplaySchema` views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, `x-kvx-form`) from a single JSON Schema document:
 
 ```go
 hints, displaySchema, err := tui.ParseSchemaWithDisplay(schemaBytes)
@@ -229,7 +229,7 @@ output := tui.Render(root, tui.FormatAuto, tui.TableOptions{
 ```
 
 Supported `OutputFormat` constants:
-`tui.FormatAuto` (card for single objects with an `x-kvx-detail` schema; otherwise table when readable, falling back to list), `tui.FormatTable`, `tui.FormatCard` (bordered by default; pass `Borderless: true` on `TableOptions` to omit the outer card border), `tui.FormatList`, `tui.FormatTree`, `tui.FormatMermaid`, `tui.FormatYAML`, `tui.FormatJSON`, `tui.FormatTOML`, and `tui.FormatCSV`. Dedicated helpers `tui.RenderCard`, `tui.RenderList`, `tui.RenderTree`, and `tui.RenderMermaid` are also available when passing format-specific options (`ListOptions`, `TreeOptions`, `MermaidOptions`).
+`tui.FormatAuto` (phased DAG when `x-kvx-graph` matches; card for single objects with an `x-kvx-detail` schema; otherwise table when readable, falling back to list), `tui.FormatTable`, `tui.FormatCard` (bordered by default; pass `Borderless: true` on `TableOptions` to omit the outer card border), `tui.FormatGraph` (phased terminal DAG with `LR`/`TD` width adaptation and zero-schema `dependsOn` auto-detection), `tui.FormatList`, `tui.FormatTree`, `tui.FormatMermaid`, `tui.FormatYAML`, `tui.FormatJSON`, `tui.FormatTOML`, and `tui.FormatCSV`. Dedicated helpers `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, and `tui.RenderMermaid` are also available when passing format-specific options (`GraphOptions`, `ListOptions`, `TreeOptions`, `MermaidOptions`).
 
 ---
 
@@ -323,6 +323,28 @@ if result.Submitted {
 }
 ```
 
+### Live Streaming Snapshots (`Config.Updates`) & Phased DAGs (`x-kvx-graph`)
+
+Stream updated root payloads (maps, slices, or typed Go structs) over `cfg.Updates` (`<-chan any`) while `tui.Run` is active to refresh node statuses and durations in place without losing the user's cursor focus or scroll offset. When the sender closes `cfg.Updates`, `kvx` stops listening cleanly and leaves the final state interactive on screen:
+
+```go
+updates := make(chan any, 4)
+
+cfg := tui.DefaultConfig()
+cfg.AppName = "my-cli"
+cfg.DisplaySchema = displaySchema // e.g. x-kvx-graph + x-kvx-detail
+cfg.Updates = updates
+
+go func() {
+	defer close(updates)
+	for snap := range executionStream() {
+		updates <- snap // normalized automatically; queued buffered snapshots coalesce
+	}
+}()
+
+_ = tui.Run(initialPlan, cfg)
+```
+
 ---
 
 ## Custom CEL Functions
@@ -353,7 +375,7 @@ _ = tui.Run(root, cfg)
 
 ## Concurrency Guarantees
 
-- `tui.RenderTable`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, and `core.Engine` methods (`Evaluate`, `Rows`, `RenderTable`, `FilterWhere`, `EvaluateWhere`) are safe to call concurrently across goroutines with distinct per-call options (`TableOptions.MaxValueLines`, `ColumnHints`, `ColumnOrder`).
+- `tui.RenderTable`, `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, and `core.Engine` methods (`Evaluate`, `Rows`, `RenderTable`, `FilterWhere`, `EvaluateWhere`) are safe to call concurrently across goroutines with distinct per-call options (`TableOptions.MaxValueLines`, `ColumnHints`, `ColumnOrder`).
 - Package-level setters (`tui.SetMaxValueLines`, `navigator.SetSortOrder`, `tui.SetExpressionProvider`) mutate process-wide defaults; prefer per-call `TableOptions` or per-run `tui.Config` fields when rendering concurrently.
 
 ## Runnable Examples in This Repository
@@ -361,6 +383,7 @@ _ = tui.Run(root, cfg)
 | Example | Description | Command |
 |---------|-------------|---------|
 | [`examples/display_schema`](../examples/display_schema) | JSON Schema `x-kvx-list` Card-List and `x-kvx-detail` Sectioned Detail explorer | `go run ./examples/display_schema` |
+| [`examples/dag_graph`](../examples/dag_graph) | Phased DAG graph view (`x-kvx-graph` / `FormatGraph`) and live streaming `Config.Updates` | `go run ./examples/dag_graph -static` |
 | [`examples/schema_hints`](../examples/schema_hints) | JSON Schema and programmatic `ColumnHint` table customization | `go run ./examples/schema_hints` |
 | [`examples/column_order`](../examples/column_order) | Custom key and column ordering in `RenderTable` and `RenderList` | `go run ./examples/column_order` |
 | [`examples/status-screen`](../examples/status-screen) | Async waiting screen with hotkeys and optional masked inline input | `go run ./examples/status-screen -with-input` |
@@ -389,12 +412,12 @@ _ = tui.Run(root, cfg)
 
 | Symbol | Description |
 |--------|-------------|
-| `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI |
+| `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI (supports live root streaming via `cfg.Updates`) |
 | `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Launch an interactive `x-kvx-form` and return `*FormResult` (`Submitted`, `Target`, `Values`, `Command`) after alt-screen exit |
-| `tui.RenderSnapshot(root, cfg)` | Render a single TUI frame (supports `cfg.StartKeys`, `cfg.DisplaySchema`, `cfg.AutoDecode`) |
-| `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatCard`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |
+| `tui.RenderSnapshot(root, cfg)` | Render a single TUI frame (supports `cfg.StartKeys`, `cfg.DisplaySchema`, `cfg.AutoDecode`; never blocks on `cfg.Updates`) |
+| `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatCard`, `FormatGraph`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |
 | `tui.RenderCard(node, opts)` | Render an unclipped, width-wrapped `x-kvx-detail` card with a rounded border by default (set `opts.Borderless = true` to omit the border; supports `inline`, `paragraph`, `tags`, `code`, and `table` sections plus optional `FooterHint`) |
-| `tui.RenderTable` / `RenderList` / `RenderTree` / `RenderMermaid` | Format-specific static renderers (`RenderTable` supports sparse `omitempty` object arrays and semantic `ColumnHints`) |
+| `tui.RenderTable` / `RenderGraph` / `RenderList` / `RenderTree` / `RenderMermaid` | Format-specific static renderers (`RenderTable` supports sparse `omitempty` object arrays and semantic `ColumnHints`; `RenderGraph` renders deterministic `LR`/`TD` DAG phases) |
 | `tui.RenderSchemaView` / `RenderCardList` / `RenderDetailView` | Static schema-driven card-list and sectioned detail renderers (`x-kvx-detail` preserves paragraph newlines and expands typed slice tags into badges) |
 | `tui.MarshalTOML(node)` | Serialize maps or root slices/arrays to TOML (automatically wraps bare slices under `[[items]]`) |
 | `tui.ParseSchema(json)` / `ParseSchemaWithDisplay(json)` | Extract `ColumnHint` map (including `x-kvx-format`, `minimum`, `maximum`) and optional `DisplaySchema` (`x-kvx-*`) from JSON Schema |
