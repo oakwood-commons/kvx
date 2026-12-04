@@ -19,11 +19,11 @@ Interactive terminal UI, schema-driven explorer, and [CEL](https://cel.dev/) que
 ## Highlights
 
 - **Interactive TUI (`-i`)**: Navigate deeply nested trees (`j`/`k`/`l`/`h`), browse side-by-side Master-Detail Split Previews (`s` / `Alt+s` / `F7` + `Tab` pane focus), filter keys as you type, run deep recursive searches (`/`), copy highlighted CEL paths immediately with `y` (`Alt+w` / `F5`), or copy values with `Y` (`Alt+W`) as raw scalars or pretty-printed JSON.
-- **Schema-Driven Views (`--schema`)**: Render arrays and objects as scrollable Card Lists (`x-kvx-list`), Sectioned Detail views (`x-kvx-detail` with newline-preserving paragraphs, typed-slice pill badges, and automatic side-by-side split preview on wide `>= 110`-column terminals), Async Waiting Screens (`x-kvx-status` with hotkeys and masked inline input), or Interactive Forms & Command Builders (`x-kvx-form` with live POSIX shell-quoted command preview, masked secrets, and `tui.RunForm`), and press `v` (`Alt+v` / `F2`) on list/detail/diff schema views to toggle the raw table.
+- **Schema-Driven Views (`--schema`)**: Render arrays and objects as scrollable Card Lists (`x-kvx-list`), Sectioned Detail views (`x-kvx-detail` with newline-preserving paragraphs, typed-slice pill badges, and automatic side-by-side split preview on wide `>= 110`-column terminals), Phased DAG Graph views (`x-kvx-graph` with topological Kahn stages, `[<- dep]` chips, `Enter` detail drill-in, and live `tui.Config.Updates` streaming), Async Waiting Screens (`x-kvx-status` with hotkeys and masked inline input), or Interactive Forms & Command Builders (`x-kvx-form` with live POSIX shell-quoted command preview, masked secrets, and `tui.RunForm`), and press `v` (`Alt+v` / `F2`) on list/detail/diff/graph schema views to toggle the raw table.
 - **JWT & Nested String Decoding**: Auto-detect 6 input formats including `Bearer` JWT tokens, press `Enter` on any serialized JSON/YAML/TOML/NDJSON/JWT string leaf to expand it in place, or pass `--auto-decode lazy|eager` on the CLI.
 - **Structural Diff (`kvx diff` & `pkg/diff`)**: Compare across formats (`kvx diff a.yaml b.json`), match object arrays by identity (`--array-key name`), diff inside decoded JWT/JSON leaves (`--auto-decode eager`), gate CI pipelines with `--exit-code`, or explore side-by-side `Before | After` panes interactively (`-i`).
 - **CEL Querying & Function Palette**: Filter lists per item with `-w/--where`, transform data with `-e/--expression` or `:` in the TUI, accept inline ghost completions, and browse categorized CEL functions via `Ctrl+Space`.
-- **10 Output Modes & Custom Column Order**: `auto` (width-aware table with automatic list fallback), `table`, `list`, `tree`, `mermaid`, `yaml`, `json`, `toml` (with automatic `[[items]]` root-slice wrapping), `csv`, and `raw`, plus `--column-order` across maps, columnar tables, and vertical lists.
+- **12 Output Modes & Custom Column Order**: `auto` (width-aware table with automatic list fallback), `table`, `card`, `list`, `tree`, `mermaid`, `graph` (phased terminal DAG), `yaml`, `json`, `toml` (with automatic `[[items]]` root-slice wrapping), `csv`, and `raw`, plus `--column-order` across maps, columnar tables, and vertical lists.
 - **Embeddable Go Packages**: Thread-safe headless querying and table rendering (`pkg/core` + `pkg/tui`) plus full Bubble Tea v2 TUI embedding and deterministic `--snapshot` testing.
 
 ## Installation
@@ -184,7 +184,7 @@ func main() {
 }
 ```
 
-Explore runnable Go examples in [`examples/display_schema`](examples/display_schema), [`examples/schema_hints`](examples/schema_hints), [`examples/status-screen`](examples/status-screen), [`examples/form`](examples/form), [`examples/column_order`](examples/column_order), [`examples/custom_struct`](examples/custom_struct), and [`examples/core-cli`](examples/core-cli).
+Explore runnable Go examples in [`examples/display_schema`](examples/display_schema), [`examples/dag_graph`](examples/dag_graph), [`examples/schema_hints`](examples/schema_hints), [`examples/status-screen`](examples/status-screen), [`examples/form`](examples/form), [`examples/column_order`](examples/column_order), [`examples/custom_struct`](examples/custom_struct), and [`examples/core-cli`](examples/core-cli).
 
 ## Architecture
 
@@ -193,7 +193,7 @@ flowchart LR
     Input["Files, Stdin, Go Structs (JSON, YAML, TOML, NDJSON, CSV, JWT)"] --> Loader["pkg/loader + pkg/core (Normalize & RecursiveDecode)"]
     Loader --> Engine["internal/cel + pkg/core (--where & --expression)"]
     Schema["JSON Schema (ColumnHints + x-kvx-*)"] --> TUI["pkg/tui + internal/ui (Bubble Tea v2 Explorer)"]
-    Schema --> Formatter["internal/formatter (Table, List, Tree, Mermaid, CSV)"]
+    Schema --> Formatter["internal/formatter (Table, Card, Graph, List, Tree, Mermaid, CSV)"]
     Engine --> TUI
     Engine --> Formatter
 ```
@@ -206,7 +206,7 @@ Full guides and API references are published at **[kvx.oakwood-commons.org](http
 - [Interactive Mode](https://kvx.oakwood-commons.org/docs/tutorials/interactive-mode/)
 - [CEL Expressions & Function Palette](https://kvx.oakwood-commons.org/docs/tutorials/expressions/)
 - [Formats, JWTs & Serialized Decoding](https://kvx.oakwood-commons.org/docs/tutorials/formats-and-decoding/)
-- [Schema-Driven Views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-status`, `x-kvx-form`)](https://kvx.oakwood-commons.org/docs/tutorials/schema-views/)
+- [Schema-Driven Views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, `x-kvx-form`)](https://kvx.oakwood-commons.org/docs/tutorials/schema-views/)
 - [Configuration & Theme Gallery](https://kvx.oakwood-commons.org/docs/tutorials/configuration/)
 - [Structural Diff (`kvx diff` & `x-kvx-diff`)](https://kvx.oakwood-commons.org/docs/tutorials/diff/)
 - [Library Usage (`pkg/core` + `pkg/tui`)](https://kvx.oakwood-commons.org/docs/library-usage/) & [Embedding Guide](https://kvx.oakwood-commons.org/docs/embedding/)

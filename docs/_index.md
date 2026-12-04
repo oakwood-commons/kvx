@@ -16,7 +16,7 @@ Step-by-step guides to get productive with `kvx` on the command line and in the 
 - [Interactive Mode](tutorials/interactive-mode/): Tree navigation, search, `y`/`Y` copy actions, keymaps, and scripted snapshots
 - [CEL Expressions](tutorials/expressions/): Dynamic querying, per-item `--where` predicates, ghost completion, and the `Ctrl+Space` Function Palette
 - [Formats, JWTs & Decoding](tutorials/formats-and-decoding/): Auto-detected input formats, `Bearer` JWT inspection, and manual or `--auto-decode` string expansion
-- [Schema-Driven Views](tutorials/schema-views/): JSON Schema column hints plus `x-kvx-list`, `x-kvx-detail`, `x-kvx-status`, and `x-kvx-form` TUI views
+- [Schema-Driven Views](tutorials/schema-views/): JSON Schema column hints plus `x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, and `x-kvx-form` TUI views
 - [Configuration & Themes](tutorials/configuration/): Visual theme gallery, custom palettes, keymaps, and shell completion
 
 ## Reference

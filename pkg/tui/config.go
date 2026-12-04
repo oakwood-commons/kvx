@@ -52,12 +52,13 @@ type Config struct {
 	HelpNavigationDescriptions map[string]string      // Custom help navigation descriptions (keys: "navigate_up_down", "navigate_back_forward", "go_to_key", "cycle_suggestions", "keys_cel_functions", "array_indices", "quit")
 	AllowDecode                *bool                  // Whether Enter/Right can decode serialized scalars (default: true)
 	AutoDecode                 string                 // Auto-decode mode: "" (manual only), "lazy" (on navigate), "eager" (at load)
-	DisplaySchema              *DisplaySchema         // Optional display schema for rich TUI rendering (list/detail/status views)
+	DisplaySchema              *DisplaySchema         // Optional display schema for rich TUI rendering (list/detail/status/diff/graph/form views)
 	ColumnHints                map[string]ColumnHint  // Optional per-property display and semantic format hints
 	KeyMode                    string                 // Keybinding mode: "vim" (default), "emacs", or "function"
 	SplitPreview               string                 // Master-detail split preview mode: "auto" (default), "always", or "off"
 	SplitRatio                 float64                // Left pane width fraction for split preview (0.2..0.8, default: 0.4)
 	Done                       <-chan StatusResult    // Optional channel for async completion in status view mode
+	Updates                    <-chan any             // Optional channel for streaming live root data snapshots
 	OnStatusInput              StatusInputSubmitFunc  // Optional callback invoked when text is submitted from StatusDisplayConfig.Input
 	OnFormSubmit               FormSubmitFunc         // Optional callback invoked when an x-kvx-form is submitted
 	OnFormPreview              FormPreviewFunc        // Optional callback invoked to preview/dry-run current x-kvx-form values

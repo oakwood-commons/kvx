@@ -252,9 +252,16 @@ type Model struct {
 	ColumnHints            map[string]formatter.ColumnHint // Optional column formatting hints independent of DisplaySchema
 	ViewMode               string                          // Current view mode: "", "list", "detail", "status", "diff", "form"
 	ListViewState          *ListViewModel                  // State for list view rendering
+	ListSelectedID         string                          // Selected list item ID preserved for ListSelectedPath
+	ListSelectedPath       string                          // Normalized list container path owning ListSelectedID
+	ListDrillStack         []listDrillFrame                // Drilled-in ancestor list items from outermost to innermost
 	DetailViewState        *DetailViewModel                // State for detail view rendering
 	StatusViewState        *StatusViewModel                // State for status view rendering
 	DiffViewState          *DiffViewModel                  // State for side-by-side diff view rendering
+	GraphViewState         *GraphViewModel                 // State for phased DAG graph view rendering
+	GraphSelectedID        string                          // Selected DAG node ID preserved across detail drill-in
+	GraphDrillActive       bool                            // Whether currently drilled into a single DAG node
+	GraphDrillNodePath     string                          // Normalized path of the drilled-in DAG node
 	FormViewState          *FormViewModel                  // State for schema-driven interactive form rendering
 	OnFormSubmit           FormSubmitFunc                  // Optional callback invoked when x-kvx-form is submitted
 	OnFormPreview          FormPreviewFunc                 // Optional callback invoked to preview current x-kvx-form values
@@ -278,6 +285,10 @@ type Model struct {
 	preRawDiffKindFilter   string
 	preRawDiffFilter       string
 	preRawDiffSearchQuery  string
+	preRawGraphSelectedID  string
+	preRawGraphScrollTop   int
+	preRawGraphFilter      string
+	preRawGraphSearchQuery string
 
 	// Master-detail split preview pane state
 	SplitPreviewMode        string
@@ -293,6 +304,9 @@ type Model struct {
 
 	// Status screen async completion and callbacks (set by library consumers via tui.Config)
 	DoneChan           <-chan StatusResult    // Optional channel signaling async operation completion
+	UpdatesChan        <-chan any             // Optional channel streaming live root snapshots
+	UpdatesStop        <-chan struct{}        // Closed on program exit so idle UpdatesChan listeners terminate cleanly
+	liveUpdateSeq      int                    // Monotonic counter invalidating split preview cache on live updates
 	OnStatusInput      StatusInputSubmitFunc  // Optional callback for StatusDisplayConfig.Input submissions
 	OpenURLFn          func(url string) error // Optional custom URL opener for status "open-url" actions
 	PendingStartupCmds []tea.Cmd              // Commands emitted during ApplyStartupKeys, flushed in Init()
@@ -482,6 +496,28 @@ func (m *Model) evaluateForOutput(evalExpr string, preferProjection bool) (inter
 // navigateBack handles back navigation (going to parent node).
 // This is used by vim 'h' key and left arrow.
 func (m *Model) navigateBack() (tea.Model, tea.Cmd) {
+	// Returning directly from a drilled-in DAG node restores the parent graph view and selected node.
+	if m.GraphDrillActive && (m.ViewMode == "detail" || normalizePathForModel(m.Path) == m.GraphDrillNodePath) {
+		targetPath := m.DetailSourcePath
+		m.GraphDrillActive = false
+		m.GraphDrillNodePath = ""
+		var newNode interface{}
+		var err error
+		if targetPath == "" {
+			newNode = m.navRoot()
+		} else {
+			newNode, err = navigator.Resolve(m.navRoot(), targetPath)
+			if err != nil {
+				newNode = m.navRoot()
+				targetPath = ""
+			}
+		}
+		newModel := m.NavigateTo(newNode, targetPath)
+		newModel.updateDecodedState()
+		newModel.applyLayout(true)
+		return newModel, nil
+	}
+
 	// For CEL expressions (containing filter, map, etc.), going back returns to root
 	if strings.Contains(m.Path, "filter(") || strings.Contains(m.Path, "map(") {
 		newModel := m.NavigateTo(m.navRoot(), "")
@@ -530,25 +566,38 @@ func (m *Model) openItemForm(formSchema *DisplaySchema, initValues any) (tea.Mod
 		clonedRowKeys = make([]string, len(m.AllRowKeys))
 		copy(clonedRowKeys, m.AllRowKeys)
 	}
+	var clonedListDrill []listDrillFrame
+	if len(m.ListDrillStack) > 0 {
+		clonedListDrill = make([]listDrillFrame, len(m.ListDrillStack))
+		copy(clonedListDrill, m.ListDrillStack)
+	}
 	m.FormParentState = &formParentReturnState{
-		ViewMode:          m.ViewMode,
-		Node:              m.Node,
-		ProjectionRoot:    m.ProjectionRoot,
-		ProjectionExpr:    m.ProjectionExpr,
-		Path:              m.Path,
-		PathKeys:          clonedKeys,
-		DetailSourcePath:  m.DetailSourcePath,
-		PathInputValue:    m.PathInput.Value(),
-		ExprDisplay:       m.ExprDisplay,
-		ExprType:          m.ExprType,
-		AllRows:           clonedRows,
-		AllRowKeys:        clonedRowKeys,
-		TableCursor:       m.Tbl.Cursor(),
-		DisplaySchema:     m.DisplaySchema,
-		ListViewState:     m.ListViewState,
-		DetailViewState:   m.DetailViewState,
-		SplitFocusedRight: m.SplitFocusedRight,
-		SplitRightScroll:  m.SplitRightScroll,
+		ViewMode:           m.ViewMode,
+		Node:               m.Node,
+		ProjectionRoot:     m.ProjectionRoot,
+		ProjectionExpr:     m.ProjectionExpr,
+		Path:               m.Path,
+		PathKeys:           clonedKeys,
+		DetailSourcePath:   m.DetailSourcePath,
+		PathInputValue:     m.PathInput.Value(),
+		ExprDisplay:        m.ExprDisplay,
+		ExprType:           m.ExprType,
+		AllRows:            clonedRows,
+		AllRowKeys:         clonedRowKeys,
+		TableCursor:        m.Tbl.Cursor(),
+		DisplaySchema:      m.DisplaySchema,
+		ListViewState:      m.ListViewState,
+		ListSelectedID:     m.ListSelectedID,
+		ListSelectedPath:   m.ListSelectedPath,
+		ListDrillStack:     clonedListDrill,
+		DetailViewState:    m.DetailViewState,
+		GraphViewState:     m.GraphViewState,
+		GraphSelectedID:    m.GraphSelectedID,
+		GraphDrillActive:   m.GraphDrillActive,
+		GraphDrillNodePath: m.GraphDrillNodePath,
+		SplitFocusedRight:  m.SplitFocusedRight,
+		SplitRightScroll:   m.SplitRightScroll,
+		LiveUpdateSeq:      m.liveUpdateSeq,
 	}
 	m.SplitFocusedRight = false
 	m.DisplaySchema = formSchema
@@ -557,6 +606,7 @@ func (m *Model) openItemForm(formSchema *DisplaySchema, initValues any) (tea.Mod
 	m.ListViewState = nil
 	m.DetailViewState = nil
 	m.DiffViewState = nil
+	m.GraphViewState = nil
 	m.FormViewState = buildFormViewModel(
 		initValues, formSchema, m.KeyMode, m.NoColor,
 		m.OnFormSubmit, m.OnFormPreview, m.WinWidth, m.WinHeight,
@@ -592,9 +642,20 @@ func (m *Model) restoreParentFromForm() (tea.Model, tea.Cmd) {
 	m.Tbl.SetCursor(ps.TableCursor)
 	m.DisplaySchema = ps.DisplaySchema
 	m.ListViewState = ps.ListViewState
+	m.ListSelectedID = ps.ListSelectedID
+	m.ListSelectedPath = ps.ListSelectedPath
+	m.ListDrillStack = ps.ListDrillStack
 	m.DetailViewState = ps.DetailViewState
+	m.GraphViewState = ps.GraphViewState
+	m.GraphSelectedID = ps.GraphSelectedID
+	m.GraphDrillActive = ps.GraphDrillActive
+	m.GraphDrillNodePath = ps.GraphDrillNodePath
 	m.SplitFocusedRight = ps.SplitFocusedRight
 	m.SplitRightScroll = ps.SplitRightScroll
+	if m.liveUpdateSeq != ps.LiveUpdateSeq {
+		m.applyLiveRootUpdate(m.Root)
+		return m, nil
+	}
 	m.applyLayout(true)
 	return m, nil
 }
@@ -698,6 +759,7 @@ func (m *Model) restoreFormFromPreview() (tea.Model, tea.Cmd) {
 	m.ListViewState = nil
 	m.DetailViewState = nil
 	m.DiffViewState = nil
+	m.GraphViewState = nil
 	m.AdvancedSearchActive = false
 	m.SearchContextActive = false
 	m.MapFilterActive = false
@@ -775,13 +837,13 @@ func (m *Model) handleFormPreviewResult(msg formPreviewResultMsg) (tea.Model, te
 }
 
 func (m *Model) tryOpenActiveItemForm(keyStr string) (bool, tea.Model, tea.Cmd) {
-	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail") {
+	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail" && m.ViewMode != "graph") {
 		return false, m, nil
 	}
 	if m.AdvancedSearchActive || m.InputFocused || m.MapFilterActive {
 		return false, m, nil
 	}
-	splitDetailFocused := m.ViewMode == "list" && m.SplitFocusedRight && m.isSplitPreviewActive()
+	splitDetailFocused := (m.ViewMode == "list" || m.ViewMode == "graph") && m.SplitFocusedRight && m.isSplitPreviewActive()
 	allowSingle := m.ViewMode == "detail" || splitDetailFocused
 	isSplitEnter := splitDetailFocused && keyStr == "enter"
 	if !isSplitEnter && !mayMatchItemFormKey(keyStr, m.KeyMode, m.DisplaySchema, allowSingle) {
@@ -1629,9 +1691,19 @@ func splitPathSegments(s string) []string {
 			continue
 		case '[':
 			flushCur()
-			// capture until closing bracket
+			// capture until closing bracket outside quotes
 			j := i + 1
-			for j < len(s) && s[j] != ']' {
+			inQuote := false
+			for j < len(s) {
+				if s[j] == '\\' && inQuote {
+					j += 2
+					continue
+				}
+				if s[j] == '"' {
+					inQuote = !inQuote
+				} else if s[j] == ']' && !inQuote {
+					break
+				}
 				j++
 			}
 			if j < len(s) {
@@ -1655,7 +1727,7 @@ func renderSegment(seg string) string {
 	if _, err := strconv.Atoi(seg); err == nil {
 		return "[" + seg + "]"
 	}
-	if strings.HasPrefix(seg, "\"") && strings.HasSuffix(seg, "\"") {
+	if strings.HasPrefix(seg, "\"") && strings.HasSuffix(seg, "\"") && len(seg) >= 2 {
 		return "[" + seg + "]"
 	}
 	if isValidCELIdentifier(seg) {
@@ -1928,10 +2000,38 @@ func (m *Model) selectedRowPath() string {
 	return buildPathWithKey(m.Path, selectedKey)
 }
 
+func isWithinGraphDrillSubtree(path, drillPath string) bool {
+	if drillPath == "" {
+		return false
+	}
+	return path == drillPath ||
+		strings.HasPrefix(path, drillPath+".") ||
+		strings.HasPrefix(path, drillPath+"[")
+}
+
 // NavigateTo updates the existing model to navigate to the given node and path.
 // This updates the model in-place to avoid recreating components and prevent flicker.
 func (m *Model) NavigateTo(node interface{}, path string) *Model {
 	normalizedPath := normalizePathForModel(path)
+	if m.GraphDrillActive && !isWithinGraphDrillSubtree(normalizedPath, m.GraphDrillNodePath) {
+		m.GraphDrillActive = false
+		m.GraphDrillNodePath = ""
+	}
+	if len(m.ListDrillStack) > 0 {
+		keep := 0
+		for keep < len(m.ListDrillStack) && isWithinGraphDrillSubtree(normalizedPath, m.ListDrillStack[keep].ItemPath) {
+			keep++
+		}
+		if keep < len(m.ListDrillStack) {
+			popped := m.ListDrillStack[keep]
+			if normalizedPath == normalizePathForModel(popped.SourcePath) && popped.SelectedID != "" {
+				m.ListSelectedID = popped.SelectedID
+				m.ListSelectedPath = normalizedPath
+			}
+			m.ListDrillStack = m.ListDrillStack[:keep]
+		}
+	}
+	m.Path = normalizedPath
 
 	// Check if display schema should activate a custom view mode
 	m.updateViewMode(node)
@@ -3391,6 +3491,9 @@ func (m *Model) Init() tea.Cmd {
 	if cv := m.activeCustomView(); cv != nil {
 		cmds = append(cmds, cv.Init())
 	}
+	if m.UpdatesChan != nil && !m.SnapshotMode {
+		cmds = append(cmds, waitForLiveUpdate(m.UpdatesChan, m.UpdatesStop))
+	}
 	if len(m.PendingStartupCmds) > 0 {
 		cmds = append(cmds, m.PendingStartupCmds...)
 		m.PendingStartupCmds = nil
@@ -3775,6 +3878,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	defer m.syncAllComponents()
 
 	switch msg := msg.(type) {
+	case liveUpdateMsg:
+		return m.handleLiveUpdateMsg(msg)
+
 	// Route status view messages when in status mode
 	case spinner.TickMsg, statusDoneMsg, statusTimeoutMsg, statusDoneTimerMsg, statusFlashClearMsg, statusInputResultMsg:
 		if m.ViewMode == "status" && m.StatusViewState != nil {
@@ -4027,6 +4133,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if handled, result, viewCmd := m.handleDiffViewKey(keyStr); handled {
 				return result, viewCmd
 			}
+		}
+		if m.ViewMode == "graph" {
+			if handled, result, viewCmd := m.handleGraphViewKey(keyStr); handled {
+				return result, viewCmd
+			}
+		}
+
+		// When drilled into a raw node table from graph view (no x-kvx-detail),
+		// allow Esc, Backspace, or Left arrow to return directly to the graph.
+		if !m.InputFocused && !m.AdvancedSearchActive && !m.MapFilterActive &&
+			(!m.FilterActive || m.FilterBuffer == "") &&
+			m.GraphDrillActive && normalizePathForModel(m.Path) == m.GraphDrillNodePath &&
+			(keyStr == "esc" || keyStr == "backspace" || ((keyStr == "left" || keyStr == "alt+left") && !m.SearchContextActive)) {
+			return m.navigateBack()
 		}
 
 		if handled, cmd := m.handleSearchInput(msg, keyStr); handled {
@@ -7095,6 +7215,22 @@ func (m *Model) handleMenuKey(keyStr string) (bool, tea.Cmd) {
 			m.AdvancedSearchCommitted = false
 			return true, m.SearchInput.Focus()
 		}
+		if cv.HandlesSearch() && m.ViewMode == "graph" && m.GraphViewState != nil {
+			if item.Action == "search" {
+				m.ListPanelMode = ListPanelModeSearch
+				m.AdvancedSearchQuery = ""
+				m.SearchInput.SetValue("")
+				m.SearchInput.SetCursor(0)
+			} else {
+				m.ListPanelMode = ListPanelModeFilter
+				m.AdvancedSearchQuery = m.GraphViewState.Filter
+				m.SearchInput.SetValue(m.GraphViewState.Filter)
+				m.SearchInput.SetCursor(len(m.GraphViewState.Filter))
+			}
+			m.AdvancedSearchActive = true
+			m.AdvancedSearchCommitted = false
+			return true, m.SearchInput.Focus()
+		}
 		// Custom view doesn't handle search — swallow the action.
 		return true, nil
 	}
@@ -7219,6 +7355,12 @@ func (m *Model) captureSchemaViewState() {
 		m.preRawDiffFilter = m.DiffViewState.Filter
 		m.preRawDiffSearchQuery = m.DiffViewState.SearchQuery
 	}
+	if m.GraphViewState != nil {
+		m.preRawGraphSelectedID = m.GraphViewState.SelectedNodeID()
+		m.preRawGraphScrollTop = m.GraphViewState.ScrollTop
+		m.preRawGraphFilter = m.GraphViewState.Filter
+		m.preRawGraphSearchQuery = m.GraphViewState.SearchQuery
+	}
 }
 
 // restoreSchemaViewState reapplies the snapshot captured on the raw-view entry.
@@ -7249,6 +7391,12 @@ func (m *Model) restoreSchemaViewState() {
 			m.DiffViewState.DetailScroll = m.preRawDiffDetailScroll
 		}
 	}
+	if m.GraphViewState != nil {
+		m.GraphViewState.Filter = m.preRawGraphFilter
+		m.GraphViewState.SearchQuery = m.preRawGraphSearchQuery
+		m.GraphViewState.ScrollTop = m.preRawGraphScrollTop
+		m.GraphViewState.SelectByID(m.preRawGraphSelectedID)
+	}
 	m.preRawListSelected = 0
 	m.preRawListScrollTop = 0
 	m.preRawListFilter = ""
@@ -7260,6 +7408,10 @@ func (m *Model) restoreSchemaViewState() {
 	m.preRawDiffKindFilter = ""
 	m.preRawDiffFilter = ""
 	m.preRawDiffSearchQuery = ""
+	m.preRawGraphSelectedID = ""
+	m.preRawGraphScrollTop = 0
+	m.preRawGraphFilter = ""
+	m.preRawGraphSearchQuery = ""
 }
 
 func menuActionExprToggle(m *Model) tea.Cmd {
@@ -7742,9 +7894,19 @@ func parsePathKeys(path string) []string {
 				keys = append(keys, current.String())
 				current.Reset()
 			}
-			// Find the closing bracket
+			// Find the closing bracket outside quotes
 			j := i + 1
-			for j < len(path) && path[j] != ']' {
+			inQuote := false
+			for j < len(path) {
+				if path[j] == '\\' && inQuote {
+					j += 2
+					continue
+				}
+				if path[j] == '"' {
+					inQuote = !inQuote
+				} else if path[j] == ']' && !inQuote {
+					break
+				}
 				j++
 			}
 			if j < len(path) {

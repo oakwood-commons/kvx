@@ -127,6 +127,12 @@ func RunModelWithFormResult(appName string, root interface{}, helpTitle, helpTex
 	m.applyLayout(true)
 	m.syncAllComponents()
 
+	if m.UpdatesChan != nil && m.UpdatesStop == nil {
+		stopCh := make(chan struct{})
+		m.UpdatesStop = stopCh
+		defer close(stopCh)
+	}
+
 	prog := tea.NewProgram(&m, opts...)
 	finalModel, err := prog.Run()
 	var capturedForm *FormResult

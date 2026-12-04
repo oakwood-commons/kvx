@@ -1272,6 +1272,11 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 			os.Exit(1)
 		}
 	case "auto":
+		// Schema-aware phased DAG rendering when x-kvx-graph matches the node.
+		if displaySchema != nil && displaySchema.Graph != nil && formatter.IsGraphCollection(node, displaySchema.Graph, true) {
+			fmt.Print(renderGraphCLI(node, width, noColor, displaySchema, tableOpts)) //nolint:forbidigo
+			return
+		}
 		// Schema-aware unclipped card rendering for single objects with a detail schema.
 		if displaySchema != nil && displaySchema.Detail != nil && isStringKeyMapCLI(node) {
 			if text, cardOK := renderCardCLI(node, displaySchema, tableOpts, width, noColor, appName); cardOK {
@@ -1355,10 +1360,53 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 		fmt.Print(formatter.FormatAsTree(node, treeOpts)) //nolint:forbidigo
 	case "mermaid":
 		fmt.Print(formatter.FormatAsMermaid(node, mermaidOpts)) //nolint:forbidigo
+	case "graph":
+		fmt.Print(renderGraphCLI(node, width, noColor, displaySchema, tableOpts)) //nolint:forbidigo
 	default:
 		fmt.Fprintf(os.Stderr, "invalid output: %s\n", output)
 		os.Exit(2)
 	}
+}
+
+func renderGraphCLI(node any, width int, noColor bool, displaySchema *tui.DisplaySchema, tableOpts formatter.TableFormatOptions) string {
+	termWidth := width
+	if termWidth <= 0 {
+		w, _ := detectTerminalSize()
+		if w <= 0 {
+			termWidth = defaultFallbackTermWidth
+		} else {
+			termWidth = w
+		}
+	}
+	var graphCfg *tui.GraphDisplayConfig
+	var mergedHints map[string]formatter.ColumnHint
+	if displaySchema != nil {
+		graphCfg = displaySchema.Graph
+		if len(displaySchema.ColumnHints) > 0 {
+			mergedHints = make(map[string]formatter.ColumnHint, len(displaySchema.ColumnHints)+len(tableOpts.ColumnHints))
+			for k, v := range displaySchema.ColumnHints {
+				mergedHints[k] = v
+			}
+		}
+	}
+	if len(tableOpts.ColumnHints) > 0 {
+		if mergedHints == nil {
+			mergedHints = make(map[string]formatter.ColumnHint, len(tableOpts.ColumnHints))
+		}
+		for k, v := range tableOpts.ColumnHints {
+			mergedHints[k] = v
+		}
+	}
+	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
+	if len(mergedHints) > 0 {
+		styles.ColumnHints = mergedHints
+	}
+	return formatter.FormatAsGraphWith(node, formatter.GraphOptions{
+		Width:       termWidth,
+		NoColor:     noColor,
+		Config:      graphCfg,
+		ColumnHints: mergedHints,
+	}, styles)
 }
 
 func isStringKeyMapCLI(node any) bool {
@@ -3241,7 +3289,7 @@ var rootCmd = &cobra.Command{
 
 func init() { //nolint:gochecknoinits
 	rootCmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "start interactive TUI")
-	rootCmd.Flags().StringVarP(&output, "output", "o", "auto", "output format: auto|table|card|list|tree|mermaid|yaml|json|toml|csv|raw")
+	rootCmd.Flags().StringVarP(&output, "output", "o", "auto", "output format: auto|table|card|list|tree|mermaid|graph|yaml|json|toml|csv|raw")
 	rootCmd.Flags().StringVarP(&expression, "expression", "e", "", "CEL expression using '_' as root. Examples: '_.items[0].name', 'type(_)'. For special keys use bracket notation: '_.metadata[\"bad-key\"]'.")
 	rootCmd.Flags().StringVarP(&whereExpr, "where", "w", "", "Per-item CEL boolean filter for list data. '_' refers to the current item. Example: '_.type == \"oci\"'")
 	rootCmd.Flags().StringVar(&searchTerm, "search", "", "Search keys and values (case-insensitive) and display matches")
@@ -3264,7 +3312,7 @@ func init() { //nolint:gochecknoinits
 	rootCmd.Flags().IntVar(&limitRecords, "limit", 0, "Limit total number of records displayed")
 	rootCmd.Flags().IntVar(&offsetRecords, "offset", 0, "Skip the first N records")
 	rootCmd.Flags().IntVar(&tailRecords, "tail", 0, "Show the last N records (mutually exclusive with --limit; ignores --offset)")
-	rootCmd.Flags().StringVar(&schemaFile, "schema", "", "path to a JSON Schema file for column/display hints; supports x-kvx-* extensions (x-kvx-list, x-kvx-detail, x-kvx-status, x-kvx-diff, x-kvx-form)")
+	rootCmd.Flags().StringVar(&schemaFile, "schema", "", "path to a JSON Schema file for column/display hints; supports x-kvx-* extensions (x-kvx-list, x-kvx-detail, x-kvx-status, x-kvx-diff, x-kvx-graph, x-kvx-form)")
 	// Tree output options
 	rootCmd.Flags().BoolVar(&treeNoValues, "tree-no-values", false, "Show structure only (hide values) in tree output")
 	rootCmd.Flags().IntVar(&treeMaxDepth, "tree-depth", 0, "Limit tree depth (0 = unlimited)")

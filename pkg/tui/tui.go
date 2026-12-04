@@ -145,10 +145,11 @@ func RunForm(initialValues map[string]any, schemaJSON []byte, cfg Config, opts .
 	if cfg.DisplaySchema == nil || cfg.DisplaySchema.Form == nil {
 		return nil, fmt.Errorf("tui.RunForm: schema with x-kvx-form is required")
 	}
-	// Ensure root form mode activates even if the input schema also declared list/status extensions.
+	// Ensure root form mode activates even if the input schema also declared list/status/graph extensions.
 	dsCopy := *cfg.DisplaySchema
 	dsCopy.List = nil
 	dsCopy.Status = nil
+	dsCopy.Graph = nil
 	cfg.DisplaySchema = &dsCopy
 
 	var root any = map[string]any{}
@@ -313,6 +314,9 @@ func configureModelFromConfig(m *ui.Model, cfg Config) {
 	applyColumnHintsToModel(m, cfg)
 	if cfg.Done != nil {
 		m.DoneChan = cfg.Done
+	}
+	if cfg.Updates != nil {
+		m.UpdatesChan = cfg.Updates
 	}
 	if cfg.OnStatusInput != nil {
 		m.OnStatusInput = cfg.OnStatusInput

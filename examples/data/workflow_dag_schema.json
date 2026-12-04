@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "x-kvx-collectionTitle": "Release Pipeline",
+  "x-kvx-graph": {
+    "nodesField": "actionPlan",
+    "idField": "id",
+    "labelField": "title",
+    "dependsOnField": "dependsOn",
+    "statusField": "status",
+    "subtitleField": "duration"
+  },
+  "x-kvx-detail": {
+    "titleField": "title",
+    "sections": [
+      {
+        "fields": ["id", "provider", "status", "duration"],
+        "layout": "inline"
+      },
+      {
+        "title": "Planned Action",
+        "fields": ["wouldDo"],
+        "layout": "paragraph"
+      },
+      {
+        "title": "Dependencies",
+        "fields": ["dependsOn"],
+        "layout": "tags"
+      }
+    ]
+  },
+  "properties": {
+    "workflow": {
+      "type": "string"
+    },
+    "actionPlan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "status"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "x-kvx-format": "status"
+          },
+          "duration": {
+            "type": "string",
+            "x-kvx-format": "duration"
+          },
+          "wouldDo": {
+            "type": "string"
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

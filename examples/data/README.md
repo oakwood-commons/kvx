@@ -79,6 +79,7 @@ ui:
 ## Other data files
 
 - `demo_services.json` and `demo_services_schema.json`: Microservice catalog with `x-kvx-list`, `x-kvx-detail`, serialized JSON config, and synthetic `Bearer` JWT strings
+- `workflow_dag.json` and `workflow_dag_schema.json`: Phased workflow DAG fixture (`x-kvx-graph` and `x-kvx-detail`) for `-o graph` and interactive DAG navigation
 - `status_device_auth.json` and `status_device_auth_schema.json`: Async status screen fixture (`x-kvx-status`) with hotkey actions and masked inline input
 - `deploy_form_schema.json`: Interactive form and command builder schema (`x-kvx-form`) with typed constraints, enum popup, and masked secret token
 - `sample_cluster.json`: Large nested cluster configuration

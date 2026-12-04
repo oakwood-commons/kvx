@@ -248,7 +248,11 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 
 		rightFooterLeft := ""
 		if m.SplitFocusedRight {
-			rightFooterLeft = "Esc: list"
+			if m.ViewMode == "graph" {
+				rightFooterLeft = "Esc: graph"
+			} else {
+				rightFooterLeft = "Esc: list"
+			}
 		}
 		rightFooterLabel := "preview"
 		if entry.isDetail {

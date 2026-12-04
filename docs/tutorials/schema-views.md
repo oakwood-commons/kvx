@@ -5,7 +5,7 @@ weight: 5
 
 # Schema-Driven Views
 
-With `--schema <path>` on the CLI or `tui.ParseSchemaWithDisplay` in Go, a single JSON Schema document can drive both **non-interactive columnar table layout** and **rich interactive TUI views**: scrollable Card Lists (`x-kvx-list`), Sectioned Detail screens (`x-kvx-detail`), Async Status & Waiting screens (`x-kvx-status`), and Interactive Forms & Command Builders (`x-kvx-form`).
+With `--schema <path>` on the CLI or `tui.ParseSchemaWithDisplay` in Go, a single JSON Schema document can drive both **non-interactive columnar table layout** and **rich interactive TUI views**: scrollable Card Lists (`x-kvx-list`), Sectioned Detail screens (`x-kvx-detail`), Phased DAG Views (`x-kvx-graph`), Async Status & Waiting screens (`x-kvx-status`), and Interactive Forms & Command Builders (`x-kvx-form`).
 
 ## Part 1: Standard JSON Schema Column Hints
 
@@ -274,7 +274,7 @@ Attach `x-kvx-form` to an object JSON Schema (or per item inside `x-kvx-list` / 
 | `argStyle` | `string` | `"flags"` (`--key value` / `--bool-flag`, default), `"positional-kv"` (`key=value`), or `"json"` |
 | `fieldOrder` | `[]string` | Explicit field ordering; remaining fields sort required-first, then alphabetical |
 | `omitDefaults` | `bool` | Omit untouched default values from the command preview (default: `true`) |
-| `schemaField` / `valuesField` | `string` | Optional item keys for nested per-item schema and initial values inside `x-kvx-list` / `x-kvx-detail` |
+| `schemaField` / `valuesField` | `string` | Optional item keys for nested per-item schema and initial values inside `x-kvx-list`, `x-kvx-detail`, or `x-kvx-graph` |
 
 ### Widgets, Validation, & Mode-Safe Shortcuts
 
@@ -296,6 +296,57 @@ kvx --schema examples/data/deploy_form_schema.json -i
 kvx --schema examples/data/deploy_form_schema.json --snapshot --press "orders-api<Tab><Right>"
 ```
 
+## Part 5: Phased DAG Graph View (`x-kvx-graph` and `-o graph`)
+
+Workflow plans and dependency graphs where steps fan out in parallel phases and converge via `dependsOn` can be rendered directly in the terminal as phased stage columns (`-o graph` for static output, or `-i` with `x-kvx-graph` for interactive DAG exploration).
+
+### Declaring `x-kvx-graph` in JSON Schema
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "x-kvx-collectionTitle": "Release Pipeline",
+  "x-kvx-graph": {
+    "nodesField": "actionPlan",
+    "idField": "id",
+    "labelField": "title",
+    "dependsOnField": "dependsOn",
+    "statusField": "status",
+    "subtitleField": "duration"
+  },
+  "x-kvx-detail": {
+    "titleField": "title",
+    "sections": [
+      { "fields": ["id", "provider", "status", "duration"], "layout": "inline" },
+      { "title": "Planned Action", "fields": ["wouldDo"], "layout": "paragraph" }
+    ]
+  }
+}
+```
+
+| `x-kvx-graph` Field | Type | Description |
+|---------------------|------|-------------|
+| `title` | `string` | Optional heading shown in the top panel border in interactive mode (falls back to `x-kvx-collectionTitle`) |
+| `nodesField` | `string` | Optional wrapper property holding the node array or ID-keyed map (for example `"actionPlan"` or `"nodes"`) |
+| `idField` | `string` | Node identifier property (defaults to `"id"` then `"name"` for arrays, or `"id"` then the map key for ID-keyed maps) |
+| `labelField` | `string` | Optional display title property (falls back to node ID) |
+| `dependsOnField` | `string` | Dependency edge array/string property (default: `"dependsOn"`) |
+| `phaseField` | `string` | Optional explicit phase property; when omitted, topological stages are computed automatically via Kahn's algorithm |
+| `statusField` | `string` | Optional status property styled with theme tokens (`StatusSuccess`, `StatusColor`, `StatusError`, `DebugColor`) |
+| `subtitleField` | `string` | Optional secondary metadata property (such as duration or provider) |
+| `splitPreview` / `splitRatio` | `string` / `number` | Optional master-detail split preview mode (`"auto"`, `"always"`, `"off"`) and left-pane width ratio (`0.2` to `0.8`) |
+
+Key behaviors:
+- **Both array and map-keyed DAGs**: Accepts an array of node objects (`[{"id": "build", "dependsOn": ["lint"]}]`) or a map keyed by node ID (`{"build": {"dependsOn": ["lint"]}}`), plus zero-schema `-o graph` auto-detection for `dependsOn` collections and `nodes` / `actions` / `actionPlan` wrappers.
+- **Responsive layout & cycle safety**: Renders horizontal `LR` stage columns when total width fits the terminal and automatically stacks into vertical `TD` phase blocks on narrow widths, using compact `[<- dep1, dep2]` chips inside target cards and isolating any cyclic nodes in a trailing `[cycle]` warning stage.
+- **Interactive navigation**: Navigate across phases and nodes with `h`/`j`/`k`/`l` (`vim`), `Ctrl+B`/`Ctrl+N`/`Ctrl+P`/`Ctrl+F` (`emacs`), or arrow keys (`function`), press `Enter` to inspect a node's `x-kvx-detail` screen (`Esc`, `Left`, or `Backspace` returns to the selected node), and press `v` (`Alt+v` / `F2`) to toggle the raw table.
+
+```bash
+kvx examples/data/workflow_dag.json --schema examples/data/workflow_dag_schema.json -o graph
+kvx examples/data/workflow_dag.json --schema examples/data/workflow_dag_schema.json -i
+```
+
 ## Standalone Display Schemas (`displaySchema: "v1"`)
 
 If you do not need JSON Schema validation keywords, you can also author a standalone display schema JSON document parsed via `tui.ParseDisplaySchema`:
@@ -312,4 +363,4 @@ If you do not need JSON Schema validation keywords, you can also author a standa
 }
 ```
 
-See [Library Usage](/docs/library-usage/#interactive-forms--command-builder-x-kvx-form) and the runnable [`examples/display_schema`](../../examples/display_schema), [`examples/status-screen`](../../examples/status-screen), and [`examples/form`](../../examples/form) programs for Go integration details.
+See [Library Usage](/docs/library-usage/#interactive-forms--command-builder-x-kvx-form) and the runnable [`examples/display_schema`](../../examples/display_schema), [`examples/dag_graph`](../../examples/dag_graph), [`examples/status-screen`](../../examples/status-screen), and [`examples/form`](../../examples/form) programs for Go integration details.
