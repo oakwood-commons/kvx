@@ -579,10 +579,13 @@ func extractSingleGraphNode(obj map[string]any, mapKey string, index int, isMap 
 		objKeys = append(objKeys, k)
 	}
 	sort.Strings(objKeys)
-	var searchParts []string
-	searchParts = append(searchParts, id, label)
+	var searchBuf strings.Builder
+	searchBuf.WriteString(id)
+	searchBuf.WriteByte(' ')
+	searchBuf.WriteString(label)
 	for _, k := range objKeys {
-		searchParts = append(searchParts, Stringify(obj[k]))
+		searchBuf.WriteByte(' ')
+		searchBuf.WriteString(Stringify(obj[k]))
 	}
 
 	return GraphNode{
@@ -595,7 +598,7 @@ func extractSingleGraphNode(obj map[string]any, mapKey string, index int, isMap 
 		HasPhase:   hasPhase,
 		RawObject:  obj,
 		SourceKey:  sourceKey,
-		SearchText: strings.Join(searchParts, " "),
+		SearchText: searchBuf.String(),
 	}
 }
 
