@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -145,15 +146,36 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		if m.FormPreviewReturnState.ProjectionExpr != "" {
 			if projected, err := m.evaluateExpression(m.FormPreviewReturnState.ProjectionExpr, newRoot); err == nil {
 				m.FormPreviewReturnState.ProjectionRoot = projected
+				m.FormPreviewReturnState.Node, _ = resolveLivePath(projected, m.FormPreviewReturnState.Path)
+			} else {
+				m.FormPreviewReturnState.ProjectionRoot = nil
+				m.FormPreviewReturnState.Node, _ = resolveLivePath(newRoot, m.FormPreviewReturnState.Path)
 			}
 		}
 		return
+	}
+
+	if m.FormParentState != nil && m.FormParentState.ProjectionExpr != "" {
+		if projected, err := m.evaluateExpression(m.FormParentState.ProjectionExpr, newRoot); err == nil {
+			m.FormParentState.ProjectionRoot = projected
+			m.FormParentState.Node, _ = resolveLivePath(projected, m.FormParentState.Path)
+		} else {
+			m.FormParentState.ProjectionRoot = nil
+			m.FormParentState.Node, _ = resolveLivePath(newRoot, m.FormParentState.Path)
+		}
 	}
 
 	m.Root = newRoot
 	if m.ProjectionExpr != "" {
 		if projected, err := m.evaluateExpression(m.ProjectionExpr, m.Root); err == nil {
 			m.ProjectionRoot = projected
+			if strings.HasPrefix(m.ErrMsg, "projection error: ") {
+				m.clearError()
+			}
+		} else {
+			m.ProjectionRoot = nil
+			m.ErrMsg = fmt.Sprintf("projection error: %v", err)
+			m.StatusType = "error"
 		}
 	}
 

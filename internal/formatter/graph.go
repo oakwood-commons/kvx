@@ -574,12 +574,12 @@ func extractSingleGraphNode(obj map[string]any, mapKey string, index int, isMap 
 	}
 
 	// Build deterministic search text across all object fields.
-	objKeys := make([]string, 0, len(obj)+1)
+	objKeys := make([]string, 0, len(obj))
 	for k := range obj {
 		objKeys = append(objKeys, k)
 	}
 	sort.Strings(objKeys)
-	searchParts := make([]string, 0, len(objKeys)+2)
+	var searchParts []string
 	searchParts = append(searchParts, id, label)
 	for _, k := range objKeys {
 		searchParts = append(searchParts, Stringify(obj[k]))
@@ -773,7 +773,7 @@ func computeGraphStages(nodes []GraphNode, cfg *GraphDisplayConfig) []GraphStage
 	if useExplicitPhase {
 		stages = buildExplicitPhaseStages(allIDs, scheduled, byID, topoLevel)
 	} else {
-		stages = make([]GraphStage, 0, len(kahnWaves)+1)
+		stages = make([]GraphStage, 0, len(kahnWaves))
 		for i, wave := range kahnWaves {
 			stageNodes := make([]GraphNode, 0, len(wave))
 			for _, id := range wave {

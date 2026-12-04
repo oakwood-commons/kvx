@@ -1053,3 +1053,50 @@ func BenchmarkGraphSnapshot(b *testing.B) {
 		_ = RenderModelSnapshot(data, cfg)
 	}
 }
+
+func TestLiveUpdates_ProjectionFailureInvalidatesStaleProjection(t *testing.T) {
+	initial, err := loader.LoadObject(map[string]any{
+		"items": []any{
+			map[string]any{"name": "alpha", "enabled": true},
+		},
+	})
+	require.NoError(t, err)
+
+	m := InitialModel(initial)
+	m.Root = initial
+	m.Node = initial
+	m.WinWidth = 96
+	m.WinHeight = 24
+	m.NoColor = true
+	m.SnapshotMode = true
+
+	applyInitialExpr(&m, "_.items.filter(x, x.enabled)")
+	require.NotNil(t, m.ProjectionRoot)
+	require.Equal(t, "_.items.filter(x, x.enabled)", m.ProjectionExpr)
+
+	// Live snapshot without "items" fails projection: stale ProjectionRoot must be cleared and error surfaced.
+	missingItems, err := loader.LoadObject(map[string]any{"status": "rebuilding"})
+	require.NoError(t, err)
+	m.applyLiveRootUpdate(missingItems)
+	assert.Nil(t, m.ProjectionRoot)
+	assert.Equal(t, missingItems, m.Node)
+	assert.Equal(t, "error", m.StatusType)
+	assert.Contains(t, m.ErrMsg, "projection error:")
+
+	// Subsequent snapshot restoring "items" re-evaluates ProjectionExpr and clears the projection error.
+	restoredItems, err := loader.LoadObject(map[string]any{
+		"items": []any{
+			map[string]any{"name": "beta", "enabled": true},
+		},
+	})
+	require.NoError(t, err)
+	m.applyLiveRootUpdate(restoredItems)
+	require.NotNil(t, m.ProjectionRoot)
+	assert.Empty(t, m.ErrMsg)
+	projSlice, isSlice := m.Node.([]any)
+	require.True(t, isSlice)
+	require.Len(t, projSlice, 1)
+	itemMap, isMap := projSlice[0].(map[string]any)
+	require.True(t, isMap)
+	assert.Equal(t, "beta", itemMap["name"])
+}
