@@ -883,6 +883,10 @@ func renderDiffView(dv *DiffViewModel, noColor bool) string {
 	}
 	paneH := max(2, remainingH-listH)
 
+	maxListScroll := max(0, len(items)-listH)
+	if dv.ScrollTop > maxListScroll {
+		dv.ScrollTop = maxListScroll
+	}
 	if dv.Selected < dv.ScrollTop {
 		dv.ScrollTop = dv.Selected
 	}

@@ -276,18 +276,14 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		keyColWidth = DefaultKeyColWidth
 	}
 	// Reserve the separator width (2 spaces) between columns to align with formatter.RenderTable
-	availableForValues := leftPaneWidth - keyColWidth - 4 // allow space for padding without wrapping
+	availableForValues := leftPaneWidth - keyColWidth - 4 // allow space for borders + 2-space separator
 	if availableForValues < 10 {
 		// Narrow layouts: shrink key column to leave room for values
 		keyColWidth = leftPaneWidth / 2
 		if keyColWidth < 8 {
 			keyColWidth = 8
 		}
-		if splitActive {
-			availableForValues = leftPaneWidth - keyColWidth - 4
-		} else {
-			availableForValues = leftPaneWidth - keyColWidth - 2
-		}
+		availableForValues = leftPaneWidth - keyColWidth - 4
 	}
 	if availableForValues < 10 {
 		availableForValues = 10

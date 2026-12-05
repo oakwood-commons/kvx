@@ -2819,3 +2819,45 @@ func TestCLI_GroupedTableListCardAutoAndStructuredIsolation(t *testing.T) {
 	assert.Contains(t, snapOut, "list: 2/2")
 	assert.Contains(t, snapOut, "2 passed, 1 warning, 0 failed (31ms)")
 }
+
+func TestRenderColumnarBorderedTable_PhantomFlexAndDivider(t *testing.T) {
+	t.Run("absent flex column shrinks bordered table to natural width", func(t *testing.T) {
+		data := []any{
+			map[string]any{"name": "alpha", "status": "ok"},
+			map[string]any{"name": "beta", "status": "warn"},
+		}
+		out := renderColumnarBorderedTable(data, true, 140, "kvx", "_", formatter.TableFormatOptions{
+			ArrayStyle:   "none",
+			ColumnarMode: "auto",
+			ColumnHints: map[string]formatter.ColumnHint{
+				"name":        {Priority: 10},
+				"status":      {Priority: 5},
+				"description": {Flex: true, Priority: 1},
+			},
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		boxW := runewidth.StringWidth(lines[0])
+		assert.Less(t, boxW, 60, "absent flex column must shrink CLI bordered table, got width %d:\n%s", boxW, out)
+		for _, ln := range lines {
+			assert.Equal(t, boxW, runewidth.StringWidth(ln))
+		}
+	})
+
+	t.Run("header divider fills inner width when AppName and Path widen box", func(t *testing.T) {
+		data := []any{
+			map[string]any{"id": 1, "ok": true},
+			map[string]any{"id": 2, "ok": false},
+		}
+		out := renderColumnarBorderedTable(data, true, 120, "very-long-cli-banner-title", "_.services.health", formatter.TableFormatOptions{
+			ArrayStyle:   "none",
+			ColumnarMode: "auto",
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		boxW := runewidth.StringWidth(lines[0])
+		innerW := boxW - 2
+		assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", lines[2],
+			"CLI bordered columnar header divider must fill inner width:\n%s", out)
+	})
+}

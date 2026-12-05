@@ -715,9 +715,16 @@ func computeColumnarTableWidths(
 	}
 
 	showRowNum := rowNumStyle != ArrayStyleNone
-	naturalContentWidth := formatter.CalculateNaturalGroupedColumnarWidthWithHints(columns, rows, showRowNum, len(rows), fmtHints, hiddenCols, opts.GroupByField, keepGroupCol)
+	effHidden := hiddenCols
+	if _, grouped := formatter.PartitionColumnarGroups(columns, rows, opts.GroupByField); grouped {
+		groupField := strings.TrimSpace(opts.GroupByField)
+		if formatter.ShouldAutoHideGroupColumn(columns, groupField, hiddenCols, fmtHints, keepGroupCol) && !slices.Contains(hiddenCols, groupField) {
+			effHidden = append(slices.Clone(hiddenCols), groupField)
+		}
+	}
+	naturalContentWidth := formatter.CalculateNaturalGroupedColumnarWidthWithHints(columns, rows, showRowNum, len(rows), fmtHints, effHidden, opts.GroupByField, keepGroupCol)
 	naturalTableWidth := naturalContentWidth + 2 // +2 for side borders
-	if naturalTableWidth < termWidth && !formatter.HasVisibleFlexColumn(fmtHints, hiddenCols) {
+	if naturalTableWidth < termWidth && !formatter.HasVisibleFlexColumn(columns, fmtHints, effHidden) {
 		tableWidth = naturalTableWidth
 	}
 
@@ -863,6 +870,7 @@ func renderColumnarTable(node any, opts TableOptions, keepGroupCol bool, termWid
 		HeaderCase:      opts.HeaderCase,
 		GroupByField:    opts.GroupByField,
 		KeepGroupColumn: keepGroupCol,
+		FillSeparator:   opts.Bordered,
 	}, styles)
 
 	if !opts.Bordered {

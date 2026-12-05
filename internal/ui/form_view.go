@@ -542,7 +542,7 @@ func (fv *FormViewModel) syncFocus() {
 	}
 
 	innerW := clampFormInnerWidth(fv.Width)
-	fv.EnumFilterInput.SetWidth(popupFilterBodyWidth(innerW, fv.EnumFilterInput.Prompt))
+	resizeTextInput(&fv.EnumFilterInput, popupFilterBodyWidth(innerW, fv.EnumFilterInput.Prompt))
 	applyStatusInputStyles(&fv.EnumFilterInput, fv.NoColor)
 
 	baseInputW := fieldInputBodyWidth(innerW, 0)
@@ -550,7 +550,7 @@ func (fv *FormViewModel) syncFocus() {
 		if !isTextWidgetKind(fv.Fields[i].Kind) {
 			continue
 		}
-		fv.Fields[i].Input.SetWidth(baseInputW)
+		resizeTextInput(&fv.Fields[i].Input, baseInputW)
 		applyStatusInputStyles(&fv.Fields[i].Input, fv.NoColor)
 		if !fv.EnumPopupOpen && i == fv.FocusIdx {
 			fv.Fields[i].Input.Prompt = "> "
@@ -2163,6 +2163,16 @@ func checkNumericBounds(v float64, minVal, maxVal *float64) string {
 	return ""
 }
 
+// SetSize updates the form view dimensions and resizes all text inputs immediately.
+func (fv *FormViewModel) SetSize(width, height int) {
+	if fv == nil {
+		return
+	}
+	fv.Width = width
+	fv.Height = height
+	fv.syncFocus()
+}
+
 // Render implements CustomView.
 func (fv *FormViewModel) Render(width, height int, noColor bool) string {
 	if fv == nil {
@@ -2301,8 +2311,27 @@ func (fv *FormViewModel) windowFieldBlocks(
 
 	// Drop headerLines when budget cannot hold both headerLines and the focused first field.
 	effectiveHeaders := headerLines
-	if fv.ScrollTop == 0 && len(effectiveHeaders) > 0 && len(effectiveHeaders)+len(blocks[0])+focusReserveMore > budget {
+	if len(effectiveHeaders) > 0 && len(effectiveHeaders)+len(blocks[0])+focusReserveMore > budget {
 		effectiveHeaders = nil
+	}
+
+	// When viewport height grows, pull ScrollTop back up so earlier fields fill
+	// newly available space instead of staying hidden above.
+	for fv.ScrollTop > 0 {
+		candidate := fv.ScrollTop - 1
+		used := 0
+		if candidate == 0 {
+			used += len(effectiveHeaders)
+		} else {
+			used++ // top scroll indicator
+		}
+		for i := candidate; i < len(blocks); i++ {
+			used += len(blocks[i])
+		}
+		if used > budget {
+			break
+		}
+		fv.ScrollTop = candidate
 	}
 
 	// Advance ScrollTop until focusedField (including trailing "more" indicator) fits within budget.
@@ -2578,7 +2607,7 @@ func (fv *FormViewModel) renderFieldWidget(f *formFieldState, focused bool, inne
 
 		suffixW := runewidth.StringWidth(suffixPlain)
 		bodyW := fieldInputBodyWidth(innerW, suffixW)
-		f.Input.SetWidth(bodyW)
+		resizeTextInput(&f.Input, bodyW)
 		view := f.Input.View()
 		if noColor {
 			view = strings.TrimRight(ansiRegexp.ReplaceAllString(view, ""), " ")
@@ -2719,7 +2748,7 @@ func (fv *FormViewModel) renderEnumPopup(innerW, height int, th Theme, noColor b
 		dimStyle = dimStyle.Foreground(th.GhostFG)
 	}
 
-	fv.EnumFilterInput.SetWidth(popupFilterBodyWidth(innerW, fv.EnumFilterInput.Prompt))
+	resizeTextInput(&fv.EnumFilterInput, popupFilterBodyWidth(innerW, fv.EnumFilterInput.Prompt))
 	filterView := fv.EnumFilterInput.View()
 	if noColor {
 		filterView = strings.TrimRight(ansiRegexp.ReplaceAllString(filterView, ""), " ")
@@ -2822,7 +2851,7 @@ func (fv *FormViewModel) renderMultiEnumPopup(innerW, height int, th Theme, noCo
 	if fv.EnumPopupFilterActive {
 		heading := fmt.Sprintf("Select %s (%d selected, %d/%d)", title, checkedCount, len(filtered), len(f.Schema.ItemsEnum))
 		lines = append(lines, clampANSITextWidth("  "+headingStyle.Render(heading), innerW))
-		fv.EnumFilterInput.SetWidth(popupFilterBodyWidth(innerW, fv.EnumFilterInput.Prompt))
+		resizeTextInput(&fv.EnumFilterInput, popupFilterBodyWidth(innerW, fv.EnumFilterInput.Prompt))
 		filterView := fv.EnumFilterInput.View()
 		if noColor {
 			filterView = strings.TrimRight(ansiRegexp.ReplaceAllString(filterView, ""), " ")

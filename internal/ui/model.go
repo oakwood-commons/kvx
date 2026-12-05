@@ -697,6 +697,8 @@ func (m *Model) restoreParentFromForm() (tea.Model, tea.Cmd) {
 	m.PlanDrillNodePath = ps.PlanDrillNodePath
 	m.SplitFocusedRight = ps.SplitFocusedRight
 	m.SplitRightScroll = ps.SplitRightScroll
+	m.syncSplitWidthState(m.WinWidth)
+	m.syncViewDimensions(m.WinWidth, m.WinHeight)
 	if m.liveUpdateSeq != ps.LiveUpdateSeq {
 		m.applyLiveRootUpdate(m.Root)
 		return m, nil
@@ -3690,9 +3692,12 @@ func (m *Model) applyLayout(forceRegenerate ...bool) {
 	m.KeyColWidth = keyW
 	m.ValueColWidth = valueW
 
-	// Set PathInput width using layout manager
+	// Set input widths using layout manager
 	if m.WinWidth > 0 {
-		m.PathInput.SetWidth(m.Layout.CalculateInputWidth())
+		inputW := m.Layout.CalculateInputWidth()
+		resizeTextInput(&m.PathInput, inputW)
+		resizeTextInput(&m.SearchInput, inputW)
+		resizeTextInput(&m.MapFilterInput, inputW)
 
 		// Only regenerate rows if widths changed or forced, to prevent flicker
 		if widthsChanged || shouldRegenerate {
@@ -3703,14 +3708,22 @@ func (m *Model) applyLayout(forceRegenerate ...bool) {
 				for i, result := range m.AdvancedSearchResults {
 					stringRows[i] = []string{result.Key, result.Value}
 				}
-				m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
+				if m.TruncateTableCells {
+					m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
+				} else {
+					m.AllRows = styleRowsNoTruncation(stringRows, keyW, valueW)
+				}
 				m.AllRowKeys = extractRowKeys(stringRows)
 			case m.MapFilterActive:
 				// Re-apply map filter with new column widths
 				m.applyMapFilter()
 			case m.Node != nil:
 				stringRows := navigator.NodeToRows(m.Node)
-				m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
+				if m.TruncateTableCells {
+					m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
+				} else {
+					m.AllRows = styleRowsNoTruncation(stringRows, keyW, valueW)
+				}
 				m.AllRowKeys = extractRowKeys(stringRows)
 				// Preserve active type-ahead filter across resizes
 				if m.FilterActive && m.FilterBuffer != "" {
@@ -4023,6 +4036,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+		if targetW <= 0 || targetH <= 0 {
+			return m, nil
+		}
+
 		// Only update if dimensions actually changed to avoid unnecessary resets
 		if m.WinWidth == targetW && m.WinHeight == targetH {
 			return m, nil
@@ -4032,14 +4049,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.WinWidth = targetW
 		m.WinHeight = targetH
 		m.syncSplitWidthState(targetW)
-		if m.StatusViewState != nil {
-			m.StatusViewState.Width = targetW
-			m.StatusViewState.Height = targetH
-		}
-		if m.FormViewState != nil {
-			m.FormViewState.Width = targetW
-			m.FormViewState.Height = targetH
-		}
+		m.syncViewDimensions(targetW, targetH)
 		// Apply layout WITHOUT forcing row regeneration - let it decide based on width changes
 		m.applyLayout(false) // Don't force regenerate on every resize
 		// Focus is handled by SyncTableState() below

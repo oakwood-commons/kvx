@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 func sampleRoot() map[string]interface{} {
@@ -69,5 +70,25 @@ func TestExplorer_SetSize_NoColor_Focus(t *testing.T) {
 	m.Blur()
 	if m.Focused() {
 		t.Fatalf("expected explorer unfocused after Blur()")
+	}
+	m.SetSize(32, 12)
+	narrowMaxW := 0
+	for _, ln := range strings.Split(m.View(), "\n") {
+		if w := lipgloss.Width(ln); w > narrowMaxW {
+			narrowMaxW = w
+		}
+	}
+	if narrowMaxW == 0 || narrowMaxW > 32 {
+		t.Fatalf("expected narrow explorer view to fit within width 32, got max line width %d", narrowMaxW)
+	}
+	m.SetSize(120, 30)
+	wideMaxW := 0
+	for _, ln := range strings.Split(m.View(), "\n") {
+		if w := lipgloss.Width(ln); w > wideMaxW {
+			wideMaxW = w
+		}
+	}
+	if wideMaxW <= narrowMaxW || wideMaxW > 120 {
+		t.Fatalf("expected wide explorer view to expand beyond %d and fit within 120, got %d", narrowMaxW, wideMaxW)
 	}
 }

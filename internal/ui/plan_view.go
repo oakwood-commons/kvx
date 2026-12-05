@@ -35,6 +35,10 @@ type PlanViewModel struct {
 	selEndLine            int
 	totalLines            int
 	availHeight           int
+	windowWidth           int
+	windowHeight          int
+	renderedWidth         int
+	renderedHeight        int
 }
 
 // isPlanViewNode reports whether node matches the structure expected by PlanDisplayConfig.
@@ -57,13 +61,15 @@ func buildPlanViewModel(node any, schema *DisplaySchema, keyMode KeyMode, noColo
 	}
 
 	pv := &PlanViewModel{
-		Config:  planCfg,
-		Schema:  schema,
-		Plan:    plan,
-		KeyMode: keyMode,
-		NoColor: noColor,
-		Width:   width,
-		Height:  height,
+		Config:       planCfg,
+		Schema:       schema,
+		Plan:         plan,
+		KeyMode:      keyMode,
+		NoColor:      noColor,
+		Width:        width,
+		Height:       height,
+		windowWidth:  width,
+		windowHeight: height,
 	}
 
 	title := strings.TrimSpace(formatter.EscapeControlChars(schema.Plan.Title))
@@ -165,6 +171,24 @@ func (pv *PlanViewModel) autoScrollKey(selectedID string) string {
 		return ""
 	}
 	return selectedID + "\x00" + pv.Filter + "\x00" + pv.SearchQuery
+}
+
+// SetSize updates the plan view dimensions and resets cached viewport metrics
+// and auto-scroll tracking only when the window size actually changed so
+// restoring a saved plan view without resizing preserves manual scroll state.
+func (pv *PlanViewModel) SetSize(width, height int) {
+	if pv == nil {
+		return
+	}
+	if pv.windowWidth == width && pv.windowHeight == height {
+		return
+	}
+	pv.windowWidth = width
+	pv.windowHeight = height
+	pv.Width = width
+	pv.Height = height
+	pv.availHeight = 0
+	pv.autoScrollInitialized = false
 }
 
 func (pv *PlanViewModel) markManualScroll() {
@@ -919,8 +943,14 @@ func (pv *PlanViewModel) FlashMessage() (string, bool) {
 }
 
 func (pv *PlanViewModel) Render(width, height int, noColor bool) string {
+	if (pv.renderedWidth > 0 || pv.renderedHeight > 0) && (pv.renderedWidth != width || pv.renderedHeight != height) {
+		pv.availHeight = 0
+		pv.autoScrollInitialized = false
+	}
 	pv.Width = width
 	pv.Height = height
+	pv.renderedWidth = width
+	pv.renderedHeight = height
 	pv.NoColor = noColor
 	return renderPlanView(pv, noColor)
 }

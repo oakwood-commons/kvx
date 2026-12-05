@@ -2437,3 +2437,169 @@ func TestGroupedTableAndSummaryFooter_OutputModesAndSnapshots(t *testing.T) {
 		assert.Contains(t, overflowSnap, "...")
 	})
 }
+
+func TestRenderTable_BorderedColumnarPhantomFlexShrinksToContent(t *testing.T) {
+	t.Run("absent flex column does not stretch bordered table to termWidth", func(t *testing.T) {
+		data := []any{
+			map[string]any{"name": "alpha", "status": "ok"},
+			map[string]any{"name": "beta", "status": "warn"},
+		}
+		out := RenderTable(data, TableOptions{
+			Bordered: true,
+			NoColor:  true,
+			Width:    140,
+			AppName:  "kvx",
+			Path:     "_",
+			ColumnHints: map[string]ColumnHint{
+				"name":        {Priority: 10},
+				"status":      {Priority: 5},
+				"description": {Flex: true, Priority: 1}, // absent from data rows
+			},
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		boxW := lipgloss.Width(lines[0])
+		assert.Less(t, boxW, 60, "bordered table with absent flex column must shrink to natural content width, got %d:\n%s", boxW, out)
+		for _, ln := range lines {
+			assert.Equal(t, boxW, lipgloss.Width(ln), "every bordered line must match box width")
+		}
+	})
+
+	t.Run("present visible flex column still expands bordered table to termWidth", func(t *testing.T) {
+		data := []any{
+			map[string]any{"name": "alpha", "status": "ok", "description": "short note"},
+			map[string]any{"name": "beta", "status": "warn", "description": "another note"},
+		}
+		out := RenderTable(data, TableOptions{
+			Bordered: true,
+			NoColor:  true,
+			Width:    100,
+			AppName:  "kvx",
+			Path:     "_",
+			ColumnHints: map[string]ColumnHint{
+				"name":        {Priority: 10},
+				"status":      {Priority: 5},
+				"description": {Flex: true, Priority: 1},
+			},
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		assert.Equal(t, 100, lipgloss.Width(lines[0]), "present visible flex column should expand bordered table to termWidth")
+	})
+
+	t.Run("flex column excluded by SelectColumns shrinks bordered table", func(t *testing.T) {
+		data := []any{
+			map[string]any{"name": "alpha", "status": "ok", "description": "long description text"},
+			map[string]any{"name": "beta", "status": "warn", "description": "more description text"},
+		}
+		out := RenderTable(data, TableOptions{
+			Bordered:      true,
+			NoColor:       true,
+			Width:         140,
+			SelectColumns: []string{"name", "status"},
+			ColumnHints: map[string]ColumnHint{
+				"name":        {Priority: 10},
+				"status":      {Priority: 5},
+				"description": {Flex: true, Priority: 1},
+			},
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		assert.Less(t, lipgloss.Width(lines[0]), 60, "flex column excluded by SelectColumns must shrink box")
+	})
+
+	t.Run("flex column auto-hidden by GroupByField shrinks bordered table", func(t *testing.T) {
+		data := []any{
+			map[string]any{"group": "core", "name": "alpha", "status": "ok"},
+			map[string]any{"group": "edge", "name": "beta", "status": "warn"},
+		}
+		out := RenderTable(data, TableOptions{
+			Bordered:     true,
+			NoColor:      true,
+			Width:        140,
+			GroupByField: "group",
+			ColumnHints: map[string]ColumnHint{
+				"group":  {Flex: true},
+				"name":   {Priority: 10},
+				"status": {Priority: 5},
+			},
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		assert.Less(t, lipgloss.Width(lines[0]), 60, "auto-hidden grouped flex column must shrink box")
+	})
+}
+
+func TestRenderTable_BorderedColumnarHeaderDividerFillsInnerWidth(t *testing.T) {
+	t.Run("widened by minTableWidth for long AppName and Path", func(t *testing.T) {
+		data := []any{
+			map[string]any{"id": 1, "ok": true},
+			map[string]any{"id": 2, "ok": false},
+		}
+		out := RenderTable(data, TableOptions{
+			Bordered:   true,
+			NoColor:    true,
+			Width:      120,
+			ArrayStyle: ArrayStyleNone,
+			AppName:    "very-long-application-banner-title",
+			Path:       "_.services.health",
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		boxW := lipgloss.Width(lines[0])
+		innerW := boxW - 2
+		// Line 0: top border, Line 1: column headers, Line 2: header divider
+		assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", lines[2],
+			"header divider must span full inner width without trailing spaces:\n%s", out)
+		for _, ln := range lines {
+			assert.Equal(t, boxW, lipgloss.Width(ln))
+		}
+	})
+
+	t.Run("capped non-flex columns wider than termWidth still fill divider", func(t *testing.T) {
+		data := []any{
+			map[string]any{
+				"id":      "1",
+				"payload": strings.Repeat("x", 90),
+			},
+		}
+		out := RenderTable(data, TableOptions{
+			Bordered:   true,
+			NoColor:    true,
+			Width:      70,
+			AppName:    "capped-columns-app-title",
+			Path:       "_.items.payloads",
+			ArrayStyle: ArrayStyleNone,
+			ColumnHints: map[string]ColumnHint{
+				"payload": {MaxWidth: 20},
+			},
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 4)
+		boxW := lipgloss.Width(lines[0])
+		innerW := boxW - 2
+		assert.Greater(t, innerW, 25, "box inner width should exceed capped column sum")
+		assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", lines[2],
+			"header divider must fill full inner width when columns are capped:\n%s", out)
+	})
+
+	t.Run("grouped bordered table fills divider and group rule", func(t *testing.T) {
+		data := []any{
+			map[string]any{"category": "a-very-long-category-section-heading", "id": 1},
+			map[string]any{"category": "short", "id": 2},
+		}
+		out := RenderTable(data, TableOptions{
+			Bordered:     true,
+			NoColor:      true,
+			Width:        100,
+			ArrayStyle:   ArrayStyleNone,
+			GroupByField: "category",
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 6)
+		boxW := lipgloss.Width(lines[0])
+		innerW := boxW - 2
+		assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", lines[2],
+			"grouped bordered table header divider must fill full inner width:\n%s", out)
+	})
+}

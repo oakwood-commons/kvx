@@ -11,8 +11,10 @@ import (
 
 // Re-export common table types so callers can construct columns/rows without
 // importing bubbles directly. This keeps the generic wrapper ergonomic.
-type Column = bubtable.Column
-type Row = bubtable.Row
+type (
+	Column = bubtable.Column
+	Row    = bubtable.Row
+)
 
 // Model is a generic table component that can display any type of row data.
 // It wraps the bubbles table component and provides additional functionality
@@ -190,9 +192,8 @@ func (m *Model[V]) SelectedRow() *V {
 func (m *Model[V]) SetSize(width, height int) {
 	m.width = width
 	m.height = height
+	m.table.SetWidth(width)
 	m.table.SetHeight(height)
-	// Recalculate column widths if needed
-	// (This is where you'd implement dynamic column width calculation)
 }
 
 // SetHeight updates only the table height, preserving current width.
