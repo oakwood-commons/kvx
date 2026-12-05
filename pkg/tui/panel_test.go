@@ -1,10 +1,16 @@
 package tui
 
 import (
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"charm.land/lipgloss/v2"
 	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/oakwood-commons/kvx/internal/ui"
 	"github.com/oakwood-commons/kvx/pkg/core"
@@ -1361,4 +1367,768 @@ func TestRenderCard_FormatAuto_SemanticHintsAndSnapshot(t *testing.T) {
 		})
 		assert.Contains(t, overrideSnap, "######---- 60%")
 	})
+}
+
+type testPtrScalarCode int
+
+func (c *testPtrScalarCode) String() string {
+	if c == nil {
+		return "none"
+	}
+	return fmt.Sprintf("CODE-%03d", int(*c))
+}
+
+func TestFormatAuto_StringerContainerAndPointerReceiver(t *testing.T) {
+	ip := net.ParseIP("192.0.2.1")
+	assert.Equal(t, "192.0.2.1\n", Render(ip, FormatAuto, TableOptions{Bordered: true, NoColor: true}))
+	assert.Equal(t, "192.0.2.1\n2001:db8::1\n", Render([]net.IP{ip, net.ParseIP("2001:db8::1")}, FormatAuto, TableOptions{NoColor: true}))
+
+	code := testPtrScalarCode(7)
+	assert.Equal(t, "CODE-007\n", Render(&code, FormatAuto, TableOptions{NoColor: true}))
+	var nilCode *testPtrScalarCode
+	assert.Equal(t, "<nil>\n", Render(nilCode, FormatAuto, TableOptions{NoColor: true}))
+}
+
+func TestFormatAuto_PlainTextScalarsAndScalarSlices(t *testing.T) {
+	borderedOpts := TableOptions{
+		Bordered: true,
+		NoColor:  true,
+		Width:    80,
+		AppName:  "hostcli",
+		Path:     "_",
+	}
+
+	t.Run("scalars emit unadorned plain text without borders or table headers", func(t *testing.T) {
+		strVal := "ready"
+		var nilStrPtr *string
+		parsedURL, err := url.Parse("https://api.example.com/v1")
+		require.NoError(t, err)
+		fixedTime := time.Date(2026, time.January, 15, 10, 30, 0, 0, time.UTC)
+
+		cases := []struct {
+			name string
+			node any
+			want string
+		}{
+			{name: "string", node: "hello world", want: "hello world\n"},
+			{name: "empty string", node: "", want: "\n"},
+			{name: "integer", node: 42, want: "42\n"},
+			{name: "float", node: 3.5, want: "3.5\n"},
+			{name: "bool true", node: true, want: "true\n"},
+			{name: "bool false", node: false, want: "false\n"},
+			{name: "nil", node: nil, want: "<nil>\n"},
+			{name: "typed nil pointer", node: nilStrPtr, want: "<nil>\n"},
+			{name: "json.Number", node: json.Number("9001"), want: "9001\n"},
+			{name: "pointer to string", node: &strVal, want: "ready\n"},
+			{name: "pointer receiver Stringer (*url.URL)", node: parsedURL, want: "https://api.example.com/v1\n"},
+			{name: "value receiver Stringer (time.Time)", node: fixedTime, want: fixedTime.String() + "\n"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := Render(tc.node, FormatAuto, borderedOpts)
+				assert.Equal(t, tc.want, got)
+				assert.NotContains(t, got, "╭")
+				assert.NotContains(t, got, "KEY")
+				assert.NotContains(t, got, "(value)")
+			})
+		}
+
+		// Non-Stringer structs and *any wrapping a map are not plain scalars.
+		type plainStruct struct {
+			Port int `json:"port"`
+		}
+		structOut := Render(plainStruct{Port: 8080}, FormatAuto, borderedOpts)
+		assert.Contains(t, structOut, "(value)")
+
+		var ifaceMap any = map[string]any{"host": "localhost"}
+		ptrIfaceOut := Render(&ifaceMap, FormatAuto, borderedOpts)
+		assert.NotEqual(t, "map[host:localhost]\n", ptrIfaceOut)
+	})
+
+	t.Run("scalar slices and arrays emit one bare line per element and empty string when empty", func(t *testing.T) {
+		a, b := "first", "third"
+		assert.Equal(t, "alpha\nbeta\ngamma\n", Render([]string{"alpha", "beta", "gamma"}, FormatAuto, borderedOpts))
+		assert.Equal(t, "10\n20\n30\n", Render([]int{10, 20, 30}, FormatAuto, borderedOpts))
+		assert.Equal(t, "one\n2\ntrue\n", Render([]any{"one", 2, true}, FormatAuto, borderedOpts))
+		assert.Equal(t, "first\n<nil>\nthird\n", Render([]*string{&a, nil, &b}, FormatAuto, borderedOpts))
+		assert.Equal(t, "x\ny\n", Render([2]string{"x", "y"}, FormatAuto, borderedOpts))
+		assert.Equal(t, "", Render([]string{}, FormatAuto, borderedOpts))
+		assert.Equal(t, "", Render([]int{}, FormatAuto, borderedOpts))
+		assert.Equal(t, "", Render([]any{}, FormatAuto, borderedOpts))
+	})
+
+	t.Run("explicit FormatTable preserves RenderTable chrome on scalars and scalar slices", func(t *testing.T) {
+		scalarTbl := Render("hello world", FormatTable, borderedOpts)
+		assert.Contains(t, scalarTbl, "╭")
+		assert.Contains(t, scalarTbl, "KEY")
+		assert.Contains(t, scalarTbl, "(value)")
+		assert.Contains(t, scalarTbl, "hello world")
+
+		sliceTbl := Render([]string{"alpha", "beta"}, FormatTable, borderedOpts)
+		assert.Contains(t, sliceTbl, "╭")
+		assert.Contains(t, sliceTbl, "[0]")
+		assert.Contains(t, sliceTbl, "alpha")
+	})
+}
+
+func TestFormatAuto_NestedMapRoutesToTree(t *testing.T) {
+	nestedCfg := map[string]any{
+		"apiServer": map[string]any{
+			"audit": map[string]any{},
+			"auth": map[string]any{
+				"oidc": map[string]any{
+					"issuer":   "https://auth.example.com",
+					"clientId": "cli-public",
+				},
+			},
+		},
+		"port": 8443,
+	}
+
+	t.Run("nested map without detail or graph schema renders as tree", func(t *testing.T) {
+		out := Render(nestedCfg, FormatAuto, TableOptions{NoColor: true, Width: 80})
+		assert.True(t, strings.HasPrefix(out, "."), "expected tree root marker, got:\n%s", out)
+		assert.Contains(t, out, "apiServer")
+		assert.Contains(t, out, "issuer: https://auth.example.com")
+		assert.Contains(t, out, "audit: {}")
+		assert.NotContains(t, out, `{"audit"`)
+
+		// OmitEmpty suppresses empty containers in both FormatAuto and direct FormatTree.
+		omitted := Render(nestedCfg, FormatAuto, TableOptions{NoColor: true, Width: 80, OmitEmpty: true})
+		assert.Contains(t, omitted, "issuer: https://auth.example.com")
+		assert.NotContains(t, omitted, "audit")
+
+		directTreeOmitted := Render(nestedCfg, FormatTree, TableOptions{
+			NoColor:     true,
+			OmitEmpty:   true,
+			ColumnOrder: []string{"port", "apiServer"},
+		})
+		assert.Contains(t, directTreeOmitted, "issuer: https://auth.example.com")
+		assert.NotContains(t, directTreeOmitted, "audit")
+		assert.Less(t, strings.Index(directTreeOmitted, "port: 8443"), strings.Index(directTreeOmitted, "apiServer"))
+
+		// Root pointers to nested maps route to FormatTree identically to map values,
+		// and container-backed Stringer leaves (net.IP) preserve their String() value.
+		rootCfgWithIP := map[string]any{
+			"service": map[string]any{
+				"host": "localhost",
+				"ip":   net.ParseIP("192.0.2.1"),
+			},
+		}
+		rootPtrTree := Render(&rootCfgWithIP, FormatAuto, TableOptions{NoColor: true, Width: 80})
+		assert.True(t, strings.HasPrefix(rootPtrTree, "."), "expected tree output for *map[string]any, got:\n%s", rootPtrTree)
+		assert.Contains(t, rootPtrTree, "ip: 192.0.2.1")
+		assert.NotContains(t, rootPtrTree, "[16 items]")
+		// Pointers to child string-keyed maps also render as branches rather than fmt pointer strings.
+		childMap := map[string]any{"endpoint": "https://service.example.com"}
+		ptrChild := map[string]any{"upstream": &childMap}
+		ptrTree := Render(ptrChild, FormatAuto, TableOptions{NoColor: true, Width: 80})
+		assert.Contains(t, ptrTree, "endpoint: https://service.example.com")
+		assert.NotContains(t, ptrTree, "&map[")
+	})
+
+	t.Run("map with slice of maps routes to tree while flat scalar map stays KEY VALUE table", func(t *testing.T) {
+		withObjSlice := map[string]any{
+			"service": "catalog",
+			"endpoints": []any{
+				map[string]any{"name": "primary", "url": "https://api.example.com"},
+			},
+		}
+		treeOut := Render(withObjSlice, FormatAuto, TableOptions{NoColor: true, Width: 80})
+		assert.True(t, strings.HasPrefix(treeOut, "."))
+		assert.Contains(t, treeOut, "url: https://api.example.com")
+
+		flatWithScalarSlice := map[string]any{
+			"service": "catalog",
+			"tags":    []string{"v1", "stable"},
+			"empty":   []any{},
+		}
+		flatOut := Render(flatWithScalarSlice, FormatAuto, TableOptions{NoColor: true, Width: 80})
+		assert.Contains(t, flatOut, "KEY")
+		assert.Contains(t, flatOut, "VALUE")
+		assert.Contains(t, flatOut, "service")
+
+		// If the only child map is hidden, FormatAuto keeps the flat KEY | VALUE table and hides the secret branch.
+		hiddenNested := map[string]any{
+			"service":       "catalog",
+			"status":        "healthy",
+			"internalState": map[string]any{"token": "redacted"},
+		}
+		projectedFlat := Render(hiddenNested, FormatAuto, TableOptions{
+			NoColor:       true,
+			Width:         80,
+			HiddenColumns: []string{"internalState"},
+		})
+		assert.Contains(t, projectedFlat, "KEY")
+		assert.Contains(t, projectedFlat, "VALUE")
+		assert.NotContains(t, projectedFlat, "redacted")
+		assert.NotContains(t, projectedFlat, "internalState")
+	})
+
+	t.Run("explicit FormatTable on nested map keeps RenderTable", func(t *testing.T) {
+		tblOut := Render(nestedCfg, FormatTable, TableOptions{NoColor: true, Width: 80})
+		assert.Contains(t, tblOut, "KEY")
+		assert.Contains(t, tblOut, "VALUE")
+		assert.Contains(t, tblOut, "apiServer")
+	})
+}
+
+func TestRenderTable_PriorityElisionAndNarrowFallback(t *testing.T) {
+	rows := []any{
+		map[string]any{
+			"name":        "http-provider",
+			"kind":        "provider",
+			"version":     "1.4.2",
+			"platform":    "linux/amd64",
+			"displayName": "HTTP Request Provider",
+			"expiresIn":   "2026-12-31T23:59:59Z",
+		},
+		map[string]any{
+			"name":        "exec-runner",
+			"kind":        "provider",
+			"version":     "2.1.0",
+			"platform":    "darwin/arm64",
+			"displayName": "Command Execution Provider",
+			"expiresIn":   "",
+		},
+	}
+	hints := map[string]ColumnHint{
+		"name":        {Priority: 20},
+		"kind":        {Priority: 18},
+		"version":     {Priority: 16},
+		"platform":    {Priority: 5},
+		"displayName": {Priority: 3},
+		"expiresIn":   {Priority: 1},
+	}
+	order := []string{"name", "kind", "version", "platform", "displayName", "expiresIn"}
+
+	t.Run("120, 100, and 80 column progressive elision keeps core table readable", func(t *testing.T) {
+		out120 := Render(rows, FormatAuto, TableOptions{
+			NoColor:     true,
+			Width:       120,
+			ColumnOrder: order,
+			ColumnHints: hints,
+		})
+		header120 := strings.Split(out120, "\n")[0]
+		for _, h := range []string{"Name", "Kind", "Version", "Platform", "Display Name", "Expires In"} {
+			assert.Contains(t, header120, h)
+		}
+
+		out100 := Render(rows, FormatAuto, TableOptions{
+			NoColor:     true,
+			Width:       100,
+			ColumnOrder: order,
+			ColumnHints: hints,
+		})
+		header100 := strings.Split(out100, "\n")[0]
+		assert.Contains(t, header100, "Name")
+		assert.Contains(t, header100, "Kind")
+		assert.Contains(t, header100, "Version")
+
+		// At 62 cols, all 6 columns cannot fit readably; lowest-priority columns
+		// ("expiresIn", "displayName") are elided so core columns stay tabular!
+		out62 := Render(rows, FormatAuto, TableOptions{
+			Bordered:    true,
+			NoColor:     true,
+			Width:       62,
+			ColumnOrder: order,
+			ColumnHints: hints,
+		})
+		assert.Contains(t, out62, "╭")
+		assert.Contains(t, out62, "Name")
+		assert.Contains(t, out62, "Kind")
+		assert.Contains(t, out62, "Version")
+		assert.NotContains(t, out62, "Expires In")
+		assert.NotContains(t, out62, "Display Name")
+		for _, line := range strings.Split(strings.TrimRight(out62, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 62)
+		}
+	})
+
+	t.Run("SelectColumns are never dropped during narrow-width elision", func(t *testing.T) {
+		selectedOut := RenderTable(rows, TableOptions{
+			NoColor:       true,
+			Width:         34,
+			SelectColumns: []string{"name", "displayName", "expiresIn"},
+			ColumnHints:   hints,
+		})
+		// Must fall back to list rather than silently dropping a selected column.
+		assert.Contains(t, selectedOut, "name: http-provider")
+		assert.Contains(t, selectedOut, "displayName: HTTP Request Provider")
+
+		// ColumnarModeAlways bypasses auto column elision and falls back to list with all columns intact.
+		alwaysOut := RenderTable(rows, TableOptions{
+			NoColor:      true,
+			Width:        50,
+			ColumnarMode: ColumnarModeAlways,
+			ColumnOrder:  order,
+			ColumnHints:  hints,
+		})
+		assert.Contains(t, alwaysOut, "name: http-provider")
+		assert.Contains(t, alwaysOut, "displayName: HTTP Request Provider")
+	})
+
+	t.Run("narrow fallback without Schema.List preserves ColumnOrder and omits empty fields", func(t *testing.T) {
+		sparseRows := []any{
+			map[string]any{
+				"alphaEmpty": "",
+				"betaNil":    nil,
+				"emptySlice": []string{},
+				"emptyMap":   map[string]any{},
+				"version":    "1.4.2",
+				"kind":       "provider",
+				"name":       "http-provider-with-long-identifier",
+			},
+		}
+		narrowList := Render(sparseRows, FormatAuto, TableOptions{
+			NoColor:     true,
+			Width:       26,
+			ColumnOrder: []string{"name", "kind", "version"},
+		})
+		assert.Contains(t, narrowList, "name: http-provider-with-long-identifier")
+		assert.Contains(t, narrowList, "kind: provider")
+		assert.Contains(t, narrowList, "version: 1.4.2")
+		assert.NotContains(t, narrowList, "alphaEmpty")
+		assert.NotContains(t, narrowList, "betaNil")
+		assert.NotContains(t, narrowList, "emptySlice")
+		assert.NotContains(t, narrowList, "emptyMap")
+
+		namePos := strings.Index(narrowList, "name:")
+		kindPos := strings.Index(narrowList, "kind:")
+		verPos := strings.Index(narrowList, "version:")
+		assert.True(t, namePos < kindPos && kindPos < verPos, "expected ColumnOrder in narrow fallback:\n%s", narrowList)
+	})
+
+	t.Run("narrow fallback with Schema.List renders compact list items with badges and wrapped subtitle", func(t *testing.T) {
+		schema := &DisplaySchema{
+			List: &ListDisplayConfig{
+				TitleField:      "name",
+				BadgeFields:     []string{"kind", "version", "tags"},
+				SubtitleField:   "description",
+				SecondaryFields: []string{"status", "region", "owner"},
+			},
+			Detail: &DetailDisplayConfig{
+				HiddenFields: []string{"secretToken"},
+			},
+		}
+		catalogItems := []map[string]any{
+			{
+				"name":        "http-provider-gateway",
+				"kind":        "provider",
+				"version":     "1.4.2",
+				"tags":        []string{"core", "tls"},
+				"status":      "healthy",
+				"region":      "us-east-1",
+				"owner":       "platform-networking",
+				"description": "1234567890123456789012345678 more words that wrap onto line two",
+				"secretToken": "top-secret-token",
+			},
+			{
+				"name":        "",
+				"kind":        "action",
+				"version":     "2.0.0",
+				"status":      "degraded",
+				"description": "Runs local commands.",
+			},
+		}
+
+		// Width 28 exercises first-badge wrapping ("http-provider-gateway [provider]" = 32 > 28),
+		// boundary-width subtitle ellipsis (28-char word at subWidth = 28 -> 26),
+		// multi-field SecondaryFields wrapping, and "[1]" missing-title fallback.
+		compactPlain := Render(catalogItems, FormatAuto, TableOptions{
+			NoColor: true,
+			Width:   28,
+			Schema:  schema,
+			ColumnHints: map[string]ColumnHint{
+				"status": {Format: "status"},
+			},
+		})
+		assert.NotContains(t, compactPlain, "\x1b")
+		assert.Contains(t, compactPlain, "http-provider-gateway")
+		assert.Contains(t, compactPlain, "[provider]")
+		assert.Contains(t, compactPlain, "[1.4.2]")
+		assert.Contains(t, compactPlain, "[core]")
+		assert.Contains(t, compactPlain, "...")
+		assert.Contains(t, compactPlain, "healthy · us-east-1")
+		assert.Contains(t, compactPlain, "platform-networking")
+		assert.Contains(t, compactPlain, "[1]")
+		assert.NotContains(t, compactPlain, "top-secret-token")
+		for _, line := range strings.Split(strings.TrimRight(compactPlain, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 28, "line exceeded narrow width: %q", line)
+		}
+
+		// Also verify boundary-width ellipsis directly when the last wrapped subtitle line is width-1 columns.
+		wrapped := wrapAndCapLines("12345678901234567 extra", 18, 1)
+		require.Len(t, wrapped, 1)
+		assert.True(t, strings.HasSuffix(wrapped[0], "..."), "expected ellipsis on boundary-width line, got %q", wrapped[0])
+		assert.LessOrEqual(t, lipgloss.Width(wrapped[0]), 18)
+
+		compactColored := Render(catalogItems, FormatAuto, TableOptions{
+			NoColor: false,
+			Width:   32,
+			Schema:  schema,
+			ColumnHints: map[string]ColumnHint{
+				"status": {Format: "status"},
+			},
+		})
+		assert.Contains(t, compactColored, "http-provider-gateway")
+		assert.NotContains(t, compactColored, "top-secret-token")
+
+		// Also verify ParseSchemaWithDisplay (Schema.List + Priority hints together)
+		// elides optional columns at medium width and falls back to compact Schema.List at extreme narrow width.
+		rawSchemaJSON := []byte(`{
+			"type": "array",
+			"x-kvx-list": {
+				"titleField": "name",
+				"badgeFields": ["kind", "version"],
+				"subtitleField": "description"
+			},
+			"items": {
+				"type": "object",
+				"required": ["name", "kind"],
+				"properties": {
+					"name": {"type": "string", "maxLength": 24},
+					"kind": {"type": "string", "maxLength": 10},
+					"version": {"type": "string", "maxLength": 10},
+					"description": {"type": "string", "maxLength": 60}
+				}
+			}
+		}`)
+		parsedHints, parsedDS, err := ParseSchemaWithDisplay(rawSchemaJSON)
+		require.NoError(t, err)
+		require.NotNil(t, parsedDS)
+
+		// At width 50, lowest-priority optional column ("version", priority 1) is elided first.
+		midOut := Render(catalogItems, FormatAuto, TableOptions{
+			NoColor:     true,
+			Width:       50,
+			Schema:      parsedDS,
+			ColumnHints: parsedHints,
+		})
+		assert.Contains(t, midOut, "Name")
+		assert.Contains(t, midOut, "Kind")
+		assert.NotContains(t, midOut, "Version", "lowest-priority optional column elided first at width 50")
+
+		// At width 42, second optional column ("description", priority 4) is also elided, keeping required Name + Kind.
+		tighterOut := Render(catalogItems, FormatAuto, TableOptions{
+			NoColor:     true,
+			Width:       42,
+			Schema:      parsedDS,
+			ColumnHints: parsedHints,
+		})
+		assert.Contains(t, tighterOut, "Name")
+		assert.Contains(t, tighterOut, "Kind")
+		assert.NotContains(t, tighterOut, "Version")
+		assert.NotContains(t, tighterOut, "Description", "optional Description column also elided at width 42")
+
+		extremeNarrowOut := Render(catalogItems, FormatAuto, TableOptions{
+			NoColor:     true,
+			Width:       20,
+			Schema:      parsedDS,
+			ColumnHints: parsedHints,
+		})
+		assert.Contains(t, extremeNarrowOut, "http-provider-gat...")
+		assert.Contains(t, extremeNarrowOut, "[provider]")
+		assert.Contains(t, extremeNarrowOut, "[1.4.2]")
+		assert.NotContains(t, extremeNarrowOut, "top-secret-token")
+		for _, line := range strings.Split(strings.TrimRight(extremeNarrowOut, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 20, "line exceeded width 20: %q", line)
+		}
+
+		// Ultra-narrow width (< 12 cols) clamps title, long badge, subtitle, and secondary lines within Width.
+		ultraNarrowOut := Render(catalogItems, FormatAuto, TableOptions{
+			NoColor: true,
+			Width:   10,
+			Schema:  schema,
+		})
+		assert.NotEmpty(t, ultraNarrowOut)
+		for _, line := range strings.Split(strings.TrimRight(ultraNarrowOut, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 10, "line exceeded width 10: %q", line)
+		}
+
+		// Ultra-narrow bordered fallback (Width: 2, Bordered: true) passes terminal width 2 rather than 0,
+		// keeping every fallback line strictly within 2 columns.
+		borderedWidth2 := Render(catalogItems, FormatAuto, TableOptions{
+			Bordered: true,
+			NoColor:  true,
+			Width:    2,
+			Schema:   schema,
+		})
+		assert.NotEmpty(t, borderedWidth2)
+		for _, line := range strings.Split(strings.TrimRight(borderedWidth2, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 2, "line exceeded width 2: %q", line)
+		}
+
+		// Schema with boolean property definition ("z": true) + 3 required fields (one empty string)
+		// protects all 3 required columns from elision and preserves required empty fields in list fallback.
+		boolPropSchema := []byte(`{
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["name", "kind", "version"],
+				"properties": {
+					"name": {"type": "string", "maxLength": 24},
+					"kind": {"type": "string", "maxLength": 10},
+					"version": {"type": "string", "maxLength": 10},
+					"description": {"type": "string", "maxLength": 60},
+					"z": true
+				}
+			}
+		}`)
+		boolHints, _, boolErr := ParseSchemaWithDisplay(boolPropSchema)
+		require.NoError(t, boolErr)
+		boolOut := RenderTable(catalogItems, TableOptions{
+			NoColor:     true,
+			Width:       40,
+			ColumnHints: boolHints,
+		})
+		assert.Contains(t, boolOut, "name: http-provider-gateway")
+		assert.Contains(t, boolOut, "name: \n", "required empty 'name' on second item remains visible in list fallback")
+		assert.Contains(t, boolOut, "kind: action")
+		assert.Contains(t, boolOut, "version: 2.0.0")
+
+		// Manual priority-ranked hints with MaxWidth > 0 and no schema elide lowest-priority columns rather than blocking elision.
+		manualRows := []any{
+			map[string]any{"name": "gateway-service", "status": "healthy", "version": "v1.14.2"},
+		}
+		manualElided := RenderTable(manualRows, TableOptions{
+			NoColor: true,
+			Width:   34,
+			ColumnHints: map[string]ColumnHint{
+				"name":    {Priority: 13, MaxWidth: 20},
+				"status":  {Priority: 12, MaxWidth: 10},
+				"version": {Priority: 11, MaxWidth: 10},
+			},
+		})
+		assert.Contains(t, manualElided, "name")
+		assert.Contains(t, manualElided, "status")
+		assert.NotContains(t, manualElided, "version", "lowest-priority manual column elides cleanly when no schema is active")
+
+		// Explicit RequiredColumns protects boolean-schema properties that emit no ColumnHint in ParseSchema.
+		boolReqSchema := []byte(`{
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["a"],
+				"properties": {
+					"a": true,
+					"b": {"type": "string", "maxLength": 12},
+					"c": {"type": "string", "maxLength": 30}
+				}
+			}
+		}`)
+		boolReqHints, err := ParseSchema(boolReqSchema)
+		require.NoError(t, err)
+		boolReqRows := []any{
+			map[string]any{"a": "must-keep", "b": "short", "c": "very-long-optional-description"},
+			map[string]any{"a": "", "b": "ok", "c": "another-long-optional-description"},
+		}
+		boolReqTable := RenderTable(boolReqRows, TableOptions{
+			NoColor:         true,
+			Width:           26,
+			ColumnHints:     boolReqHints,
+			RequiredColumns: []string{"a"},
+		})
+		assert.Contains(t, boolReqTable, "must-keep")
+		assert.NotContains(t, boolReqTable, "very-long-optional-description")
+
+		boolReqNarrow := RenderTable(boolReqRows, TableOptions{
+			NoColor:         true,
+			Width:           12,
+			ColumnHints:     boolReqHints,
+			RequiredColumns: []string{"a"},
+		})
+		assert.Contains(t, boolReqNarrow, "a: \n", "required empty boolean-schema property remains visible in narrow list fallback")
+
+		// Compact list escapes terminal control sequences across titles, ordinary badges, subtitles, and secondary fields,
+		// and uses grapheme-aware truncation so multi-codepoint keycap emoji sequences stay strictly within Width.
+		untrustedCompactItems := []any{
+			map[string]any{
+				"name":        "item\x1b[2J",
+				"kind":        "bad\x1b[31mge",
+				"description": "sub\x1b]0;title\x07text",
+				"version":     "v1\x1b[0m",
+			},
+			map[string]any{
+				"name":        "1️⃣1️⃣1️⃣1️⃣",
+				"kind":        "2️⃣2️⃣2️⃣2️⃣",
+				"description": "3️⃣3️⃣3️⃣3️⃣",
+				"version":     "4️⃣4️⃣4️⃣4️⃣",
+			},
+		}
+		compactSchema := &DisplaySchema{
+			List: &ListDisplayConfig{
+				TitleField:      "name",
+				BadgeFields:     []string{"kind"},
+				SubtitleField:   "description",
+				SecondaryFields: []string{"version"},
+				ArrayStyle:      ArrayStyleNone,
+			},
+		}
+		compactEscaped := Render(untrustedCompactItems[:1], FormatAuto, TableOptions{
+			NoColor: true,
+			Width:   24,
+			Schema:  compactSchema,
+		})
+		assert.NotContains(t, compactEscaped, "\x1b")
+		assert.NotContains(t, compactEscaped, "\x07")
+		assert.Contains(t, compactEscaped, `item\x1b[2J`)
+		assert.Contains(t, compactEscaped, `[bad\x1b[31mge]`)
+		assert.Contains(t, compactEscaped, `sub\x1b]0;title\atext`)
+		assert.Contains(t, compactEscaped, `v1\x1b[0m`)
+
+		compactSafe := Render(untrustedCompactItems, FormatAuto, TableOptions{
+			NoColor: true,
+			Width:   6,
+			Schema:  compactSchema,
+		})
+		assert.NotContains(t, compactSafe, "\x1b")
+		assert.NotContains(t, compactSafe, "\x07")
+		for _, line := range strings.Split(strings.TrimRight(compactSafe, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(line), 6, "grapheme-truncated compact line exceeded width 6: %q", line)
+		}
+
+		// FormatAuto routes maps with cyclic slices safely to guarded tree traversal without stack overflow,
+		// and dereferences nested scalar pointers instead of printing pointer addresses.
+		cyclicArr := make([]any, 1)
+		cyclicArr[0] = cyclicArr
+		assert.NotPanics(t, func() {
+			autoCyclic := Render(map[string]any{"arr": cyclicArr, "ok": "yes"}, FormatAuto, TableOptions{
+				NoColor:   true,
+				OmitEmpty: true,
+			})
+			assert.Contains(t, autoCyclic, "ok: yes")
+			assert.NotContains(t, autoCyclic, "arr")
+
+			autoCyclicFull := Render(map[string]any{"arr": cyclicArr, "ok": "yes"}, FormatAuto, TableOptions{
+				NoColor: true,
+			})
+			assert.Contains(t, autoCyclicFull, "[cycle]")
+			assert.Contains(t, autoCyclicFull, "ok: yes")
+		})
+
+		// Self-referential maps filtered by HiddenColumns or SelectColumns treat back-references to the
+		// original unprojected root as cycles so hidden fields never leak through self/nested cycles.
+		secretSelf := map[string]any{
+			"token": "top-secret-value",
+			"name":  "gateway",
+		}
+		secretSelf["self"] = secretSelf
+		secretSelf["nested"] = map[string]any{"back": secretSelf}
+		filteredSelf := Render(secretSelf, FormatAuto, TableOptions{
+			NoColor:       true,
+			HiddenColumns: []string{"token"},
+		})
+		assert.NotContains(t, filteredSelf, "top-secret-value")
+		assert.NotContains(t, filteredSelf, "token")
+		assert.Contains(t, filteredSelf, "name: gateway")
+		assert.Contains(t, filteredSelf, "self: [cycle]")
+		assert.Contains(t, filteredSelf, "back: [cycle]")
+
+		hostVal := "cache.internal"
+		autoScalarPtrs := Render(map[string]any{
+			"endpoint": map[string]*string{"host": &hostVal},
+			"mirrors":  []*string{&hostVal},
+		}, FormatAuto, TableOptions{NoColor: true})
+		assert.Contains(t, autoScalarPtrs, "host: cache.internal")
+		assert.Contains(t, autoScalarPtrs, "mirrors: [cache.internal]")
+		assert.NotContains(t, autoScalarPtrs, "0x")
+	})
+
+	t.Run("HeaderCase options on FormatAuto and RenderTable", func(t *testing.T) {
+		sample := []any{
+			map[string]any{"createdAt": "2026-01-15", "byteSize": "12MB"},
+		}
+		hintsWithOverride := map[string]ColumnHint{
+			"byteSize": {DisplayName: "SIZE"},
+		}
+
+		// RenderTable defaults to raw headers unless HeaderCase is set.
+		rawTbl := RenderTable(sample, TableOptions{NoColor: true, Width: 80, ColumnHints: hintsWithOverride})
+		assert.Contains(t, strings.Split(rawTbl, "\n")[0], "createdAt")
+		assert.Contains(t, strings.Split(rawTbl, "\n")[0], "SIZE")
+
+		// Explicit HeaderCaseUpper on RenderTable normalizes unhinted headers to UPPER CASE.
+		upperTbl := RenderTable(sample, TableOptions{
+			NoColor:     true,
+			Width:       80,
+			ColumnHints: hintsWithOverride,
+			HeaderCase:  HeaderCaseUpper,
+		})
+		assert.Contains(t, strings.Split(upperTbl, "\n")[0], "CREATED AT")
+		assert.Contains(t, strings.Split(upperTbl, "\n")[0], "SIZE")
+
+		// FormatAuto defaults to HeaderCaseTitle and honors HeaderCaseRaw opt-out.
+		autoTitle := Render(sample, FormatAuto, TableOptions{NoColor: true, Width: 80, ColumnHints: hintsWithOverride})
+		assert.Contains(t, strings.Split(autoTitle, "\n")[0], "Created At")
+		assert.Contains(t, strings.Split(autoTitle, "\n")[0], "SIZE")
+
+		autoRaw := Render(sample, FormatAuto, TableOptions{
+			NoColor:     true,
+			Width:       80,
+			ColumnHints: hintsWithOverride,
+			HeaderCase:  HeaderCaseRaw,
+		})
+		assert.Contains(t, strings.Split(autoRaw, "\n")[0], "createdAt")
+	})
+
+	t.Run("concurrent FormatAuto across scalars, trees, elided tables, and compact lists is race-free", func(t *testing.T) {
+		schema := &DisplaySchema{
+			List: &ListDisplayConfig{
+				TitleField:    "name",
+				BadgeFields:   []string{"kind"},
+				SubtitleField: "displayName",
+			},
+		}
+		nested := map[string]any{"cfg": map[string]any{"host": "localhost"}}
+
+		var wg sync.WaitGroup
+		for i := range 16 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				nc := id%2 == 0
+				assert.Equal(t, "ok\n", Render("ok", FormatAuto, TableOptions{NoColor: nc, Bordered: true}))
+				assert.Contains(t, Render(nested, FormatAuto, TableOptions{NoColor: nc}), "host: localhost")
+				assert.NotEmpty(t, Render(rows, FormatAuto, TableOptions{
+					NoColor:     nc,
+					Width:       30 + (id%4)*25,
+					Schema:      schema,
+					ColumnHints: hints,
+				}))
+			}(i)
+		}
+		wg.Wait()
+	})
+}
+
+func TestRenderTable_AllRequiredSchemaProtectsEveryColumn(t *testing.T) {
+	schemaJSON := []byte(`{
+		"type": "array",
+		"items": {
+			"type": "object",
+			"required": ["alpha", "beta", "gamma"],
+			"properties": {
+				"alpha": {"type": "string", "maxLength": 20},
+				"beta":  {"type": "string", "maxLength": 20},
+				"gamma": {"type": "string", "maxLength": 20}
+			}
+		}
+	}`)
+	hints, ds, err := ParseSchemaWithDisplay(schemaJSON)
+	require.NoError(t, err)
+
+	rows := []any{
+		map[string]any{"alpha": "aaaaaaaaaaaaaaaaaa", "beta": "bbbbbbbbbbbbbbbbbb", "gamma": ""},
+	}
+	out := RenderTable(rows, TableOptions{
+		Width:       42,
+		NoColor:     true,
+		ColumnHints: hints,
+		Schema:      ds,
+	})
+	assert.Contains(t, out, "alpha")
+	assert.Contains(t, out, "beta")
+	assert.Contains(t, out, "gamma")
 }

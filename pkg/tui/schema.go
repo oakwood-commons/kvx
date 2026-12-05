@@ -67,6 +67,10 @@ type ColumnHint struct {
 	// Max is the optional numeric upper bound (derived from JSON Schema maximum),
 	// used by bounded semantic formats such as "bar".
 	Max *float64
+
+	// Required marks this column as schema-required so progressive width elision
+	// and empty-field suppression never drop it.
+	Required bool
 }
 
 // HasFlexColumn reports whether any visible (non-hidden) hint has Flex set.
@@ -317,7 +321,7 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 			continue
 		}
 
-		hint := ColumnHint{}
+		hint := ColumnHint{Required: requiredSet[key]}
 
 		// title → DisplayName
 		if title, ok := propMap["title"].(string); ok && title != "" {

@@ -277,3 +277,83 @@ func TestFormatAsListArrayOfObjectsWithColumnOrder(t *testing.T) {
 		t.Fatalf("expected third property to be 'age' (remaining alphabetical), got %q", firstObjLines[2])
 	}
 }
+
+func TestFormatAsList_OmitEmpty(t *testing.T) {
+	arr := []any{
+		map[string]any{
+			"emptyOnly": "",
+			"nilOnly":   nil,
+		},
+		map[string]any{
+			"name":      "http",
+			"kind":      "provider",
+			"version":   "1.2.0",
+			"expiresIn": "",
+			"flow":      nil,
+			"tags":      []string{},
+			"meta":      map[string]any{},
+			"enabled":   false,
+			"retries":   0,
+		},
+	}
+
+	out := FormatAsList(arr, ListOptions{
+		NoColor:     true,
+		ArrayStyle:  "numbered",
+		ColumnOrder: []string{"name", "kind", "version", "enabled", "retries"},
+		OmitEmpty:   true,
+	})
+
+	if strings.Contains(out, "emptyOnly") || strings.Contains(out, "nilOnly") {
+		t.Fatalf("expected completely empty item to be omitted, got:\n%s", out)
+	}
+	for _, omitted := range []string{"expiresIn", "flow", "tags", "meta"} {
+		if strings.Contains(out, omitted) {
+			t.Fatalf("expected empty field %q to be omitted, got:\n%s", omitted, out)
+		}
+	}
+	for _, kept := range []string{"  name: http", "  kind: provider", "  version: 1.2.0", "  enabled: false", "  retries: 0"} {
+		if !strings.Contains(out, kept) {
+			t.Fatalf("expected non-empty field %q in output, got:\n%s", kept, out)
+		}
+	}
+
+	nameIdx := strings.Index(out, "name: http")
+	kindIdx := strings.Index(out, "kind: provider")
+	verIdx := strings.Index(out, "version: 1.2.0")
+	if nameIdx >= kindIdx || kindIdx >= verIdx {
+		t.Fatalf("expected ColumnOrder name -> kind -> version, got:\n%s", out)
+	}
+
+	// Required empty fields remain visible under OmitEmpty.
+	reqEmpty := FormatAsList([]any{
+		map[string]any{"name": "", "optional": ""},
+	}, ListOptions{
+		NoColor:   true,
+		OmitEmpty: true,
+		ColumnHints: map[string]ColumnHint{
+			"name": {Required: true},
+		},
+	})
+	if !strings.Contains(reqEmpty, "name: ") {
+		t.Fatalf("expected required empty field 'name' to remain visible, got:\n%s", reqEmpty)
+	}
+	if strings.Contains(reqEmpty, "optional") {
+		t.Fatalf("expected optional empty field to be omitted, got:\n%s", reqEmpty)
+	}
+
+	// RequiredColumns preserves empty required fields even when no ColumnHint entry exists (e.g. boolean subschema).
+	reqNoHint := FormatAsList([]any{
+		map[string]any{"a": "", "optional": ""},
+	}, ListOptions{
+		NoColor:         true,
+		OmitEmpty:       true,
+		RequiredColumns: []string{"a"},
+	})
+	if !strings.Contains(reqNoHint, "a: ") {
+		t.Fatalf("expected RequiredColumns field 'a' to remain visible, got:\n%s", reqNoHint)
+	}
+	if strings.Contains(reqNoHint, "optional") {
+		t.Fatalf("expected optional empty field to be omitted, got:\n%s", reqNoHint)
+	}
+}
