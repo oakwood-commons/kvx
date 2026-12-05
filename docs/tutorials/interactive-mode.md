@@ -107,6 +107,17 @@ When browsing lists or tables on wide terminals, the **Master-Detail Split Pane*
 - **Manual toggle**: Press `s` in Vim mode (`Alt+s` in Emacs, `F7` in Function mode) on any array or map node (`>= 90` columns) to toggle the split preview pane on or off.
 - **Focus & vertical scrolling**: Press `Tab` / `Shift+Tab` (while search and expression inputs are closed) to move focus into the right preview pane, scroll with `j` / `k` / `Up` / `Down` / `PgUp` / `PgDn` / `g` / `G`, and press `Esc`, `h`, or `Tab` to return focus to the left list before popping navigation history.
 
+## Interactive Schema Forms and Multi-Select Pickers
+
+When launched with a JSON Schema or display schema containing `x-kvx-form` (either as a standalone form or attached to `x-kvx-list`, `x-kvx-detail`, or `x-kvx-graph` items via `r` / `Ctrl+s` in Vim, `Alt+r` / `Ctrl+s` in Emacs, or `F9` in Function mode), `kvx` renders an interactive form with live validation and a POSIX shell-safe command preview:
+
+- **Multi-select checkbox picker (`type: "array"` with `items.enum`)**:
+  - **Inline summary**: Displays currently selected items and count inline, such as `[parameters, actions] (2 selected)` or `(none)` when empty. Sensitive array fields (`writeOnly: true` or `format: "password"`) mask values on screen as `[********] (2 selected)` and in command previews as `'********'`.
+  - **Checkbox popup (`[x]` / `[ ]`)**: Press `Enter` or `Space` on the field to open the multi-select popup. Move through options with `Up` / `Down` or `Ctrl+P` / `Ctrl+N` (plus `k` / `j` in Vim mode when 5 or fewer options are shown), toggle checkboxes with `Space`, `Tab`, or `Ctrl+Space`, press `Enter` to confirm, or press `Esc` (`Ctrl+G` in Emacs) to cancel and restore the pre-popup selection. Pressing `Ctrl+U` on the inline field clears all selected items.
+  - **Type-to-filter (`> 5` options)**: When `items.enum` has more than 5 choices, the popup includes an active filter input. Type to narrow options, press `Space` (or `Tab` / `Ctrl+Space` when filtering option labels that contain spaces) to toggle highlighted checkboxes, and press `Ctrl+U` to clear the filter text.
+  - **Constraints and typed output**: Pre-selects `default` array items, validates `required`, `minItems`, `maxItems`, and `uniqueItems`, preserves typed slices (`[]string`, `[]int`, `[]float64`, `[]bool`) in `FormResult.Values`, and formats comma-joined flags (`--features parameters,actions`), `key=value` pairs, or JSON arrays in the live command builder.
+- **Free-form arrays (`type: "array"` without `items.enum`)**: Retain the single-line comma-separated text input widget (`item1, item2`) with `minItems`, `maxItems`, and `uniqueItems` validation.
+
 ## Scripted Snapshots (`--snapshot` and `--press`)
 
 Combine `--snapshot` with `--press` to drive reproducible multi-step TUI interactions in scripts, tests, and documentation pipelines:

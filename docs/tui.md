@@ -106,6 +106,16 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | `--exit-code` | Exit `1` when changes exist (`Added + Modified + Removed > 0`), `0` when identical, `2` on error |
 | `-i` / `--snapshot` / `--press` | Launch or snapshot the side-by-side `Before \| After` diff TUI (`c` / `Alt+c` / `F8` cycles change kinds) |
 
+## Smart Auto Output (`tui.FormatAuto` & `tui.RenderTable`)
+
+When embedding `tui.Render(node, tui.FormatAuto, opts)` or `tui.RenderTable(node, opts)` in Go host CLIs (and in `kvx diff` expression output), `kvx` adapts static output to the data shape, optional schema, and terminal width:
+
+- **Scalars & scalar slices**: Strings, numbers, booleans, `nil`, `fmt.Stringer` values, and slices/arrays of scalars emit bare plain text in `FormatAuto` (one line per value; empty string for empty slices) with no borders or `(value)` headers. Explicit `tui.FormatTable` retains `RenderTable` framing.
+- **Schema views**: Collections matching `x-kvx-graph` render as phased DAGs (`FormatGraph`), and single objects with `x-kvx-detail` render as unclipped cards (`FormatCard`).
+- **Nested maps -> tree**: String-keyed maps (without `x-kvx-detail` or `x-kvx-graph`) whose non-hidden values include child string-keyed maps or non-empty slices of maps automatically render via `FormatTree`. Setting `OmitEmpty: true` on `TableOptions`, `TreeOptions`, or `ListOptions` suppresses empty (`""`, `nil`, `[]`, `{}`) entries while preserving `false` and `0`. Flat scalar maps remain compact 2-column `KEY | VALUE` tables.
+- **Header normalization & priority column elision**: Columnar tables in `FormatAuto` humanize unhinted property headers to Title Case (`HeaderCaseTitle`; configurable on `TableOptions.HeaderCase` as `raw`, `title`, `upper`, or `lower`, with `RenderTable` defaulting to `raw`). In `ColumnarModeAuto` when priority hints are present and a table exceeds terminal width, `RenderTable` progressively drops the lowest-`Priority` optional columns (keeping at least 2 visible columns and never dropping `SelectColumns`, `RequiredColumns`, or schema-required fields) before falling back.
+- **Narrow-terminal fallback**: When fewer than 2 columns fit readably, `RenderTable` renders compact `x-kvx-list` items (`titleField`, `badgeFields`, `subtitleField`, `secondaryFields`) if `Schema.List` is configured; otherwise it falls back to `RenderList` preserving `ColumnOrder` and `RequiredColumns` while omitting empty (`""`, `nil`, `[]`, `{}`) optional fields.
+
 ## Schema-Driven Column Hints & Extensions
 
 `--schema` derives table `ColumnHint` settings from standard JSON Schema keywords (`title`, `maxLength`, `enum`, `format`, `type`, `deprecated`, `required`, plus automatic `Flex` sizing for unconstrained columns) and activates rich TUI views when `x-kvx-*` vendor extensions are present:

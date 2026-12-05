@@ -9,7 +9,7 @@ With `--schema <path>` on the CLI or `tui.ParseSchemaWithDisplay` in Go, a singl
 
 ## Part 1: Standard JSON Schema Column Hints
 
-Even without vendor extensions, `kvx` reads standard JSON Schema keywords from `properties` (for objects) or `items.properties` (for arrays of objects) to format columnar tables:
+Even without view-level extensions, `kvx` reads standard JSON Schema keywords and property-level `x-kvx-*` hints from `properties` (for objects) or `items.properties` (for arrays of objects) to format columnar tables:
 
 | JSON Schema Keyword | `ColumnHint` Effect |
 |---------------------|---------------------|
@@ -21,7 +21,11 @@ Even without vendor extensions, `kvx` reads standard JSON Schema keywords from `
 | `deprecated: true` | Hides the column (`Hidden: true`) |
 | `required` | Boosts column shrink-resistance priority (`+10`) when terminal space is tight |
 | Unconstrained width (`MaxWidth == 0`) | Marks visible unconstrained columns without `x-kvx-format` as `Flex: true` so bordered tables expand to fill available width |
-| `x-kvx-format` | Applies semantic cell formatting: `"status"` (theme status coloring), `"bar"` (bounded meter bar using `minimum` and `maximum`), `"duration"`, or `"relative-time"` |
+| `x-kvx-header` | Overrides the column header label (`DisplayName`), taking precedence over `title` |
+| `x-kvx-maxWidth` | Explicitly caps column width in characters (`MaxWidth`, floored at the header width) and disables auto-`Flex` |
+| `x-kvx-visible` | Explicitly shows (`true`, even when `deprecated: true`) or hides (`false`, setting `Hidden: true` and `Flex: false`) the column |
+| `x-kvx-priority` | Explicitly sets column ordering and shrink-resistance priority (`Priority`, integer; negative values shrink first), overriding derived `required` / declaration-order priority |
+| `x-kvx-format` | Applies semantic cell formatting: `"status"` (theme status coloring), `"bar"` (bounded meter bar using `minimum` and `maximum`), `"duration"`, `"relative-time"`, or `"bytes"` (SI base-1000 byte sizes, right-aligned by default) |
 
 Sparse object arrays (including `omitempty` fields omitted on individual rows or `{}` at index `0`) automatically compute the deterministic union of keys (`SelectColumns` / `ColumnOrder` first, then schema priority, then alphabetical) and render empty cells for missing optional properties. In schemaless `auto` mode, completely disjoint map bags with zero shared keys still avoid runaway sparse columns.
 
@@ -35,6 +39,23 @@ Annotating a property in `properties` or `items.properties` with `x-kvx-format` 
 | `"bar"` | Renders an inline meter bar clamped to `[minimum, maximum]` (ASCII `#`/`-` percentage bar under `--no-color`; falls back to the plain formatted number when bounds are absent or `maximum <= minimum`) |
 | `"duration"` | Formats Go durations (`90s`, `250ms`), ISO-8601 durations (`PT1H30M`), or numeric seconds into compact human-readable durations, passing already-formatted text through unchanged |
 | `"relative-time"` | Formats RFC 3339 / ISO timestamps as relative strings (`5m ago`, `2d ago`, `in 10m`), passing unparseable or pre-formatted strings through unchanged |
+| `"bytes"` | Formats non-negative numeric byte counts using SI base-1000 units (`0 B`, `932 B`, `1.5 KB`, `2.5 MB`, `1.2 GB`, `1.0 TB`) and right-aligns the column by default while keeping underlying JSON/YAML/CEL values numeric; negative or non-numeric values pass through unchanged |
+
+Example property-level hints on an array schema:
+
+```json
+{
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "name": { "type": "string", "x-kvx-header": "ARTIFACT", "x-kvx-maxWidth": 28, "x-kvx-priority": 20 },
+      "sizeBytes": { "type": "integer", "x-kvx-header": "SIZE", "x-kvx-format": "bytes", "x-kvx-priority": 30 },
+      "internalPath": { "type": "string", "x-kvx-visible": false }
+    }
+  }
+}
+```
 
 Run with a schema on the CLI:
 

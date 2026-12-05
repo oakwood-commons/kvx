@@ -10,6 +10,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/oakwood-commons/kvx/internal/ui"
 )
 
@@ -18,29 +19,30 @@ import (
 // using [ParseSchema].
 type ColumnHint struct {
 	// MaxWidth caps the column width (in characters).
-	// Derived from JSON Schema maxLength, format, or enum values.
+	// Derived from JSON Schema maxLength, format, enum values, or x-kvx-maxWidth.
 	// 0 means no cap (use natural width).
 	MaxWidth int
 
-	// Priority controls column importance during width allocation.
+	// Priority controls column importance during width allocation and default ordering.
 	// Higher values = more important; columns with higher priority resist
 	// shrinking when the table exceeds available width.
-	// Derived from JSON Schema required membership and property declaration order.
+	// Derived from JSON Schema required membership and property declaration order,
+	// or overridden via x-kvx-priority.
 	// 0 is the default; negative values are valid (lower priority).
 	Priority int
 
 	// DisplayName overrides the column header text.
-	// Derived from JSON Schema title.
+	// Derived from JSON Schema title or overridden via x-kvx-header.
 	// Empty string means use the original field name.
 	DisplayName string
 
 	// Align controls text alignment within the column.
-	// "right" for numeric columns, "left" (default) for everything else.
-	// Derived from JSON Schema type (integer/number → right).
+	// "right" for numeric and byte-formatted columns, "left" (default) for everything else.
+	// Derived from JSON Schema type (integer/number → right) or x-kvx-format ("bytes" → right).
 	Align string
 
 	// Hidden omits this column from output entirely.
-	// Derived from JSON Schema deprecated: true.
+	// Derived from JSON Schema deprecated: true or overridden via x-kvx-visible.
 	// Merges with the existing HiddenColumns mechanism.
 	Hidden bool
 
@@ -49,12 +51,13 @@ type ColumnHint struct {
 	// tables fill the full terminal width instead of shrinking to content.
 	// MaxWidth acts as a minimum guarantee during initial sizing, not a
 	// cap on expansion.
-	// Derived from JSON Schema when a property has no maxLength, enum,
-	// or format constraint (i.e. MaxWidth == 0). Can also be set manually.
+	// Derived from JSON Schema when a visible property has no maxLength, enum,
+	// format, x-kvx-maxWidth, or x-kvx-format constraint (i.e. MaxWidth == 0 and Format == "").
+	// Can also be set manually.
 	Flex bool
 
 	// Format selects semantic cell formatting ("status", "bar", "duration",
-	// or "relative-time"). Derived from JSON Schema x-kvx-format.
+	// "relative-time", or "bytes"). Derived from JSON Schema x-kvx-format.
 	Format string
 
 	// Min is the optional numeric lower bound (derived from JSON Schema minimum),
@@ -64,6 +67,10 @@ type ColumnHint struct {
 	// Max is the optional numeric upper bound (derived from JSON Schema maximum),
 	// used by bounded semantic formats such as "bar".
 	Max *float64
+
+	// Required marks this column as schema-required so progressive width elision
+	// and empty-field suppression never drop it.
+	Required bool
 }
 
 // HasFlexColumn reports whether any visible (non-hidden) hint has Flex set.
@@ -80,16 +87,18 @@ func HasFlexColumn(hints map[string]ColumnHint) bool {
 
 // ParseSchema extracts [ColumnHint] values from a standard JSON Schema document.
 // It reads the schema's properties (for objects) or items.properties (for arrays
-// of objects) and derives display hints from standard JSON Schema fields:
+// of objects) and derives display hints from standard JSON Schema fields and
+// property-level x-kvx-* vendor extensions:
 //
-//   - title → DisplayName
-//   - maxLength → MaxWidth
+//   - title → DisplayName (overridden by x-kvx-header)
+//   - maxLength → MaxWidth (overridden by x-kvx-maxWidth)
 //   - enum → MaxWidth (longest enum value length)
 //   - format (date, date-time, uuid, uri, email, ipv4, ipv6) → MaxWidth
 //   - type (integer, number) → Align "right"
-//   - deprecated: true → Hidden
+//   - deprecated: true → Hidden (overridden by x-kvx-visible)
 //   - required array → Priority boost (+10 for required properties)
-//   - Property declaration order → Priority tiebreaker (first declared = highest)
+//   - Property declaration order → Priority tiebreaker (overridden by x-kvx-priority)
+//   - x-kvx-format → Format ("bytes" also defaults Align to "right")
 //
 // The schemaJSON must be valid JSON. Returns a map keyed by property name.
 func ParseSchema(schemaJSON []byte) (map[string]ColumnHint, error) {
@@ -120,17 +129,13 @@ func ParseSchemaWithDisplay(schemaJSON []byte) (map[string]ColumnHint, *DisplayS
 	}
 	if ds != nil {
 		if ds.Graph != nil {
+			isWrappedGraph := strings.TrimSpace(ds.Graph.NodesField) != "" || hasImplicitGraphWrapper(raw)
 			if nodeSub := findGraphNodeSubschema(raw, ds.Graph); nodeSub != nil {
-				if subHints, subErr := parseSchemaObject(nodeSub); subErr == nil && len(subHints) > 0 {
-					if hints == nil {
-						hints = make(map[string]ColumnHint, len(subHints))
-					}
-					for k, h := range subHints {
-						if _, exists := hints[k]; !exists {
-							hints[k] = h
-						}
-					}
+				if subHints, subErr := parseSchemaObject(nodeSub); subErr == nil {
+					hints = subHints
 				}
+			} else if isWrappedGraph {
+				hints = nil
 			}
 		}
 		if err := validateDisplaySchema(ds); err != nil {
@@ -138,9 +143,68 @@ func ParseSchemaWithDisplay(schemaJSON []byte) (map[string]ColumnHint, *DisplayS
 		}
 		if len(hints) > 0 {
 			ds.ColumnHints = toFormatterHints(hints)
+			pruneHiddenSchemaViewFields(ds, hints)
 		}
 	}
 	return hints, ds, nil
+}
+
+// pruneHiddenSchemaViewFields omits optional list/graph display fields marked
+// hidden via property-level ColumnHint (e.g. x-kvx-visible: false or deprecated: true)
+// so card-list and graph views match table and detail-card visibility.
+func pruneHiddenSchemaViewFields(ds *DisplaySchema, hints map[string]ColumnHint) {
+	if ds == nil || len(hints) == 0 {
+		return
+	}
+	if ds.List != nil {
+		if f := strings.TrimSpace(ds.List.SubtitleField); f != "" && hints[f].Hidden {
+			ds.List.SubtitleField = ""
+		}
+		if len(ds.List.BadgeFields) > 0 {
+			visible := make([]string, 0, len(ds.List.BadgeFields))
+			for _, f := range ds.List.BadgeFields {
+				if tf := strings.TrimSpace(f); tf == "" || !hints[tf].Hidden {
+					visible = append(visible, f)
+				}
+			}
+			ds.List.BadgeFields = visible
+		}
+		if len(ds.List.SecondaryFields) > 0 {
+			visible := make([]string, 0, len(ds.List.SecondaryFields))
+			for _, f := range ds.List.SecondaryFields {
+				if tf := strings.TrimSpace(f); tf == "" || !hints[tf].Hidden {
+					visible = append(visible, f)
+				}
+			}
+			ds.List.SecondaryFields = visible
+		}
+	}
+	if ds.Graph != nil {
+		if f := strings.TrimSpace(ds.Graph.SubtitleField); f != "" && hints[f].Hidden {
+			ds.Graph.SubtitleField = ""
+		}
+		if f := strings.TrimSpace(ds.Graph.StatusField); f != "" && hints[f].Hidden {
+			ds.Graph.StatusField = ""
+		}
+	}
+}
+
+func hasImplicitGraphWrapper(raw map[string]any) bool {
+	props, ok := raw["properties"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for _, wk := range []string{"nodes", "actions", "actionPlan"} {
+		if cand, ok := props[wk].(map[string]any); ok {
+			if _, hasItems := cand["items"].(map[string]any); hasItems {
+				return true
+			}
+			if _, hasAdd := cand["additionalProperties"].(map[string]any); hasAdd {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // findGraphNodeSubschema locates the item/entry object subschema for x-kvx-graph
@@ -206,6 +270,7 @@ func findGraphNodeSubschema(raw map[string]any, gc *GraphDisplayConfig) map[stri
 				return sub
 			}
 		}
+		return nil
 	}
 
 	if props, ok := raw["properties"].(map[string]any); ok {
@@ -256,7 +321,7 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 			continue
 		}
 
-		hint := ColumnHint{}
+		hint := ColumnHint{Required: requiredSet[key]}
 
 		// title → DisplayName
 		if title, ok := propMap["title"].(string); ok && title != "" {
@@ -301,12 +366,15 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 		}
 
 		// x-kvx-format → Format; minimum/maximum → Min/Max.
-		// Semantic formats ("bar", "status", "duration", "relative-time") expand or
-		// rewrite raw values at render time, so raw maxLength/enum/format caps do
-		// not reflect the rendered cell width.
+		// Semantic formats ("bar", "status", "duration", "relative-time", "bytes")
+		// expand or rewrite raw values at render time, so raw maxLength/enum/format
+		// caps do not reflect the rendered cell width.
 		if xf, ok := propMap["x-kvx-format"].(string); ok && xf != "" {
 			hint.Format = xf
 			hint.MaxWidth = 0
+			if xf == formatter.SemanticFormatBytes && hint.Align == "" {
+				hint.Align = "right"
+			}
 		}
 		if minVal, ok := toFloat64(propMap["minimum"]); ok {
 			v := minVal
@@ -317,9 +385,31 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 			hint.Max = &v
 		}
 
+		// Priority: required fields get a boost of +10,
+		// then ordered by declaration (first property = highest base priority).
+		basePriority := numProps - i // first property gets highest base
+		if requiredSet[key] {
+			basePriority += 10
+		}
+		hint.Priority = basePriority
+
+		// Property-level x-kvx-* vendor extensions override standard JSON Schema defaults.
+		if xh, ok := propMap["x-kvx-header"].(string); ok && xh != "" {
+			hint.DisplayName = xh
+		}
+		if mw, ok := toInt(propMap["x-kvx-maxWidth"]); ok && mw > 0 {
+			hint.MaxWidth = mw
+		}
+		if vis, ok := propMap["x-kvx-visible"].(bool); ok {
+			hint.Hidden = !vis
+		}
+		if pri, ok := toInt(propMap["x-kvx-priority"]); ok {
+			hint.Priority = pri
+		}
+
 		// Ensure MaxWidth is at least as wide as the display header so the
 		// column title is not truncated by a width cap derived from data
-		// (e.g. enum values shorter than the header text).
+		// or x-kvx-maxWidth.
 		if hint.MaxWidth > 0 {
 			header := key
 			if hint.DisplayName != "" {
@@ -330,16 +420,8 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 			}
 		}
 
-		// Priority: required fields get a boost of +10,
-		// then ordered by declaration (first property = highest base priority).
-		basePriority := numProps - i // first property gets highest base
-		if requiredSet[key] {
-			basePriority += 10
-		}
-		hint.Priority = basePriority
-
-		// Columns without a MaxWidth constraint (no maxLength, enum, or
-		// format cap) and without a compact semantic format are natural flex
+		// Columns without a MaxWidth constraint (no maxLength, enum, format, or
+		// x-kvx-maxWidth cap) and without a compact semantic format are natural flex
 		// candidates — they have unbounded content that should absorb
 		// remaining terminal width.
 		// Hidden columns are excluded — they are never rendered and should

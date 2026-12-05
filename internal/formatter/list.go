@@ -1,6 +1,7 @@
 package formatter
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -8,12 +9,14 @@ import (
 
 // ListOptions controls list output formatting.
 type ListOptions struct {
-	NoColor       bool                  // disable color output
-	ArrayStyle    string                // array index style: index, numbered, bullet, none
-	HiddenColumns []string              // columns to exclude from output
-	ColumnOrder   []string              // preferred key display order; unlisted keys appended alphabetically
-	SelectColumns []string              // when non-empty, project only these keys in order
-	ColumnHints   map[string]ColumnHint // optional per-field display/semantic formatting hints
+	NoColor         bool                  // disable color output
+	ArrayStyle      string                // array index style: index, numbered, bullet, none
+	HiddenColumns   []string              // columns to exclude from output
+	ColumnOrder     []string              // preferred key display order; unlisted keys appended alphabetically
+	SelectColumns   []string              // when non-empty, project only these keys in order
+	RequiredColumns []string              // explicit required fields preserved under OmitEmpty even without ColumnHints
+	ColumnHints     map[string]ColumnHint // optional per-field display/semantic formatting hints
+	OmitEmpty       bool                  // omit nil, "", empty map, and empty slice/array fields
 }
 
 // FormatAsList renders data in a vertical list format.
@@ -108,13 +111,26 @@ func formatArrayAsList(arr []interface{}, opts ListOptions, styles RenderStyles)
 
 	if isHomogeneousObjects {
 		// Array of objects: show each with index header and indented properties
+		emitted := 0
 		for i, elem := range arr {
-			if i > 0 {
+			headerStr := FormatArrayIndex(i, opts.ArrayStyle)
+			indent := "  "
+			if headerStr == "" {
+				indent = ""
+			}
+			var props string
+			if m, ok := toObjectMap(elem); ok {
+				props = formatMapAsListWithOptions(m, indent, opts, styles)
+			}
+			if opts.OmitEmpty && props == "" {
+				continue
+			}
+			if emitted > 0 {
 				b.WriteString("\n")
 			}
+			emitted++
 
 			// Header for this element (skip if style is "none")
-			headerStr := FormatArrayIndex(i, opts.ArrayStyle)
 			if headerStr != "" {
 				if !opts.NoColor {
 					headerStr = styles.Header.Render(headerStr)
@@ -122,15 +138,7 @@ func formatArrayAsList(arr []interface{}, opts ListOptions, styles RenderStyles)
 				b.WriteString(headerStr)
 				b.WriteString("\n")
 			}
-
-			// Indented properties (only indent when there's a visible header)
-			indent := "  "
-			if headerStr == "" {
-				indent = ""
-			}
-			if m, ok := toObjectMap(elem); ok {
-				b.WriteString(formatMapAsListWithOptions(m, indent, opts, styles))
-			}
+			b.WriteString(props)
 		}
 	} else {
 		// Array of scalars or mixed types: print each on its own line (same as table)
@@ -165,7 +173,7 @@ func formatMapAsListWithOptions(m map[string]interface{}, indent string, opts Li
 			break
 		}
 	}
-	if hasHiddenCols || hasSelectCols || hasHiddenHints {
+	if hasHiddenCols || hasSelectCols || hasHiddenHints || opts.OmitEmpty {
 		hidden := make(map[string]bool, len(opts.HiddenColumns))
 		for _, col := range opts.HiddenColumns {
 			hidden[col] = true
@@ -182,12 +190,22 @@ func formatMapAsListWithOptions(m map[string]interface{}, indent string, opts Li
 				selectSet[col] = true
 			}
 		}
+		var requiredSet map[string]bool
+		if len(opts.RequiredColumns) > 0 {
+			requiredSet = make(map[string]bool, len(opts.RequiredColumns))
+			for _, col := range opts.RequiredColumns {
+				requiredSet[col] = true
+			}
+		}
 		filtered := make([]string, 0, len(keys))
 		for _, k := range keys {
 			if hidden[k] {
 				continue
 			}
 			if hasSelectCols && !selectSet[k] {
+				continue
+			}
+			if opts.OmitEmpty && !styles.ColumnHints[k].Required && !requiredSet[k] && isEmptyListFieldValue(m[k]) {
 				continue
 			}
 			filtered = append(filtered, k)
@@ -237,6 +255,28 @@ func isObjectType(v interface{}) bool {
 	return ok
 }
 
+func isEmptyListFieldValue(v any) bool {
+	if v == nil {
+		return true
+	}
+	if s, ok := v.(string); ok {
+		return s == ""
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return true
+		}
+		rv = rv.Elem()
+	}
+	switch rv.Kind() { //nolint:exhaustive // only strings and containers can be empty
+	case reflect.String, reflect.Slice, reflect.Array, reflect.Map:
+		return rv.Len() == 0
+	default:
+		return false
+	}
+}
+
 func toObjectMap(v interface{}) (map[string]interface{}, bool) {
 	if v == nil {
 		return nil, false
@@ -245,8 +285,25 @@ func toObjectMap(v interface{}) (map[string]interface{}, bool) {
 		return m, true
 	}
 	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil, false
+		}
+		if rv.Kind() == reflect.Pointer {
+			if _, ok := rv.Interface().(fmt.Stringer); ok {
+				return nil, false
+			}
+		}
+		rv = rv.Elem()
+	}
+	if _, ok := rv.Interface().(fmt.Stringer); ok {
+		return nil, false
+	}
 	if rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
 		return nil, false
+	}
+	if m, ok := rv.Interface().(map[string]interface{}); ok {
+		return m, true
 	}
 	out := make(map[string]interface{}, rv.Len())
 	for _, k := range rv.MapKeys() {

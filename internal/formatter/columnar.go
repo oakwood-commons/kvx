@@ -2,6 +2,7 @@ package formatter
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -310,6 +311,10 @@ type ColumnarOptions struct {
 	// ColumnHints provides per-column display hints for width, priority, and alignment.
 	// Keys are the original field names (before any display name remapping).
 	ColumnHints map[string]ColumnHint
+
+	// HeaderCase controls how column headers without an explicit DisplayName are
+	// formatted: "raw" (default), "title", "upper", or "lower".
+	HeaderCase string
 }
 
 // RenderColumnarTable renders data as a multi-column table with field names as headers.
@@ -338,6 +343,9 @@ func RenderColumnarTableWith(columns []string, rows [][]string, opts ColumnarOpt
 	visibleCols, rawVisibleRows := filterColumns(columns, rows, opts.HiddenColumns)
 	if len(visibleCols) == 0 {
 		return ""
+	}
+	if opts.HeaderCase != "" {
+		opts.ColumnHints = ApplyHeaderCaseHints(visibleCols, opts.ColumnHints, opts.HeaderCase)
 	}
 	visibleRows := formatRowsWithHints(visibleCols, rawVisibleRows, opts.ColumnHints, opts.NoColor)
 
@@ -522,7 +530,7 @@ func calculateColumnWidths(columns []string, rows [][]string, availableWidth int
 
 	// Only apply constraints if we exceed available space
 	if totalNeeded > usableWidth && usableWidth > 0 {
-		if len(hints) > 0 {
+		if hasPrioritySlice(hints) {
 			// Priority-based shrinking: shrink lowest-priority columns first
 			widths = shrinkByPriority(widths, usableWidth, hints)
 		} else {
@@ -578,8 +586,24 @@ func distributeSurplus(widths []int, flexIdxs []int, surplus int) {
 // Hidden columns are excluded because they are never rendered and should not
 // influence table width decisions.
 func HasFlexColumn(hints map[string]ColumnHint) bool {
-	for _, h := range hints {
-		if h.Flex && !h.Hidden {
+	return HasVisibleFlexColumn(hints, nil)
+}
+
+// HasVisibleFlexColumn reports whether any column in hints that is neither
+// marked Hidden nor listed in hiddenColumns has Flex set.
+func HasVisibleFlexColumn(hints map[string]ColumnHint, hiddenColumns []string) bool {
+	if len(hints) == 0 {
+		return false
+	}
+	var hiddenSet map[string]bool
+	if len(hiddenColumns) > 0 {
+		hiddenSet = make(map[string]bool, len(hiddenColumns))
+		for _, col := range hiddenColumns {
+			hiddenSet[col] = true
+		}
+	}
+	for name, h := range hints {
+		if h.Flex && !h.Hidden && !hiddenSet[name] {
 			return true
 		}
 	}
@@ -717,6 +741,36 @@ func resolveHints(visibleCols []string, opts ColumnarOptions) []ColumnHint {
 	return result
 }
 
+func hasPrioritySlice(hints []ColumnHint) bool {
+	for _, h := range hints {
+		if h.Priority != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// HasPriorityHints reports whether any visible column (not marked Hidden and
+// not listed in hiddenColumns) has a non-zero Priority hint.
+func HasPriorityHints(hints map[string]ColumnHint, hiddenColumns []string) bool {
+	if len(hints) == 0 {
+		return false
+	}
+	var hiddenSet map[string]bool
+	if len(hiddenColumns) > 0 {
+		hiddenSet = make(map[string]bool, len(hiddenColumns))
+		for _, col := range hiddenColumns {
+			hiddenSet[col] = true
+		}
+	}
+	for name, h := range hints {
+		if h.Priority != 0 && !h.Hidden && !hiddenSet[name] {
+			return true
+		}
+	}
+	return false
+}
+
 // shrinkByPriority reduces column widths to fit within usableWidth by shrinking
 // lowest-priority columns first. Higher Priority values mean the column is more
 // important and will be shrunk last.
@@ -744,8 +798,11 @@ func shrinkByPriority(widths []int, usableWidth int, hints []ColumnHint) []int {
 		}
 		cols[i] = colPri{idx: i, priority: pri}
 	}
-	sort.Slice(cols, func(a, b int) bool {
-		return cols[a].priority < cols[b].priority
+	sort.SliceStable(cols, func(a, b int) bool {
+		if cols[a].priority != cols[b].priority {
+			return cols[a].priority < cols[b].priority
+		}
+		return cols[a].idx > cols[b].idx
 	})
 
 	// Shrink columns starting from lowest priority
@@ -903,8 +960,10 @@ const minReadableWidth = 8
 
 // IsColumnarReadableOpts configures the readability check to match the renderer.
 type IsColumnarReadableOpts struct {
-	HiddenColumns  []string // columns to exclude (same as ColumnarOptions.HiddenColumns)
-	RowNumberStyle string   // "none" means no row number column; otherwise accounts for its width
+	HiddenColumns    []string // columns to exclude (same as ColumnarOptions.HiddenColumns)
+	RowNumberStyle   string   // "none" means no row number column; otherwise accounts for its width
+	ProtectedColumns []string // columns that must never be dropped during elision (e.g. SelectColumns)
+	MinKeepColumns   int      // minimum visible columns to keep when eliding (defaults to 2 when <= 0)
 }
 
 // IsColumnarReadable checks whether a columnar table can be rendered readably
@@ -946,7 +1005,11 @@ func IsColumnarReadable(columns []string, rows [][]string, availableWidth int, h
 		effectiveWidth -= sepWidth
 	}
 
-	if effectiveWidth < minReadableWidth {
+	totalSeps := 0
+	if len(visibleCols) > 1 {
+		totalSeps = (len(visibleCols) - 1) * sepWidth
+	}
+	if effectiveWidth < minReadableWidth || effectiveWidth-totalSeps <= 0 {
 		return false
 	}
 
@@ -1007,7 +1070,8 @@ func IsColumnarReadable(columns []string, rows [][]string, availableWidth int, h
 		if len(hintSlice) > i && hintSlice[i].Flex {
 			continue
 		}
-		if naturalWidths[i] >= minReadableWidth && w < minReadableWidth {
+		minNeeded := min(naturalWidths[i], minReadableWidth)
+		if w < minNeeded {
 			return false
 		}
 	}
@@ -1018,19 +1082,31 @@ func IsColumnarReadable(columns []string, rows [][]string, availableWidth int, h
 // ColumnsToDropForReadability returns the names of columns that should be
 // hidden (dropped) so the remaining table is readable at the given width.
 // It drops columns one at a time, starting with the lowest priority, until
-// the table becomes readable. It never drops below minKeepColumns visible
-// columns. If the table is already readable, it returns nil.
+// the table becomes readable. It never drops below MinKeepColumns (default 2)
+// visible columns and never drops columns listed in opts.ProtectedColumns.
+// If the table is already readable or cannot be made readable, it returns nil.
 func ColumnsToDropForReadability(columns []string, rows [][]string, availableWidth int, hints map[string]ColumnHint, opts IsColumnarReadableOpts) []string {
 	if IsColumnarReadable(columns, rows, availableWidth, hints, opts) {
 		return nil
 	}
 
-	const minKeepColumns = 1
+	minKeepColumns := opts.MinKeepColumns
+	if minKeepColumns <= 0 {
+		minKeepColumns = 2
+	}
 
 	// Filter out already-hidden columns to get visible set
 	visibleCols, _ := filterColumns(columns, rows, opts.HiddenColumns)
 	if len(visibleCols) <= minKeepColumns {
 		return nil
+	}
+
+	var protected map[string]bool
+	if len(opts.ProtectedColumns) > 0 {
+		protected = make(map[string]bool, len(opts.ProtectedColumns))
+		for _, col := range opts.ProtectedColumns {
+			protected[col] = true
+		}
 	}
 
 	// Build priority-sorted list of droppable columns (lowest priority first).
@@ -1041,13 +1117,22 @@ func ColumnsToDropForReadability(columns []string, rows [][]string, availableWid
 		priority int
 		index    int
 	}
-	droppable := make([]colPri, len(visibleCols))
+	droppable := make([]colPri, 0, len(visibleCols))
 	for i, col := range visibleCols {
+		if protected[col] {
+			continue
+		}
 		pri := 0
 		if h, ok := hints[col]; ok {
+			if h.Required {
+				continue
+			}
 			pri = h.Priority
 		}
-		droppable[i] = colPri{name: col, priority: pri, index: i}
+		droppable = append(droppable, colPri{name: col, priority: pri, index: i})
+	}
+	if len(droppable) == 0 {
+		return nil
 	}
 	sort.SliceStable(droppable, func(a, b int) bool {
 		if droppable[a].priority != droppable[b].priority {
@@ -1058,8 +1143,8 @@ func ColumnsToDropForReadability(columns []string, rows [][]string, availableWid
 	})
 
 	// Iteratively drop lowest-priority columns until readable
-	var toDrop []string
-	hidden := append([]string{}, opts.HiddenColumns...)
+	toDrop := make([]string, 0, len(droppable))
+	hidden := slices.Clone(opts.HiddenColumns)
 
 	for _, cp := range droppable {
 		if len(visibleCols)-len(toDrop) <= minKeepColumns {
