@@ -23,9 +23,10 @@ func TestCLI_FormStandaloneSnapshotInteractiveAndNonInteractive(t *testing.T) {
 			"--no-color",
 			"--width", "100",
 			"--height", "28",
-			"--press", "checkout-api<Tab><Right><Tab>5<Tab><Space><Tab>web, api<Tab>my-secret-key",
+			"--press", "checkout-api<Tab><Right><Tab>5<Tab><Space><Tab><Enter><Space><Down><Space><Enter><Tab>my-secret-key",
 		})
 		assert.Contains(t, out, "Deploy Workload")
+		assert.Contains(t, out, "[web, api] (2 selected)")
 		assert.Contains(t, out, "acme-cli deploy --service checkout-api")
 		assert.Contains(t, out, "--environment staging")
 		assert.Contains(t, out, "--replicas 5")

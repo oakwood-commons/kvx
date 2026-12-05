@@ -433,9 +433,26 @@ func parseFormPropertySchema(name string, propMap map[string]any, required bool)
 		}
 		fs.MaxItems = &n
 	}
+	if v, exists := propMap["uniqueItems"]; exists && v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			return fs, fmt.Errorf("display schema: property %q uniqueItems must be a boolean, got %T", name, v)
+		}
+		fs.UniqueItems = b
+	}
+	if v, exists := propMap["itemsType"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return fs, fmt.Errorf("display schema: property %q itemsType must be a string, got %T", name, v)
+		}
+		fs.ItemsType = s
+	}
 	if itemsMap, ok := propMap["items"].(map[string]any); ok {
+		if itemType := extractSchemaPropertyType(itemsMap); itemType != "" {
+			fs.ItemsType = itemType
+		}
 		if itemsEnum, exists := itemsMap["enum"]; exists && itemsEnum != nil {
-			fs.ItemsEnum = extractEnumStrings(itemsEnum)
+			fs.ItemsEnum, fs.itemsEnumRaw = extractEnumStringsAndRaw(itemsEnum)
 		}
 		if itemWriteOnly, ok := itemsMap["writeOnly"].(bool); ok && itemWriteOnly {
 			fs.WriteOnly = true
@@ -447,11 +464,14 @@ func parseFormPropertySchema(name string, propMap map[string]any, required bool)
 			}
 		}
 	} else if itemsEnum, exists := propMap["itemsEnum"]; exists && itemsEnum != nil {
-		fs.ItemsEnum = extractEnumStrings(itemsEnum)
+		fs.ItemsEnum, fs.itemsEnumRaw = extractEnumStringsAndRaw(itemsEnum)
+	}
+	if fs.ItemsType == "" && len(fs.itemsEnumRaw) > 0 {
+		fs.ItemsType = inferItemsEnumType(fs.itemsEnumRaw)
 	}
 
 	if fs.Type == "" {
-		if propMap["items"] != nil || len(fs.ItemsEnum) > 0 || fs.MinItems != nil || fs.MaxItems != nil {
+		if propMap["items"] != nil || len(fs.ItemsEnum) > 0 || fs.MinItems != nil || fs.MaxItems != nil || fs.UniqueItems {
 			fs.Type = "array"
 		} else {
 			fs.Type = "string"
@@ -575,22 +595,126 @@ func parseSchemaStringSlice(v any) ([]string, bool) {
 }
 
 func extractEnumStrings(v any) []string {
+	strs, _ := extractEnumStringsAndRaw(v)
+	return strs
+}
+
+func extractEnumStringsAndRaw(v any) ([]string, []any) {
 	switch arr := v.(type) {
 	case []string:
 		out := make([]string, len(arr))
 		copy(out, arr)
-		return out
+		raw := make([]any, len(arr))
+		for i, s := range arr {
+			raw[i] = s
+		}
+		return out, raw
+	case []int:
+		out := make([]string, len(arr))
+		raw := make([]any, len(arr))
+		for i, n := range arr {
+			out[i] = strconv.Itoa(n)
+			raw[i] = n
+		}
+		return out, raw
+	case []int64:
+		out := make([]string, len(arr))
+		raw := make([]any, len(arr))
+		for i, n := range arr {
+			out[i] = strconv.FormatInt(n, 10)
+			raw[i] = n
+		}
+		return out, raw
+	case []float64:
+		out := make([]string, 0, len(arr))
+		raw := make([]any, 0, len(arr))
+		for _, n := range arr {
+			if math.IsNaN(n) || math.IsInf(n, 0) {
+				continue
+			}
+			out = append(out, strconv.FormatFloat(n, 'f', -1, 64))
+			raw = append(raw, n)
+		}
+		return out, raw
+	case []bool:
+		out := make([]string, len(arr))
+		raw := make([]any, len(arr))
+		for i, b := range arr {
+			out[i] = strconv.FormatBool(b)
+			raw[i] = b
+		}
+		return out, raw
 	case []any:
 		out := make([]string, 0, len(arr))
+		raw := make([]any, 0, len(arr))
 		for _, elem := range arr {
 			if elem == nil {
 				continue
 			}
 			out = append(out, formatScalarDefault(elem))
+			raw = append(raw, elem)
 		}
-		return out
+		return out, raw
 	default:
-		return nil
+		return nil, nil
+	}
+}
+
+func inferItemsEnumType(raw []any) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var seenString, seenBool, seenInt, seenFloat bool
+	for _, elem := range raw {
+		switch val := elem.(type) {
+		case string:
+			seenString = true
+		case bool:
+			seenBool = true
+		case int, int64, int32, uint, uint64:
+			seenInt = true
+		case float32, float64:
+			seenFloat = true
+		case json.Number:
+			s := val.String()
+			if !strings.ContainsAny(s, ".eE") {
+				if _, ok := NormalizeJSONIntegerString(s, 512); ok {
+					seenInt = true
+					continue
+				}
+			}
+			if _, ok := schemaNumberToFloat64(val); ok {
+				seenFloat = true
+				continue
+			}
+			return ""
+		default:
+			return ""
+		}
+	}
+	seenNum := seenInt || seenFloat
+	categories := 0
+	if seenString {
+		categories++
+	}
+	if seenBool {
+		categories++
+	}
+	if seenNum {
+		categories++
+	}
+	if categories != 1 {
+		return ""
+	}
+	switch {
+	case seenString:
+		return "string"
+	case seenBool:
+		return "boolean"
+	case seenInt && !seenFloat:
+		return "integer"
+	default:
+		return "number"
 	}
 }
 
@@ -823,6 +947,30 @@ func formatFormArgString(arg FormCommandArg) string {
 			cleaned = append(cleaned, StripControlRunes(elem))
 		}
 		return strings.Join(cleaned, ",")
+	case []int:
+		parts := make([]string, len(v))
+		for i, elem := range v {
+			parts[i] = strconv.Itoa(elem)
+		}
+		return strings.Join(parts, ",")
+	case []int64:
+		parts := make([]string, len(v))
+		for i, elem := range v {
+			parts[i] = strconv.FormatInt(elem, 10)
+		}
+		return strings.Join(parts, ",")
+	case []float64:
+		parts := make([]string, len(v))
+		for i, elem := range v {
+			parts[i] = strconv.FormatFloat(elem, 'f', -1, 64)
+		}
+		return strings.Join(parts, ",")
+	case []bool:
+		parts := make([]string, len(v))
+		for i, elem := range v {
+			parts[i] = strconv.FormatBool(elem)
+		}
+		return strings.Join(parts, ",")
 	case []any:
 		parts := make([]string, 0, len(v))
 		for _, elem := range v {

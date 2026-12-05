@@ -190,6 +190,13 @@ func TestFormView_StringArrayBooleanValidationAndSecretMasking(t *testing.T) {
 				ItemsEnum: []string{"read", "write", "admin"},
 			},
 			{
+				Name:        "labels",
+				Type:        "array",
+				MinItems:    intPtr(1),
+				MaxItems:    intPtr(2),
+				UniqueItems: true,
+			},
+			{
 				Name:    "verify",
 				Type:    "boolean",
 				Default: true,
@@ -219,21 +226,28 @@ func TestFormView_StringArrayBooleanValidationAndSecretMasking(t *testing.T) {
 		assert.NotContains(t, ev.Message, "s3cr3t!")
 	}
 
-	// Move to array field: test minItems and itemsEnum validation.
-	ApplyStartupKeys(m, []string{"<Tab>read"})
+	// Move to multi-enum array field (scopes): selecting 1 item fails minItems=2; selecting 2 items passes.
+	ApplyStartupKeys(m, []string{"<Tab><Enter><Space><Enter>"})
 	assert.Contains(t, m.FormViewState.Fields[2].Err, "at least 2")
-	ApplyStartupKeys(m, []string{", unknown"})
-	assert.Contains(t, m.FormViewState.Fields[2].Err, "invalid item")
-	ApplyStartupKeys(m, []string{"<C-u>read, write"})
+	ApplyStartupKeys(m, []string{"<Space><Down><Space><Enter>"})
 	assert.Empty(t, m.FormViewState.Fields[2].Err)
+
+	// Move to free-form array field (labels): test uniqueItems and maxItems on comma-separated textinput.
+	ApplyStartupKeys(m, []string{"<Tab>alpha, alpha"})
+	assert.Contains(t, m.FormViewState.Fields[3].Err, "duplicate item")
+	ApplyStartupKeys(m, []string{"<C-u>alpha, beta, gamma"})
+	assert.Contains(t, m.FormViewState.Fields[3].Err, "at most 2")
+	ApplyStartupKeys(m, []string{"<C-u>alpha, beta"})
+	assert.Empty(t, m.FormViewState.Fields[3].Err)
 
 	// Toggle boolean default=true -> false so omitDefaults includes verify=false.
 	ApplyStartupKeys(m, []string{"<Tab><Space>"})
 	rendered := m.FormViewState.Render(100, 26, true)
 	assert.NotContains(t, rendered, "s3cr3t!")
 	assert.Contains(t, rendered, "(7 chars)")
+	assert.Contains(t, rendered, "[read, write] (2 selected)")
 	assert.Contains(t, rendered, "secret='********'")
-	assert.Equal(t, "auth login username=alice secret='********' scopes=read,write verify=false", m.FormViewState.CurrentCommand())
+	assert.Equal(t, "auth login username=alice secret='********' scopes=read,write labels=alpha,beta verify=false", m.FormViewState.CurrentCommand())
 }
 
 func TestFormView_ArgStylesAndPOSIXQuoting(t *testing.T) {
@@ -640,7 +654,7 @@ func TestFormView_ValidationEdgeCasesAndSecretWidgetTypes(t *testing.T) {
 				Type:      "array",
 				WriteOnly: true,
 				MaxItems:  intPtr(2),
-				ItemsEnum: []string{"tok-a", "tok-b"},
+				ItemsEnum: []string{"tok-a", "tok-b", "tok-c"},
 			},
 			{Name: "payload", Type: "string"},
 		},
@@ -658,16 +672,19 @@ func TestFormView_ValidationEdgeCasesAndSecretWidgetTypes(t *testing.T) {
 	assert.Equal(t, "required", m.FormViewState.Fields[0].Err)
 	// Secret array invalid item error redacts the secret value rather than echoing it.
 	assert.NotContains(t, m.FormViewState.Fields[2].Err, "bad-secret-tok")
+	assert.NotContains(t, m.FormViewState.Fields[2].Err, "tok-a")
 
-	// Rendered view masks integer and array secret widgets as well.
+	// Rendered view masks integer and multi-enum secret widgets as well.
 	rendered := m.FormViewState.Render(100, 26, true)
 	assert.NotContains(t, rendered, "9876")
 	assert.NotContains(t, rendered, "bad-secret-tok")
+	assert.NotContains(t, rendered, "tok-a")
+	assert.Contains(t, rendered, "[********] (3 selected)")
 
-	// Fix emptyDefaultReq and tokens; verify maxItems check first, then valid submission.
-	ApplyStartupKeys(m, []string{"ok<Tab><Tab><C-u>tok-a, tok-b, tok-a"})
+	// Fix emptyDefaultReq and tokens; verify checking 3 secret options triggers maxItems=2, then unchecking 3rd submits cleanly.
+	ApplyStartupKeys(m, []string{"ok<Tab><Tab><Enter><Down><Down><Space><Enter>"})
 	assert.Contains(t, m.FormViewState.Fields[2].Err, "at most 2")
-	ApplyStartupKeys(m, []string{"<C-u>tok-a, tok-b<Ctrl+s>"})
+	ApplyStartupKeys(m, []string{"<Enter><Down><Down><Space><Enter><Ctrl+s>"})
 
 	require.NotNil(t, m.FormResult)
 	assert.True(t, m.FormResult.Submitted)
@@ -1035,5 +1052,317 @@ func TestFormView_EnumConstraintsAndInvalidInitialValues(t *testing.T) {
 		ApplyStartupKeys(m2, []string{"<Right><Ctrl+s>"})
 		require.NotNil(t, got)
 		assert.Equal(t, "prod", got["env"])
+	})
+}
+
+func TestFormView_MultiEnumInlinePopupFilterAndCancel(t *testing.T) {
+	fc := &FormDisplayConfig{
+		Title:         "Solution Scaffold",
+		CommandPrefix: "acme-cli new solution",
+		ArgStyle:      FormArgStyleFlags,
+		Fields: []FormFieldSchema{
+			{
+				Name:      "features",
+				Title:     "Features",
+				Type:      "array",
+				Required:  true,
+				Default:   []any{"parameters", "actions"},
+				ItemsEnum: []string{"parameters", "resolvers", "actions", "tests"},
+			},
+			{
+				Name:  "editors",
+				Title: "Target Editors",
+				Type:  "array",
+				ItemsEnum: []string{
+					"vscode", "cursor", "windsurf", "zed",
+					"neovim", "jetbrains", "emacs",
+				},
+			},
+			{
+				Name:  "locations",
+				Title: "Locations",
+				Type:  "array",
+				ItemsEnum: []string{
+					"New York", "New Jersey", "San Francisco",
+					"Los Angeles", "Chicago", "Seattle",
+				},
+			},
+		},
+	}
+
+	t.Run("default pre-selection inline summary popup toggle and esc cancel restoration", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+		rendered := m.FormViewState.Render(100, 24, true)
+		assert.Contains(t, rendered, "[parameters, actions] (2 selected)")
+		assert.Contains(t, rendered, "(none)")
+
+		// Open <=5 popup via Space, navigate with vim j/k, toggle resolvers on and parameters off, then Esc to cancel.
+		ApplyStartupKeys(m, []string{"<Space>j<Space>k<Space>"})
+		require.True(t, m.FormViewState.EnumPopupOpen)
+		popupView := m.FormViewState.Render(100, 24, true)
+		assert.Contains(t, popupView, "[ ] parameters")
+		assert.Contains(t, popupView, "[x] resolvers")
+		assert.Contains(t, popupView, "[x] actions")
+
+		ApplyStartupKeys(m, []string{"<Esc>"})
+		assert.False(t, m.FormViewState.EnumPopupOpen)
+		resAfterCancel := m.FormViewState.BuildResult(false)
+		assert.Equal(t, []string{"parameters", "actions"}, resAfterCancel.Values["features"])
+		assert.Equal(t, "acme-cli new solution", resAfterCancel.Command, "omitDefaults omits unchanged default selection")
+
+		// Re-open via Enter, add "resolvers", confirm with Enter -> command emits --features parameters,resolvers,actions.
+		ApplyStartupKeys(m, []string{"<Enter>j<Space><Enter>"})
+		assert.False(t, m.FormViewState.EnumPopupOpen)
+		assert.Contains(t, m.FormViewState.Render(100, 24, true), "[parameters, resolvers, actions] (3 selected)")
+		assert.Equal(t, "acme-cli new solution --features parameters,resolvers,actions", m.FormViewState.CurrentCommand())
+	})
+
+	t.Run("filterable >5 popup supports Space toggle and multi-word filter with Tab or Ctrl+Space toggle", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+		// Move to >5 editors field, open popup, type "neo", toggle with Space, clear filter with Ctrl+u, type "zed", toggle with Tab, confirm.
+		ApplyStartupKeys(m, []string{"<Tab><Enter>neo<Space><C-u>zed<Tab><Enter>"})
+		assert.False(t, m.FormViewState.EnumPopupOpen)
+		assert.Equal(t, []string{"zed", "neovim"}, m.FormViewState.BuildResult(false).Values["editors"])
+
+		// Move to >5 locations field containing spaces:
+		// 1) Typing "New" then moving Down to "New Jersey" makes Space toggle "New Jersey" directly without resetting selection.
+		// 2) Typing "San" + Space ("San ") + second Space toggles "San Francisco" instead of appending unbounded spaces.
+		ApplyStartupKeys(m, []string{"<Tab><Enter>New<Down><Space><C-u>San<Space><Space><Enter>"})
+		assert.False(t, m.FormViewState.EnumPopupOpen)
+		res := m.FormViewState.BuildResult(false)
+		assert.Equal(t, []string{"New Jersey", "San Francisco"}, res.Values["locations"])
+		assert.Equal(
+			t,
+			"acme-cli new solution --editors zed,neovim --locations 'New Jersey,San Francisco'",
+			res.Command,
+		)
+
+		// Also verify multi-word filter "New York" + C-Space toggle and Emacs popup keys (Ctrl+n, Ctrl+p, Ctrl+g, Home, End).
+		m2 := newTestFormModel(t, KeyModeEmacs, fc, nil)
+		// On <=5 features field: Home/End/Ctrl+n/Ctrl+p navigate; Ctrl+g cancels popup restoring default selection.
+		ApplyStartupKeys(m2, []string{"<Enter><End><Space><Home><C-n><Space><C-p><C-g>"})
+		assert.False(t, m2.FormViewState.EnumPopupOpen)
+		assert.Equal(t, []string{"parameters", "actions"}, m2.FormViewState.BuildResult(false).Values["features"])
+
+		// Re-open <=5 popup, End -> toggle "tests", confirm with Enter; then Tab to locations and toggle "New York" via C-Space.
+		ApplyStartupKeys(m2, []string{"<Enter><End><Space><Enter><Tab><Tab><Enter>New York<C-Space><Enter>"})
+		res2 := m2.FormViewState.BuildResult(false)
+		assert.Equal(t, []string{"parameters", "actions", "tests"}, res2.Values["features"])
+		assert.Equal(t, []string{"New York"}, res2.Values["locations"])
+	})
+
+	t.Run("clearing required multi-enum blocks submit with required error across keymaps", func(t *testing.T) {
+		for _, mode := range []KeyMode{KeyModeVim, KeyModeEmacs, KeyModeFunction} {
+			m := newTestFormModel(t, mode, fc, nil)
+			// Ctrl+u clears inline selection on required multi-enum field.
+			ApplyStartupKeys(m, []string{"<C-u>"})
+			assert.Equal(t, "required", m.FormViewState.Fields[0].Err)
+			assert.Contains(t, m.FormViewState.Render(90, 22, true), "(none)")
+
+			submitKey := "<Ctrl+s>"
+			if mode == KeyModeFunction {
+				submitKey = "<F9>"
+			}
+			ApplyStartupKeys(m, []string{submitKey})
+			assert.Nil(t, m.FormResult)
+
+			// Select one item via popup and submit cleanly.
+			ApplyStartupKeys(m, []string{"<Enter><Space><Enter>" + submitKey})
+			require.NotNil(t, m.FormResult)
+			assert.True(t, m.FormResult.Submitted)
+			assert.Equal(t, []string{"parameters"}, m.FormResult.Values["features"])
+		}
+	})
+}
+
+func TestFormView_MultiEnumSecretPopupAndNarrowWidthBounds(t *testing.T) {
+	fc := &FormDisplayConfig{
+		Title:         "Secret Multi-Select",
+		CommandPrefix: "vault-cli grant",
+		ArgStyle:      FormArgStyleFlags,
+		Fields: []FormFieldSchema{
+			{
+				Name:      "secretScopes",
+				Title:     "Secret Scopes",
+				Type:      "array",
+				Format:    "password",
+				WriteOnly: true,
+				ItemsEnum: []string{
+					"sec-read-alpha", "sec-write-beta", "sec-admin-gamma",
+					"sec-audit-delta", "sec-rotate-eps", "sec-root-omega",
+				},
+			},
+		},
+	}
+
+	m := newTestFormModel(t, KeyModeEmacs, fc, nil)
+	m.DebugMode = true
+	m.SnapshotMode = true
+
+	// Open >5 secret multi-select popup, filter "omega", toggle via Tab, verify zero secret leakage in rendered output or debug logs.
+	ApplyStartupKeys(m, []string{"<Enter>omega<Tab>"})
+	require.True(t, m.FormViewState.EnumPopupOpen)
+	assert.True(t, m.FormViewState.IsMaskedInput())
+
+	popupOut := m.FormViewState.Render(90, 22, true)
+	assert.NotContains(t, popupOut, "omega")
+	assert.NotContains(t, popupOut, "sec-root-omega")
+	assert.Contains(t, popupOut, "[x] ********")
+	assert.Contains(t, popupOut, "•")
+	for _, ev := range m.DebugEvents {
+		assert.NotContains(t, ev.Message, "omega")
+	}
+
+	// Confirm selection and check narrow styled widths (80, 52, 32) never overflow terminal width.
+	ApplyStartupKeys(m, []string{"<Enter>"})
+	assert.False(t, m.FormViewState.EnumPopupOpen)
+	for _, w := range []int{80, 52, 32} {
+		rendered := m.FormViewState.Render(w, 16, false)
+		for lineIdx, line := range strings.Split(rendered, "\n") {
+			assert.LessOrEqual(t, ansiVisibleWidth(line), w+2, "width=%d line=%d overflowed", w, lineIdx)
+		}
+	}
+	res := m.FormViewState.BuildResult(false)
+	assert.Equal(t, []string{"sec-root-omega"}, res.Values["secretScopes"])
+	assert.Equal(t, "vault-cli grant --secretScopes '********'", res.Command)
+}
+
+func TestFormView_MultiEnumEdgeCasesPlainTextAndLongScroll(t *testing.T) {
+	t.Run("long >10 multi-enum scrolls zero-match blocks enter and paste filters cleanly", func(t *testing.T) {
+		opts := make([]string, 12)
+		for i := range 12 {
+			opts[i] = fmt.Sprintf("choice-%02d", i+1)
+		}
+		fc := &FormDisplayConfig{
+			Title:         "Long Multi-Enum",
+			CommandPrefix: "runner exec",
+			Fields: []FormFieldSchema{
+				{
+					Name:      "choices",
+					Type:      "array",
+					Default:   []any{"choice-01"},
+					ItemsEnum: opts,
+				},
+			},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+		// Open popup, scroll down to 12th item, toggle it, then type zero-match filter and press Enter (must stay open).
+		ApplyStartupKeys(m, []string{"<Enter><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Down><Space>"})
+		require.True(t, m.FormViewState.EnumPopupOpen)
+		assert.Equal(t, 11, m.FormViewState.EnumPopupSelected)
+		assert.Greater(t, m.FormViewState.EnumPopupScroll, 0)
+		assert.Contains(t, m.FormViewState.Render(80, 20, true), "[x] choice-12")
+
+		ApplyStartupKeys(m, []string{"zzz-none<Enter>"})
+		assert.True(t, m.FormViewState.EnumPopupOpen)
+		assert.Contains(t, m.FormViewState.Render(80, 20, true), "(no matching options)")
+
+		// Clear filter via Ctrl+u, paste "choice-05", toggle via Space, and confirm with Enter.
+		ApplyStartupKeys(m, []string{"<C-u>"})
+		_, _ = m.Update(tea.PasteMsg{Content: "choice-05\r\n"})
+		ApplyStartupKeys(m, []string{"<Space><Enter>"})
+		assert.False(t, m.FormViewState.EnumPopupOpen)
+		assert.Equal(t, []string{"choice-01", "choice-05", "choice-12"}, m.FormViewState.BuildResult(false).Values["choices"])
+	})
+
+	t.Run("clearing non-empty default emits empty slice and ResolvePlainTextForm formats typed multi-enums", func(t *testing.T) {
+		rawSchema := []byte(`{
+		  "type": "object",
+		  "properties": {
+		    "tags": {
+		      "type": "array",
+		      "default": ["web", "api"],
+		      "items": { "type": "string", "enum": ["web", "api", "batch"] }
+		    },
+		    "ports": {
+		      "type": "array",
+		      "default": [80, 443],
+		      "items": { "type": "integer", "enum": [80, 443, 8080] }
+		    },
+		    "mixed": {
+		      "type": "array",
+		      "default": ["auto", 1, true],
+		      "items": { "enum": ["auto", 1, true] }
+		    }
+		  }
+		}`)
+		var schemaMap map[string]any
+		require.NoError(t, UnmarshalJSONWithNumbers(rawSchema, &schemaMap))
+		fields, err := ExtractFormFieldsFromJSONSchema(schemaMap, []string{"tags", "ports", "mixed"})
+		require.NoError(t, err)
+
+		omitFalse := false
+		ds := &DisplaySchema{
+			Version: "v1",
+			Form: &FormDisplayConfig{
+				Title:         "Plain Summary",
+				CommandPrefix: "svc configure",
+				ArgStyle:      FormArgStyleFlags,
+				OmitDefaults:  &omitFalse,
+				Fields:        fields,
+			},
+		}
+
+		summary, cmd, ok := ResolvePlainTextForm(map[string]any{}, ds)
+		require.True(t, ok)
+		require.Len(t, summary, 3)
+		assert.Equal(t, "web, api", summary[0].DisplayVal)
+		assert.Equal(t, "80, 443", summary[1].DisplayVal)
+		assert.Equal(t, "auto, 1, true", summary[2].DisplayVal)
+		assert.Equal(t, "svc configure --tags web,api --ports 80,443 --mixed auto,1,true", cmd)
+
+		// Unchecking all default tags overrides the non-empty default with an explicit empty []string{}.
+		m := newTestFormModel(t, KeyModeVim, ds.Form, nil)
+		ApplyStartupKeys(m, []string{"<Enter><Space><Down><Space><Enter>"})
+		res := m.FormViewState.BuildResult(false)
+		assert.Equal(t, []string{}, res.Values["tags"])
+		assert.Equal(t, []any{"auto", 1, true}, res.Values["mixed"])
+
+		// Invalid non-boolean uniqueItems and non-string itemsType fail schema extraction cleanly.
+		_, err = ExtractFormFieldsFromJSONSchema(map[string]any{
+			"properties": map[string]any{
+				"bad": map[string]any{"type": "array", "uniqueItems": "yes"},
+			},
+		}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "uniqueItems must be a boolean")
+
+		_, err = ExtractFormFieldsFromJSONSchema(map[string]any{
+			"properties": map[string]any{
+				"bad": map[string]any{"type": "array", "itemsType": 42},
+			},
+		}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "itemsType must be a string")
+
+		// Non-JSON command & summary formatting for []int64, []float64, []bool, and empty-slice override on secret/non-secret defaults.
+		typedSummaryDS := &DisplaySchema{
+			Version: "v1",
+			Form: &FormDisplayConfig{
+				Title:         "Typed Flags Summary",
+				CommandPrefix: "svc tune",
+				ArgStyle:      FormArgStylePositionalKV,
+				OmitDefaults:  &omitFalse,
+				Fields: []FormFieldSchema{
+					{Name: "ratios", Type: "array", ItemsType: "number", ItemsEnum: []string{"0.25", "1.5"}, Default: []float64{0.25, 1.5}},
+					{Name: "toggles", Type: "array", ItemsType: "boolean", ItemsEnum: []string{"true", "false"}, Default: []bool{true, false}},
+					{Name: "secretTags", Type: "array", WriteOnly: true, ItemsEnum: []string{"s1", "s2"}, Default: []string{"s1"}},
+				},
+			},
+		}
+		typedSummary, typedCmd, ok := ResolvePlainTextForm(map[string]any{
+			"secretTags": []string{},
+		}, typedSummaryDS)
+		require.True(t, ok)
+		assert.Equal(t, "0.25, 1.5", typedSummary[0].DisplayVal)
+		assert.Equal(t, "true, false", typedSummary[1].DisplayVal)
+		assert.False(t, typedSummary[2].HasValue, "explicit empty slice must not render dangling label or fake secret mask")
+		assert.Empty(t, typedSummary[2].DisplayVal)
+		assert.Equal(t, "svc tune ratios=0.25,1.5 toggles=true,false secretTags='********'", typedCmd)
+		assert.Equal(t, "ids=10,20", BuildFormCommand(&FormDisplayConfig{ArgStyle: FormArgStylePositionalKV}, []FormCommandArg{
+			{Name: "ids", Type: "array", Value: []int64{10, 20}},
+		}))
 	})
 }
