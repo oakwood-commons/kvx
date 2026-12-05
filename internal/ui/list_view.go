@@ -301,6 +301,16 @@ func renderListView(lv *ListViewModel, schema *DisplaySchema, noColor bool) stri
 		lv.ScrollTop = 0
 	}
 	visibleCount := countVisibleGroupedItems(items, lv.ScrollTop, availableHeight, subtitleLines, maxSubWidth, hasSecondary, showGroupDividers)
+	// When the viewport grows, pull ScrollTop back up so earlier items fill
+	// newly available height instead of leaving trailing blank rows.
+	for lv.ScrollTop > 0 && lv.ScrollTop+visibleCount >= len(items) {
+		prevCount := countVisibleGroupedItems(items, lv.ScrollTop-1, availableHeight, subtitleLines, maxSubWidth, hasSecondary, showGroupDividers)
+		if lv.ScrollTop-1+prevCount < len(items) {
+			break
+		}
+		lv.ScrollTop--
+		visibleCount = prevCount
+	}
 	if lv.Selected >= lv.ScrollTop+visibleCount {
 		// Scroll down until the selected item is visible.
 		for lv.ScrollTop < lv.Selected {

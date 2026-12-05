@@ -311,6 +311,41 @@ func (m *Model) activeCustomView() CustomView {
 	return nil
 }
 
+// syncViewDimensions propagates updated terminal dimensions to all active view
+// states and overlays so resize events immediately update layout widths/heights
+// and invalidate width-dependent caches before the next key or View() call.
+func (m *Model) syncViewDimensions(width, height int) {
+	if m == nil {
+		return
+	}
+	if m.ListViewState != nil {
+		m.ListViewState.Width = width
+		m.ListViewState.Height = height
+	}
+	if m.DetailViewState != nil {
+		m.DetailViewState.SetSize(width, height)
+	}
+	if m.DiffViewState != nil {
+		m.DiffViewState.Width = width
+		m.DiffViewState.Height = height
+	}
+	if m.GraphViewState != nil {
+		m.GraphViewState.Width = width
+		m.GraphViewState.Height = height
+	}
+	if m.PlanViewState != nil {
+		m.PlanViewState.SetSize(width, height)
+	}
+	if m.StatusViewState != nil {
+		m.StatusViewState.SetSize(width, height)
+	}
+	if m.FormViewState != nil {
+		m.FormViewState.SetSize(width, height)
+	}
+	m.FunctionPalette.Width = width
+	m.FunctionPalette.Height = height
+}
+
 // resolveViewAction maps a raw keyStr to a VimAction, respecting the current KeyMode.
 // Arrow keys and universal keys (ctrl+c, enter, esc, f1, backspace) are always
 // resolved regardless of mode.  Mode-specific letter keys (j/k/h/l in vim,

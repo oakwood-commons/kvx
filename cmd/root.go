@@ -930,7 +930,7 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 	// When any column has Flex: true, always fill the terminal width so that
 	// flex columns can absorb the surplus space.
 	tableWidth := termWidth
-	if naturalContentWidth+2 < termWidth && !formatter.HasVisibleFlexColumn(tableOpts.ColumnHints, tableOpts.HiddenColumns) {
+	if naturalContentWidth+2 < termWidth && !formatter.HasVisibleFlexColumn(columns, tableOpts.ColumnHints, tableOpts.HiddenColumns) {
 		// Content fits naturally - use fit-to-content width
 		tableWidth = naturalContentWidth + 2
 	}
@@ -962,6 +962,7 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 		ColumnHints:     tableOpts.ColumnHints,
 		GroupByField:    tableOpts.GroupByField,
 		KeepGroupColumn: tableOpts.KeepGroupColumn,
+		FillSeparator:   true,
 	})
 
 	// Add borders

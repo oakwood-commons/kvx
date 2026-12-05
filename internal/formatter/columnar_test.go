@@ -1068,13 +1068,57 @@ func TestHeaderCasingAndVisibleFlexHelpers(t *testing.T) {
 		assert.Contains(t, firstLine, "SIZE")
 	})
 
-	t.Run("HasVisibleFlexColumn excludes hidden columns", func(t *testing.T) {
+	t.Run("HasVisibleFlexColumn checks rendered columns and excludes hidden columns", func(t *testing.T) {
 		hints := map[string]ColumnHint{
-			"name":  {Priority: 10},
-			"notes": {Flex: true, Priority: 1},
+			"name":        {Priority: 10},
+			"notes":       {Flex: true, Priority: 1},
+			"description": {Flex: true, Priority: 2},
+			"hiddenFlex":  {Flex: true, Hidden: true},
 		}
-		assert.True(t, HasVisibleFlexColumn(hints, nil))
-		assert.False(t, HasVisibleFlexColumn(hints, []string{"notes"}))
+		assert.True(t, HasVisibleFlexColumn([]string{"name", "notes"}, hints, nil))
+		assert.False(t, HasVisibleFlexColumn([]string{"name", "notes"}, hints, []string{"notes"}))
+		assert.False(t, HasVisibleFlexColumn([]string{"name"}, hints, nil), "absent flex column must not trigger stretch")
+		assert.False(t, HasVisibleFlexColumn([]string{"name", "hiddenFlex"}, hints, nil), "hint-hidden flex column must not trigger stretch")
+		assert.False(t, HasVisibleFlexColumn(nil, hints, nil))
+		assert.False(t, HasVisibleFlexColumn([]string{"name", "notes"}, nil, nil))
+	})
+
+	t.Run("FillSeparator extends header divider and group rules to TotalWidth", func(t *testing.T) {
+		cols := []string{"id", "ok"}
+		rows := [][]string{{"1", "yes"}, {"2", "no"}}
+
+		borderless := RenderColumnarTableWith(cols, rows, ColumnarOptions{
+			NoColor:        true,
+			TotalWidth:     50,
+			RowNumberStyle: "none",
+		}, CurrentRenderStyles())
+		borderlessLines := strings.Split(strings.TrimRight(borderless, "\n"), "\n")
+		require.GreaterOrEqual(t, len(borderlessLines), 2)
+		assert.Less(t, lipgloss.Width(borderlessLines[1]), 50, "borderless separator should stay at header width")
+
+		filled := RenderColumnarTableWith(cols, rows, ColumnarOptions{
+			NoColor:        true,
+			TotalWidth:     50,
+			RowNumberStyle: "none",
+			FillSeparator:  true,
+		}, CurrentRenderStyles())
+		filledLines := strings.Split(strings.TrimRight(filled, "\n"), "\n")
+		require.GreaterOrEqual(t, len(filledLines), 2)
+		assert.Equal(t, strings.Repeat("─", 50), filledLines[1], "filled separator should span TotalWidth")
+
+		groupedCols := []string{"grp", "id", "ok"}
+		groupedRows := [][]string{{"alpha", "1", "yes"}, {"beta", "2", "no"}}
+		groupedFilled := RenderColumnarTableWith(groupedCols, groupedRows, ColumnarOptions{
+			NoColor:        true,
+			TotalWidth:     44,
+			RowNumberStyle: "none",
+			GroupByField:   "grp",
+			FillSeparator:  true,
+		}, CurrentRenderStyles())
+		groupedLines := strings.Split(strings.TrimRight(groupedFilled, "\n"), "\n")
+		require.GreaterOrEqual(t, len(groupedLines), 3)
+		assert.Equal(t, strings.Repeat("─", 44), groupedLines[1])
+		assert.Equal(t, 44, lipgloss.Width(groupedLines[2]), "group header rule should also span TotalWidth")
 	})
 
 	t.Run("HasPriorityHints ignores hidden columns", func(t *testing.T) {

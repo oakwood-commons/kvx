@@ -88,10 +88,17 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 
-		// Resize all child models
+		// Resize all child models (including stacked history models)
 		if m.current != nil {
 			if sized, ok := m.current.(ModelWithSize); ok {
 				sized.SetSize(m.width, m.height)
+			}
+		}
+		for _, stacked := range m.stack {
+			if stacked != nil {
+				if sized, ok := stacked.(ModelWithSize); ok {
+					sized.SetSize(m.width, m.height)
+				}
 			}
 		}
 		if m.help != nil {
@@ -255,9 +262,14 @@ func (m *RootModel) NavigateTo(model ChildModel) tea.Cmd {
 	}
 	m.current = model
 
-	// Initialize and focus new model
+	// Initialize, size, and focus new model
 	var cmds []tea.Cmd
 	if m.current != nil {
+		if m.width > 0 && m.height > 0 {
+			if sized, ok := m.current.(ModelWithSize); ok {
+				sized.SetSize(m.width, m.height)
+			}
+		}
 		cmds = append(cmds, m.current.Init())
 		if focusable, ok := m.current.(ModelWithFocus); ok {
 			cmds = append(cmds, focusable.Focus())
@@ -283,8 +295,13 @@ func (m *RootModel) NavigateBack() bool {
 	m.current = m.stack[len(m.stack)-1]
 	m.stack = m.stack[:len(m.stack)-1]
 
-	// Focus the restored model
+	// Resize and focus the restored model
 	if m.current != nil {
+		if m.width > 0 && m.height > 0 {
+			if sized, ok := m.current.(ModelWithSize); ok {
+				sized.SetSize(m.width, m.height)
+			}
+		}
 		if focusable, ok := m.current.(ModelWithFocus); ok {
 			focusable.Focus()
 		}
@@ -301,11 +318,21 @@ func (m *RootModel) CanNavigateBack() bool {
 // SetHelp sets the help overlay model.
 func (m *RootModel) SetHelp(help ChildModel) {
 	m.help = help
+	if m.help != nil && m.width > 0 && m.height > 0 {
+		if sized, ok := m.help.(ModelWithSize); ok {
+			sized.SetSize(m.width, m.height)
+		}
+	}
 }
 
 // SetPrompt sets the prompt/dialog model.
 func (m *RootModel) SetPrompt(prompt ChildModel) {
 	m.prompt = prompt
+	if m.prompt != nil && m.width > 0 && m.height > 0 {
+		if sized, ok := m.prompt.(ModelWithSize); ok {
+			sized.SetSize(m.width, m.height)
+		}
+	}
 }
 
 // SetDebug enables/disables debug mode.

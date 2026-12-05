@@ -72,8 +72,16 @@ func TestTable_SizeHeightFocus(t *testing.T) {
 	m.SetRows([]Item{{"k", "v"}})
 
 	m.SetSize(40, 8)
-	if m.Height() <= 0 || m.Width() <= 0 {
-		t.Fatalf("expected non-zero dimensions, got h=%d w=%d", m.Height(), m.Width())
+	if m.Height() != 8 || m.Width() != 40 {
+		t.Fatalf("expected 40x8 dimensions, got w=%d h=%d", m.Width(), m.Height())
+	}
+	if m.table.Width() != 40 {
+		t.Fatalf("expected underlying table width 40, got %d", m.table.Width())
+	}
+
+	m.SetSize(100, 20)
+	if m.table.Width() != 100 || m.Height() != 20 {
+		t.Fatalf("expected resized table 100x20, got w=%d h=%d", m.table.Width(), m.Height())
 	}
 
 	m.SetHeight(12)

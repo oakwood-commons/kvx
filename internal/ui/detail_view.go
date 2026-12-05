@@ -77,6 +77,7 @@ type DetailViewModel struct {
 	Filter          string                 // Active real-time filter for schema sections
 	SearchQuery     string                 // Committed search query for schema sections
 	CollapsedPaths  map[string]bool        // Folded schema property paths in interactive mode
+	renderedWidth   int                    // Cached contentWidth used for Sections
 	renderedNoColor bool                   // Whether Sections were rendered with NoColor
 	renderedFilter  string                 // Cached filter token used for Sections
 	renderedFoldRev int                    // Cached fold revision used for Sections
@@ -128,6 +129,7 @@ func buildDetailViewModelWithConfig(node interface{}, schema *DisplaySchema, wid
 		TitleText:       titleText,
 		Width:           width,
 		Height:          height,
+		renderedWidth:   contentWidth,
 		renderedNoColor: cfg.NoColor,
 	}
 }
@@ -2028,9 +2030,23 @@ func (dv *DetailViewModel) Init() tea.Cmd                { return nil }
 func (dv *DetailViewModel) SearchTitle() string          { return "" }
 func (dv *DetailViewModel) FlashMessage() (string, bool) { return "", false }
 
-func (dv *DetailViewModel) Render(width, height int, noColor bool) string {
+// SetSize updates the detail view dimensions and rebuilds cached sections when
+// the effective content width changes so scroll bounds and wrapped layouts stay
+// accurate immediately after a terminal resize.
+func (dv *DetailViewModel) SetSize(width, height int) {
+	if dv == nil {
+		return
+	}
+	dv.Width = width
+	dv.Height = height
+	dv.ensureSections(width, dv.renderedNoColor)
+}
+
+func (dv *DetailViewModel) ensureSections(width int, noColor bool) {
+	if dv == nil || dv.Schema == nil || dv.Object == nil {
+		return
+	}
 	filterKey := dv.schemaFilterCacheKey()
-	hasActiveQuery := strings.TrimSpace(dv.Filter) != "" || strings.TrimSpace(dv.SearchQuery) != ""
 	var collapsed map[string]bool
 	if dv.HasSchemaSection() {
 		if dv.CollapsedPaths == nil {
@@ -2038,24 +2054,28 @@ func (dv *DetailViewModel) Render(width, height int, noColor bool) string {
 		}
 		collapsed = dv.CollapsedPaths
 	}
-	if dv.Schema != nil && dv.Object != nil && (width != dv.Width || noColor != dv.renderedNoColor || filterKey != dv.renderedFilter || dv.foldRev != dv.renderedFoldRev) {
-		contentWidth := width - 4
-		if contentWidth < 10 {
-			contentWidth = 10
-		}
-		cfg := DetailRenderConfig{
-			Theme:             CurrentTheme(),
-			NoColor:           noColor,
-			ColumnHints:       dv.Schema.ColumnHints,
-			SchemaFilter:      strings.TrimSpace(dv.Filter),
-			SchemaSearchQuery: strings.TrimSpace(dv.SearchQuery),
-			SchemaCollapsed:   collapsed,
-		}
-		_, dv.Sections = buildDetailSections(dv.Object, dv.Schema, contentWidth, cfg)
-		dv.renderedNoColor = noColor
-		dv.renderedFilter = filterKey
-		dv.renderedFoldRev = dv.foldRev
+	contentWidth := max(width-4, 10)
+	if contentWidth == dv.renderedWidth && noColor == dv.renderedNoColor && filterKey == dv.renderedFilter && dv.foldRev == dv.renderedFoldRev {
+		return
 	}
+	cfg := DetailRenderConfig{
+		Theme:             CurrentTheme(),
+		NoColor:           noColor,
+		ColumnHints:       dv.Schema.ColumnHints,
+		SchemaFilter:      strings.TrimSpace(dv.Filter),
+		SchemaSearchQuery: strings.TrimSpace(dv.SearchQuery),
+		SchemaCollapsed:   collapsed,
+	}
+	_, dv.Sections = buildDetailSections(dv.Object, dv.Schema, contentWidth, cfg)
+	dv.renderedWidth = contentWidth
+	dv.renderedNoColor = noColor
+	dv.renderedFilter = filterKey
+	dv.renderedFoldRev = dv.foldRev
+}
+
+func (dv *DetailViewModel) Render(width, height int, noColor bool) string {
+	hasActiveQuery := strings.TrimSpace(dv.Filter) != "" || strings.TrimSpace(dv.SearchQuery) != ""
+	dv.ensureSections(width, noColor)
 	dv.Width = width
 	dv.Height = height
 	if hasActiveQuery && len(dv.Sections) == 0 {

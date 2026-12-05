@@ -368,6 +368,11 @@ type ColumnarOptions struct {
 
 	// SummaryFooter is an optional summary line appended beneath the rendered table.
 	SummaryFooter string
+
+	// FillSeparator expands the column header divider (and grouped section rules)
+	// to TotalWidth when TotalWidth exceeds the summed column widths (for example
+	// in bordered tables widened by title/footer minimums or capped columns).
+	FillSeparator bool
 }
 
 // RenderColumnarTable renders data as a multi-column table with field names as headers.
@@ -476,7 +481,11 @@ func RenderColumnarTableWith(columns []string, rows [][]string, opts ColumnarOpt
 			totalHeaderWidth += sepWidth
 		}
 	}
-	separator := strings.Repeat("─", totalHeaderWidth)
+	separatorWidth := totalHeaderWidth
+	if opts.FillSeparator && totalWidth > separatorWidth {
+		separatorWidth = totalWidth
+	}
+	separator := strings.Repeat("─", separatorWidth)
 	if !opts.NoColor {
 		separator = styles.Separator.Render(separator)
 	}
@@ -484,7 +493,7 @@ func RenderColumnarTableWith(columns []string, rows [][]string, opts ColumnarOpt
 
 	// Render data rows
 	if grouped {
-		headerBound := totalHeaderWidth
+		headerBound := separatorWidth
 		for _, grp := range groups {
 			if gw := lipgloss.Width(grp.Label) + 4; gw > headerBound {
 				headerBound = gw
@@ -784,13 +793,18 @@ func distributeSurplus(widths []int, flexIdxs []int, surplus int) {
 // Hidden columns are excluded because they are never rendered and should not
 // influence table width decisions.
 func HasFlexColumn(hints map[string]ColumnHint) bool {
-	return HasVisibleFlexColumn(hints, nil)
+	for _, h := range hints {
+		if h.Flex && !h.Hidden {
+			return true
+		}
+	}
+	return false
 }
 
-// HasVisibleFlexColumn reports whether any column in hints that is neither
-// marked Hidden nor listed in hiddenColumns has Flex set.
-func HasVisibleFlexColumn(hints map[string]ColumnHint, hiddenColumns []string) bool {
-	if len(hints) == 0 {
+// HasVisibleFlexColumn reports whether any column present in columns that is
+// neither marked Hidden in hints nor listed in hiddenColumns has Flex set.
+func HasVisibleFlexColumn(columns []string, hints map[string]ColumnHint, hiddenColumns []string) bool {
+	if len(columns) == 0 || len(hints) == 0 {
 		return false
 	}
 	var hiddenSet map[string]bool
@@ -800,8 +814,11 @@ func HasVisibleFlexColumn(hints map[string]ColumnHint, hiddenColumns []string) b
 			hiddenSet[col] = true
 		}
 	}
-	for name, h := range hints {
-		if h.Flex && !h.Hidden && !hiddenSet[name] {
+	for _, col := range columns {
+		if hiddenSet[col] {
+			continue
+		}
+		if h, ok := hints[col]; ok && h.Flex && !h.Hidden {
 			return true
 		}
 	}

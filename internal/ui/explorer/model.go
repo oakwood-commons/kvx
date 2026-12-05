@@ -251,8 +251,12 @@ func (m *Model) SetSize(width, height int) {
 	// Adjust column widths based on available width
 	keyWidth := m.keyColWidth
 	valueWidth := width - keyWidth - 3 // -3 for borders/padding
-	if valueWidth < 20 {
-		valueWidth = 20
+	if valueWidth < 20 && width > 0 {
+		keyWidth = max(min(keyWidth, width/2), 8)
+		valueWidth = width - keyWidth - 3
+	}
+	if valueWidth < 10 {
+		valueWidth = 10
 	}
 
 	m.table.SetSize(width, tableHeight)

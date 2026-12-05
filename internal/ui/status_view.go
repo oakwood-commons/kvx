@@ -901,16 +901,7 @@ func (sv *StatusViewModel) renderInputSection(th Theme) []string {
 	if !showCounter {
 		counter = ""
 	}
-	pos := ti.Position()
-	if val != "" {
-		ti.Reset()
-		ti.SetWidth(bodyW)
-		ti.SetValue(val)
-		ti.SetCursor(pos)
-	} else {
-		ti.SetWidth(bodyW)
-		ti.SetCursor(pos)
-	}
+	resizeTextInput(&ti, bodyW)
 
 	rawView := ti.View()
 	if sv.NoColor {
@@ -1179,6 +1170,47 @@ func isURL(s string) bool {
 
 // Title returns the panel border title extracted from the data.
 func (sv *StatusViewModel) Title() string { return sv.getTitleText() }
+
+// resizeTextInput updates a bubbles/v2 textinput width and recomputes its
+// internal horizontal viewport offsets so widening or shrinking does not leave
+// the value left-clipped or overflowing.
+func resizeTextInput(ti *textinput.Model, width int) {
+	if ti == nil || ti.Width() == width {
+		return
+	}
+	val := ti.Value()
+	pos := ti.Position()
+	if val != "" {
+		ti.Reset()
+		ti.SetWidth(width)
+		ti.SetValue(val)
+		ti.SetCursor(pos)
+		return
+	}
+	ti.SetWidth(width)
+	ti.SetCursor(pos)
+}
+
+// SetSize updates the status view dimensions and synchronizes any active
+// inline text input width to match the new terminal width.
+func (sv *StatusViewModel) SetSize(width, height int) {
+	if sv == nil {
+		return
+	}
+	sv.Width = width
+	sv.Height = height
+	if sv.HasActiveInput() {
+		promptW := lipgloss.Width(sv.Input.Prompt)
+		counterW := 0
+		if sv.Config != nil && sv.Config.Input != nil && sv.Config.Input.Masked {
+			if rc := len([]rune(sv.Input.Value())); rc > 0 {
+				counterW = len(fmt.Sprintf(" (%d chars)", rc))
+			}
+		}
+		_, bodyW, _ := statusInputLayout(sv.Width, promptW, counterW)
+		resizeTextInput(&sv.Input, bodyW)
+	}
+}
 
 // Render returns the status view content for the given dimensions.
 func (sv *StatusViewModel) Render(width, height int, noColor bool) string {

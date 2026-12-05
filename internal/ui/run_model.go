@@ -84,14 +84,7 @@ func RunModelWithFormResult(appName string, root interface{}, helpTitle, helpTex
 		m.WinWidth = runW
 		m.WinHeight = runH
 		m.syncSplitWidthState(runW)
-		if m.StatusViewState != nil {
-			m.StatusViewState.Width = runW
-			m.StatusViewState.Height = runH
-		}
-		if m.FormViewState != nil {
-			m.FormViewState.Width = runW
-			m.FormViewState.Height = runH
-		}
+		m.syncViewDimensions(runW, runH)
 		opts = append(opts, tea.WithWindowSize(runW, runH))
 	} else {
 		runW, runH := 80, 24
@@ -106,14 +99,7 @@ func RunModelWithFormResult(appName string, root interface{}, helpTitle, helpTex
 		m.WinWidth = runW
 		m.WinHeight = runH
 		m.syncSplitWidthState(runW)
-		if m.StatusViewState != nil {
-			m.StatusViewState.Width = runW
-			m.StatusViewState.Height = runH
-		}
-		if m.FormViewState != nil {
-			m.FormViewState.Width = runW
-			m.FormViewState.Height = runH
-		}
+		m.syncViewDimensions(runW, runH)
 	}
 
 	if len(startKeys) > 0 {
