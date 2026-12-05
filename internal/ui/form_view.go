@@ -31,6 +31,7 @@ const (
 	formWidgetNumber
 	formWidgetEnum
 	formWidgetArray
+	formWidgetMultiEnum
 )
 
 type formActionKind int
@@ -54,6 +55,10 @@ type formFieldState struct {
 	EnumIdx          int
 	InvalidEnumInit  bool
 	InvalidEnumValue string
+	MultiSelected    []bool
+	MultiOrder       []int
+	MultiHasOrder    bool
+	MultiRawOverride []any
 	Touched          bool
 	InitialSet       bool
 	CompiledPattern  *regexp.Regexp
@@ -85,11 +90,15 @@ type FormViewModel struct {
 	FlashError bool
 	FlashTimer int
 
-	EnumPopupOpen     bool
-	EnumPopupFieldIdx int
-	EnumFilterInput   textinput.Model
-	EnumPopupSelected int
-	EnumPopupScroll   int
+	EnumPopupOpen         bool
+	EnumPopupMulti        bool
+	EnumPopupFilterActive bool
+	EnumPopupNavigated    bool
+	EnumPopupMultiChecks  []bool
+	EnumPopupFieldIdx     int
+	EnumFilterInput       textinput.Model
+	EnumPopupSelected     int
+	EnumPopupScroll       int
 
 	Width  int
 	Height int
@@ -360,6 +369,26 @@ func initFormFieldState(fs FormFieldSchema, initMap map[string]any, inputW int, 
 		applyStatusInputStyles(&ti, noColor)
 		st.Input = ti
 
+	case formWidgetMultiEnum:
+		st.MultiSelected = make([]bool, len(fs.ItemsEnum))
+		defSelected, defOrder, defOverride, hasDef := parseMultiEnumInput(fs, fs.Default)
+		if hasInit {
+			initSelected, initOrder, initOverride, ok := parseMultiEnumInput(fs, rawInit)
+			if ok {
+				st.MultiSelected = initSelected
+				st.MultiOrder = initOrder
+				st.MultiHasOrder = len(initOverride) == 0
+				st.MultiRawOverride = initOverride
+				st.InitialSet = true
+				st.Touched = !hasDef || len(initOverride) > 0 || len(defOverride) > 0 || !slices.Equal(initOrder, defOrder)
+			}
+		} else if hasDef {
+			st.MultiSelected = defSelected
+			st.MultiOrder = defOrder
+			st.MultiHasOrder = len(defOverride) == 0
+			st.MultiRawOverride = defOverride
+		}
+
 	case formWidgetArray:
 		ti := textinput.New()
 		ti.Prompt = "> "
@@ -419,6 +448,9 @@ func initFormFieldState(fs FormFieldSchema, initMap map[string]any, inputW int, 
 
 func classifyFormWidget(fs FormFieldSchema) formWidgetKind {
 	if fs.Type == "array" {
+		if len(fs.ItemsEnum) > 0 {
+			return formWidgetMultiEnum
+		}
 		return formWidgetArray
 	}
 	if len(fs.Enum) > 0 {
@@ -440,7 +472,7 @@ func isTextWidgetKind(k formWidgetKind) bool {
 	switch k {
 	case formWidgetString, formWidgetInteger, formWidgetNumber, formWidgetArray:
 		return true
-	case formWidgetBoolean, formWidgetEnum:
+	case formWidgetBoolean, formWidgetEnum, formWidgetMultiEnum:
 		return false
 	default:
 		return false
@@ -453,6 +485,9 @@ func (fv *FormViewModel) HasFocusedTextInput() bool {
 		return false
 	}
 	if fv.EnumPopupOpen {
+		if fv.EnumPopupMulti {
+			return fv.EnumPopupFilterActive
+		}
 		return true
 	}
 	if fv.FocusIdx >= 0 && fv.FocusIdx < len(fv.Fields) {
@@ -606,7 +641,7 @@ func (fv *FormViewModel) FooterBar() string {
 		if fv.OnFormPreview != nil {
 			parts = append(parts, fkeyStyle.Render("Alt+d"), "preview")
 		}
-		if !fv.HasFocusedTextInput() {
+		if !fv.EnumPopupOpen && !fv.HasFocusedTextInput() {
 			parts = append(parts, fkeyStyle.Render("y"), "copy cmd")
 		}
 		parts = append(parts, fkeyStyle.Render("Esc"), "cancel")
@@ -666,8 +701,12 @@ func (fv *FormViewModel) applyPaste(raw string) tea.Cmd {
 		return nil
 	}
 	if fv.EnumPopupOpen {
+		if fv.EnumPopupMulti && !fv.EnumPopupFilterActive {
+			return nil
+		}
 		var cmd tea.Cmd
 		fv.EnumFilterInput, cmd = fv.EnumFilterInput.Update(tea.PasteMsg{Content: clean})
+		fv.EnumPopupNavigated = false
 		fv.EnumPopupSelected = 0
 		fv.EnumPopupScroll = 0
 		return cmd
@@ -684,6 +723,8 @@ func (fv *FormViewModel) applyPaste(raw string) tea.Cmd {
 
 func normalizeFormKey(msg tea.KeyPressMsg) string {
 	switch msg.Code {
+	case 0x00:
+		return "ctrl+space"
 	case 0x03:
 		return "ctrl+c"
 	case 0x13:
@@ -698,6 +739,13 @@ func normalizeFormKey(msg tea.KeyPressMsg) string {
 		return "ctrl+p"
 	case 0x11:
 		return "ctrl+q"
+	case tea.KeySpace:
+		if msg.Mod&tea.ModCtrl != 0 {
+			return "ctrl+space"
+		}
+		if msg.Mod == 0 {
+			return "space"
+		}
 	case tea.KeyEscape:
 		if msg.Mod == 0 {
 			return "esc"
@@ -744,6 +792,9 @@ func (fv *FormViewModel) handleKeyWithHandled(msg tea.KeyPressMsg) (*FormViewMod
 	}
 
 	if fv.EnumPopupOpen {
+		if fv.EnumPopupMulti {
+			return fv.handleMultiEnumPopupKey(msg, keyStr)
+		}
 		return fv.handleEnumPopupKey(msg, keyStr)
 	}
 
@@ -987,6 +1038,27 @@ func (fv *FormViewModel) handleFieldKey(idx int, msg tea.KeyPressMsg, keyStr str
 		}
 		return fv, nil, true
 
+	case formWidgetMultiEnum:
+		if keyStr == "enter" || keyStr == "space" || keyStr == " " {
+			cmd := fv.openMultiEnumPopup(idx)
+			return fv, cmd, true
+		}
+		if keyStr == "ctrl+u" {
+			for i := range f.MultiSelected {
+				f.MultiSelected[i] = false
+			}
+			f.MultiOrder = nil
+			f.MultiHasOrder = false
+			f.MultiRawOverride = nil
+			f.Touched = true
+			fv.revalidateFields()
+			return fv, nil, true
+		}
+		if isStatusFunctionKey(keyStr) {
+			return fv, nil, false
+		}
+		return fv, nil, true
+
 	case formWidgetInteger, formWidgetNumber:
 		if keyStr == "alt+up" {
 			fv.stepNumber(idx, 1)
@@ -1077,6 +1149,10 @@ func (fv *FormViewModel) stepEnum(idx, dir int) {
 
 func (fv *FormViewModel) openEnumPopup(idx int) {
 	fv.EnumPopupOpen = true
+	fv.EnumPopupMulti = false
+	fv.EnumPopupFilterActive = true
+	fv.EnumPopupNavigated = false
+	fv.EnumPopupMultiChecks = nil
 	fv.EnumPopupFieldIdx = idx
 	fv.EnumFilterInput.SetValue("")
 	fv.EnumFilterInput.SetCursor(0)
@@ -1097,8 +1173,65 @@ func (fv *FormViewModel) openEnumPopup(idx int) {
 	fv.syncFocus()
 }
 
+func (fv *FormViewModel) openMultiEnumPopup(idx int) tea.Cmd {
+	if idx < 0 || idx >= len(fv.Fields) {
+		return nil
+	}
+	f := &fv.Fields[idx]
+	checks := make([]bool, len(f.Schema.ItemsEnum))
+	copy(checks, f.MultiSelected)
+
+	fv.EnumPopupOpen = true
+	fv.EnumPopupMulti = true
+	fv.EnumPopupNavigated = false
+	fv.EnumPopupFieldIdx = idx
+	fv.EnumPopupMultiChecks = checks
+	fv.EnumFilterInput.SetValue("")
+	fv.EnumFilterInput.SetCursor(0)
+
+	fv.EnumPopupFilterActive = len(f.Schema.ItemsEnum) > enumPopupThreshold
+	if fv.EnumPopupFilterActive {
+		if f.Schema.IsSecret() {
+			fv.EnumFilterInput.EchoMode = textinput.EchoPassword
+			fv.EnumFilterInput.EchoCharacter = '•'
+		} else {
+			fv.EnumFilterInput.EchoMode = textinput.EchoNormal
+			fv.EnumFilterInput.EchoCharacter = 0
+		}
+		_ = fv.EnumFilterInput.Focus()
+	} else {
+		fv.EnumFilterInput.EchoMode = textinput.EchoNormal
+		fv.EnumFilterInput.EchoCharacter = 0
+		fv.EnumFilterInput.Blur()
+	}
+
+	firstSel := 0
+	if f.MultiHasOrder && len(f.MultiOrder) > 0 && f.MultiOrder[0] >= 0 && f.MultiOrder[0] < len(checks) {
+		firstSel = f.MultiOrder[0]
+	} else {
+		for i, checked := range checks {
+			if checked {
+				firstSel = i
+				break
+			}
+		}
+	}
+	fv.EnumPopupSelected = firstSel
+	fv.EnumPopupScroll = 0
+	fv.syncFocus()
+
+	if fv.EnumPopupFilterActive {
+		return textinput.Blink
+	}
+	return nil
+}
+
 func (fv *FormViewModel) closeEnumPopup() {
 	fv.EnumPopupOpen = false
+	fv.EnumPopupMulti = false
+	fv.EnumPopupFilterActive = false
+	fv.EnumPopupNavigated = false
+	fv.EnumPopupMultiChecks = nil
 	fv.EnumFilterInput.SetValue("")
 	fv.EnumFilterInput.SetCursor(0)
 	fv.EnumFilterInput.EchoMode = textinput.EchoNormal
@@ -1175,6 +1308,169 @@ func (fv *FormViewModel) handleEnumPopupKey(msg tea.KeyPressMsg, keyStr string) 
 	var cmd tea.Cmd
 	fv.EnumFilterInput, cmd = fv.EnumFilterInput.Update(msg)
 	if fv.EnumFilterInput.Value() != prev {
+		fv.EnumPopupNavigated = false
+		fv.EnumPopupSelected = 0
+		fv.EnumPopupScroll = 0
+	}
+	return fv, cmd, true
+}
+
+func (fv *FormViewModel) filteredMultiEnumIndices() []int {
+	if fv.EnumPopupFieldIdx < 0 || fv.EnumPopupFieldIdx >= len(fv.Fields) {
+		return nil
+	}
+	opts := fv.Fields[fv.EnumPopupFieldIdx].Schema.ItemsEnum
+	if !fv.EnumPopupFilterActive {
+		indices := make([]int, len(opts))
+		for i := range opts {
+			indices[i] = i
+		}
+		return indices
+	}
+	q := strings.ToLower(strings.TrimSpace(fv.EnumFilterInput.Value()))
+	indices := make([]int, 0, len(opts))
+	for i, opt := range opts {
+		if q == "" || strings.Contains(strings.ToLower(opt), q) {
+			indices = append(indices, i)
+		}
+	}
+	return indices
+}
+
+func (fv *FormViewModel) multiFilterContinuesWithSpace() bool {
+	if !fv.EnumPopupFilterActive || fv.EnumPopupNavigated || fv.EnumPopupFieldIdx < 0 || fv.EnumPopupFieldIdx >= len(fv.Fields) {
+		return false
+	}
+	trimmedLeft := strings.TrimLeft(fv.EnumFilterInput.Value(), " \t\r\n")
+	if trimmedLeft == "" {
+		return false
+	}
+	needle := strings.ToLower(trimmedLeft) + " "
+	for _, opt := range fv.Fields[fv.EnumPopupFieldIdx].Schema.ItemsEnum {
+		if strings.Contains(strings.ToLower(opt), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (fv *FormViewModel) togglePopupMultiSelected(filtered []int) {
+	if len(filtered) == 0 {
+		return
+	}
+	if fv.EnumPopupSelected < 0 {
+		fv.EnumPopupSelected = 0
+	}
+	if fv.EnumPopupSelected >= len(filtered) {
+		fv.EnumPopupSelected = len(filtered) - 1
+	}
+	optIdx := filtered[fv.EnumPopupSelected]
+	if optIdx >= 0 && optIdx < len(fv.EnumPopupMultiChecks) {
+		fv.EnumPopupMultiChecks[optIdx] = !fv.EnumPopupMultiChecks[optIdx]
+	}
+}
+
+func (fv *FormViewModel) handleMultiEnumPopupKey(msg tea.KeyPressMsg, keyStr string) (*FormViewModel, tea.Cmd, bool) {
+	filtered := fv.filteredMultiEnumIndices()
+	const popupMaxVisible = 8
+
+	isUp := keyStr == "up" || keyStr == "ctrl+p" || (!fv.EnumPopupFilterActive && fv.KeyMode == KeyModeVim && keyStr == "k")
+	isDown := keyStr == "down" || keyStr == "ctrl+n" || (!fv.EnumPopupFilterActive && fv.KeyMode == KeyModeVim && keyStr == "j")
+
+	switch {
+	case keyStr == "esc" || keyStr == "ctrl+g":
+		fv.closeEnumPopup()
+		return fv, nil, true
+
+	case isUp:
+		fv.EnumPopupNavigated = true
+		if fv.EnumPopupSelected > 0 {
+			fv.EnumPopupSelected--
+			if fv.EnumPopupSelected < fv.EnumPopupScroll {
+				fv.EnumPopupScroll = fv.EnumPopupSelected
+			}
+		}
+		return fv, nil, true
+
+	case isDown:
+		fv.EnumPopupNavigated = true
+		if fv.EnumPopupSelected < len(filtered)-1 {
+			fv.EnumPopupSelected++
+			if fv.EnumPopupSelected >= fv.EnumPopupScroll+popupMaxVisible {
+				fv.EnumPopupScroll = fv.EnumPopupSelected - popupMaxVisible + 1
+			}
+		}
+		return fv, nil, true
+
+	case !fv.EnumPopupFilterActive && keyStr == "home":
+		fv.EnumPopupNavigated = true
+		fv.EnumPopupSelected = 0
+		fv.EnumPopupScroll = 0
+		return fv, nil, true
+
+	case !fv.EnumPopupFilterActive && keyStr == "end":
+		fv.EnumPopupNavigated = true
+		if len(filtered) > 0 {
+			fv.EnumPopupSelected = len(filtered) - 1
+			if fv.EnumPopupSelected >= popupMaxVisible {
+				fv.EnumPopupScroll = fv.EnumPopupSelected - popupMaxVisible + 1
+			}
+		}
+		return fv, nil, true
+
+	case keyStr == "tab" || keyStr == "ctrl+space":
+		fv.togglePopupMultiSelected(filtered)
+		return fv, nil, true
+
+	case (keyStr == "space" || keyStr == " ") && (!fv.EnumPopupFilterActive || !fv.multiFilterContinuesWithSpace()):
+		fv.togglePopupMultiSelected(filtered)
+		return fv, nil, true
+
+	case keyStr == "ctrl+u":
+		if fv.EnumPopupFilterActive {
+			fv.EnumFilterInput.SetValue("")
+			fv.EnumFilterInput.SetCursor(0)
+			fv.EnumPopupNavigated = false
+			fv.EnumPopupSelected = 0
+			fv.EnumPopupScroll = 0
+		}
+		return fv, nil, true
+
+	case keyStr == "enter":
+		if fv.EnumPopupFilterActive && strings.TrimSpace(fv.EnumFilterInput.Value()) != "" && len(filtered) == 0 {
+			return fv, nil, true
+		}
+		if fv.EnumPopupFieldIdx >= 0 && fv.EnumPopupFieldIdx < len(fv.Fields) {
+			field := &fv.Fields[fv.EnumPopupFieldIdx]
+			updated := make([]bool, len(field.Schema.ItemsEnum))
+			copy(updated, fv.EnumPopupMultiChecks)
+			selectionChanged := !boolSlicesEqual(updated, field.MultiSelected)
+			hadInvalidOverride := len(field.MultiRawOverride) > 0 && validateMultiEnumRawItems(field.MultiRawOverride, field.Schema) != ""
+			if selectionChanged || hadInvalidOverride {
+				field.MultiOrder = nil
+				field.MultiHasOrder = false
+				field.MultiRawOverride = nil
+				field.Touched = true
+			}
+			field.MultiSelected = updated
+			fv.revalidateFields()
+		}
+		fv.closeEnumPopup()
+		return fv, nil, true
+	}
+
+	if isStatusFunctionKey(keyStr) {
+		return fv, nil, false
+	}
+	if !fv.EnumPopupFilterActive {
+		return fv, nil, true
+	}
+
+	prev := fv.EnumFilterInput.Value()
+	var cmd tea.Cmd
+	fv.EnumFilterInput, cmd = fv.EnumFilterInput.Update(msg)
+	if fv.EnumFilterInput.Value() != prev {
+		fv.EnumPopupNavigated = false
 		fv.EnumPopupSelected = 0
 		fv.EnumPopupScroll = 0
 	}
@@ -1538,6 +1834,36 @@ func (fv *FormViewModel) resolveField(idx int) (val any, hasValue bool, isDefaul
 		defFloat, hasDef := schemaNumberToFloat64(f.Schema.Default)
 		return parsed, true, hasDef && parsed == defFloat, ""
 
+	case formWidgetMultiEnum:
+		_, defOrder, defOverride, hasDef := parseMultiEnumInput(f.Schema, f.Schema.Default)
+
+		if len(f.MultiRawOverride) > 0 {
+			typedVal := coerceMultiEnumRawOverrideSlice(f.MultiRawOverride, f.Schema)
+			aErr := validateMultiEnumRawItems(f.MultiRawOverride, f.Schema)
+			isDef := hasDef && len(defOverride) > 0 && rawSlicesEqual(f.MultiRawOverride, defOverride)
+			return typedVal, true, isDef, aErr
+		}
+
+		indices := fv.multiEnumEffectiveIndices(f)
+		if len(indices) == 0 {
+			defIsEmpty := hasDef && len(defOverride) == 0 && len(defOrder) == 0
+			if f.Schema.Required {
+				return nil, false, !hasDef || defIsEmpty, "required"
+			}
+			if hasDef || f.InitialSet || f.Touched {
+				typedEmpty := coerceMultiEnumIndexedSlice(nil, f.Schema)
+				return typedEmpty, true, defIsEmpty, validateMultiEnumIndices(nil, f.Schema)
+			}
+			return nil, false, true, ""
+		}
+
+		typedVal := coerceMultiEnumIndexedSlice(indices, f.Schema)
+		if aErr := validateMultiEnumIndices(indices, f.Schema); aErr != "" {
+			return typedVal, true, false, aErr
+		}
+		isDef := hasDef && len(defOverride) == 0 && slices.Equal(indices, defOrder)
+		return typedVal, true, isDef, ""
+
 	case formWidgetArray:
 		raw := strings.TrimSpace(stripCRLF(f.Input.Value()))
 		if raw == "" {
@@ -1636,16 +1962,28 @@ func validateArrayItems(items []string, fs FormFieldSchema) string {
 	if fs.MaxItems != nil && len(items) > *fs.MaxItems {
 		return fmt.Sprintf("must have at most %d item(s)", *fs.MaxItems)
 	}
+	if fs.UniqueItems {
+		seen := make(map[string]struct{}, len(items))
+		for _, item := range items {
+			key := canonicalArrayItemKey(item, fs)
+			if _, dup := seen[key]; dup {
+				if fs.IsSecret() {
+					return "items must be unique"
+				}
+				return fmt.Sprintf("duplicate item %q (items must be unique)", formatter.EscapeControlChars(item))
+			}
+			seen[key] = struct{}{}
+		}
+	}
 	if len(fs.ItemsEnum) > 0 {
 		for _, item := range items {
-			if indexOfString(fs.ItemsEnum, item) < 0 {
-				shownItem := formatter.EscapeControlChars(item)
+			if matchItemsEnumOptionIndex(fs, item) < 0 {
 				if fs.IsSecret() {
-					shownItem = MaskedSecretPlaceholder
+					return fmt.Sprintf("invalid item %q", MaskedSecretPlaceholder)
 				}
 				return fmt.Sprintf(
 					"invalid item %q (allowed: %s)",
-					shownItem,
+					formatter.EscapeControlChars(item),
 					formatter.EscapeControlChars(strings.Join(fs.ItemsEnum, ", ")),
 				)
 			}
@@ -1736,6 +2074,9 @@ func (fv *FormViewModel) Render(width, height int, noColor bool) string {
 	th := CurrentTheme()
 
 	if fv.EnumPopupOpen {
+		if fv.EnumPopupMulti {
+			return fv.renderMultiEnumPopup(innerW, height, th, noColor)
+		}
 		return fv.renderEnumPopup(innerW, height, th, noColor)
 	}
 
@@ -2065,6 +2406,55 @@ func (fv *FormViewModel) renderFieldWidget(f *formFieldState, focused bool, inne
 		}
 		return selText
 
+	case formWidgetMultiEnum:
+		var items []string
+		if len(f.MultiRawOverride) > 0 {
+			rawItems := make([]string, len(f.MultiRawOverride))
+			for i, elem := range f.MultiRawOverride {
+				rawItems[i] = formatScalarDefault(elem)
+			}
+			items = rawItems
+		} else {
+			indices := fv.multiEnumEffectiveIndices(f)
+			selItems := make([]string, 0, len(indices))
+			for _, optIdx := range indices {
+				if optIdx >= 0 && optIdx < len(f.Schema.ItemsEnum) {
+					selItems = append(selItems, f.Schema.ItemsEnum[optIdx])
+				}
+			}
+			items = selItems
+		}
+		summaryPlain := "(none)"
+		if len(items) > 0 {
+			countSuffix := fmt.Sprintf(" (%d selected)", len(items))
+			if f.Schema.IsSecret() {
+				summaryPlain = "[" + MaskedSecretPlaceholder + "]" + countSuffix
+			} else {
+				safeItems := make([]string, len(items))
+				for i, item := range items {
+					safeItems[i] = formatter.EscapeControlChars(item)
+				}
+				chipBody := "[" + strings.Join(safeItems, ", ") + "]"
+				chipMaxW := maxW - runewidth.StringWidth(countSuffix)
+				if chipMaxW >= 6 && runewidth.StringWidth(chipBody) > chipMaxW {
+					chipBody = "[" + truncateDisplayWidth(strings.Join(safeItems, ", "), chipMaxW-2) + "]"
+				}
+				summaryPlain = chipBody + countSuffix
+			}
+		}
+		summaryPlain = truncateDisplayWidth(summaryPlain, maxW)
+		selText := valStyle.Render(summaryPlain)
+		if focused {
+			hint := fmt.Sprintf("(Enter/Space: select from %d options)", len(f.Schema.ItemsEnum))
+			if runewidth.StringWidth(summaryPlain)+2+runewidth.StringWidth(hint) > maxW {
+				hint = "(Enter/Space: select)"
+			}
+			if runewidth.StringWidth(summaryPlain)+2+runewidth.StringWidth(hint) <= maxW {
+				return selText + "  " + dimStyle.Render(hint)
+			}
+		}
+		return selText
+
 	case formWidgetInteger, formWidgetNumber, formWidgetString, formWidgetArray:
 		suffixPlain := ""
 		suffixStyled := ""
@@ -2287,6 +2677,111 @@ func (fv *FormViewModel) renderEnumPopup(innerW, height int, th Theme, noColor b
 
 	if len(lines) < height {
 		lines = append(lines, clampANSITextWidth("  "+dimStyle.Render("↑/↓ move  Enter select  Esc cancel"), innerW))
+	}
+	if len(lines) > height {
+		lines = lines[:height]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (fv *FormViewModel) renderMultiEnumPopup(innerW, height int, th Theme, noColor bool) string {
+	f := fv.Fields[fv.EnumPopupFieldIdx]
+	title := f.Schema.Title
+	if title == "" {
+		title = f.Schema.Name
+	}
+	title = formatter.EscapeControlChars(title)
+
+	headingStyle := lipgloss.NewStyle().Bold(true)
+	if !noColor && th.HeaderFG != nil {
+		headingStyle = headingStyle.Foreground(th.HeaderFG)
+	}
+	dimStyle := lipgloss.NewStyle()
+	if !noColor && th.GhostFG != nil {
+		dimStyle = dimStyle.Foreground(th.GhostFG)
+	}
+
+	checkedCount := countTrueBools(fv.EnumPopupMultiChecks)
+	filtered := fv.filteredMultiEnumIndices()
+
+	var lines []string
+	if fv.EnumPopupFilterActive {
+		heading := fmt.Sprintf("Select %s (%d selected, %d/%d)", title, checkedCount, len(filtered), len(f.Schema.ItemsEnum))
+		lines = append(lines, clampANSITextWidth("  "+headingStyle.Render(heading), innerW))
+		fv.EnumFilterInput.SetWidth(popupFilterBodyWidth(innerW, fv.EnumFilterInput.Prompt))
+		filterView := fv.EnumFilterInput.View()
+		if noColor {
+			filterView = strings.TrimRight(ansiRegexp.ReplaceAllString(filterView, ""), " ")
+		}
+		lines = append(lines, clampANSITextWidth("  "+filterView, innerW))
+	} else {
+		heading := fmt.Sprintf("Select %s (%d selected)", title, checkedCount)
+		lines = append(lines, clampANSITextWidth("  "+headingStyle.Render(heading), innerW))
+	}
+	if height > 4 {
+		lines = append(lines, "")
+	}
+
+	listBudget := height - len(lines) - 1
+	if listBudget < 1 {
+		listBudget = 1
+	}
+
+	if len(filtered) == 0 {
+		lines = append(lines, clampANSITextWidth("  "+dimStyle.Render("(no matching options)"), innerW))
+	} else {
+		if fv.EnumPopupSelected >= len(filtered) {
+			fv.EnumPopupSelected = len(filtered) - 1
+		}
+		if fv.EnumPopupSelected < 0 {
+			fv.EnumPopupSelected = 0
+		}
+		if fv.EnumPopupSelected < fv.EnumPopupScroll {
+			fv.EnumPopupScroll = fv.EnumPopupSelected
+		}
+		if fv.EnumPopupSelected >= fv.EnumPopupScroll+listBudget {
+			fv.EnumPopupScroll = fv.EnumPopupSelected - listBudget + 1
+		}
+		end := fv.EnumPopupScroll + listBudget
+		if end > len(filtered) {
+			end = len(filtered)
+		}
+		optMaxW := innerW - 10
+		if optMaxW < 4 {
+			optMaxW = 4
+		}
+		for pos := fv.EnumPopupScroll; pos < end; pos++ {
+			optIdx := filtered[pos]
+			box := "[ ]"
+			if optIdx >= 0 && optIdx < len(fv.EnumPopupMultiChecks) && fv.EnumPopupMultiChecks[optIdx] {
+				box = "[x]"
+			}
+			rawOpt := f.Schema.ItemsEnum[optIdx]
+			if f.Schema.IsSecret() {
+				rawOpt = MaskedSecretPlaceholder
+			} else {
+				rawOpt = formatter.EscapeControlChars(rawOpt)
+			}
+			optLabel := truncateDisplayWidth(rawOpt, optMaxW)
+			rowText := box + " " + optLabel
+			if pos == fv.EnumPopupSelected {
+				selStyle := lipgloss.NewStyle().Bold(true)
+				if !noColor && th.HeaderFG != nil {
+					selStyle = selStyle.Foreground(th.HeaderFG)
+				}
+				lines = append(lines, clampANSITextWidth("  ▸ "+selStyle.Render(rowText), innerW))
+			} else {
+				lines = append(lines, clampANSITextWidth("    "+rowText, innerW))
+			}
+		}
+	}
+
+	if len(lines) < height {
+		footerHint := "↑/↓ move  Space toggle  Enter confirm  Esc cancel"
+		if fv.EnumPopupFilterActive {
+			footerHint = "↑/↓ move  Space/Tab toggle  Enter confirm  Esc cancel"
+		}
+		lines = append(lines, clampANSITextWidth("  "+dimStyle.Render(footerHint), innerW))
 	}
 	if len(lines) > height {
 		lines = lines[:height]
@@ -3046,6 +3541,9 @@ func ResolvePlainTextForm(data any, ds *DisplaySchema) ([]FormSummaryField, stri
 		if !hasRawInput && st.Schema.Default == nil && st.Kind == formWidgetBoolean && !st.Schema.Required {
 			hasVal = false
 		}
+		if isEmptyFormSlice(val) {
+			hasVal = false
+		}
 		displayVal := ""
 		if hasVal && val != nil {
 			if st.Schema.IsSecret() {
@@ -3069,6 +3567,30 @@ func formatFormSummaryValue(v any) string {
 	switch arr := v.(type) {
 	case []string:
 		return strings.Join(arr, ", ")
+	case []int:
+		parts := make([]string, len(arr))
+		for i, elem := range arr {
+			parts[i] = strconv.Itoa(elem)
+		}
+		return strings.Join(parts, ", ")
+	case []int64:
+		parts := make([]string, len(arr))
+		for i, elem := range arr {
+			parts[i] = strconv.FormatInt(elem, 10)
+		}
+		return strings.Join(parts, ", ")
+	case []float64:
+		parts := make([]string, len(arr))
+		for i, elem := range arr {
+			parts[i] = strconv.FormatFloat(elem, 'f', -1, 64)
+		}
+		return strings.Join(parts, ", ")
+	case []bool:
+		parts := make([]string, len(arr))
+		for i, elem := range arr {
+			parts[i] = strconv.FormatBool(elem)
+		}
+		return strings.Join(parts, ", ")
 	case []any:
 		parts := make([]string, 0, len(arr))
 		for _, elem := range arr {
@@ -3077,6 +3599,25 @@ func formatFormSummaryValue(v any) string {
 		return strings.Join(parts, ", ")
 	default:
 		return formatScalarDefault(v)
+	}
+}
+
+func isEmptyFormSlice(v any) bool {
+	switch arr := v.(type) {
+	case []string:
+		return len(arr) == 0
+	case []int:
+		return len(arr) == 0
+	case []int64:
+		return len(arr) == 0
+	case []float64:
+		return len(arr) == 0
+	case []bool:
+		return len(arr) == 0
+	case []any:
+		return len(arr) == 0
+	default:
+		return false
 	}
 }
 
@@ -3107,15 +3648,597 @@ func matchEnumOptionIndex(fs FormFieldSchema, candidate string) int {
 	if idx := indexOfString(fs.Enum, candidate); idx >= 0 {
 		return idx
 	}
-	if fs.Type == "integer" || fs.Type == "number" || fs.Type == "boolean" {
-		target := coerceEnumTypedValue(candidate, fs.Type)
-		for i, opt := range fs.Enum {
-			if reflect.DeepEqual(coerceEnumTypedValue(opt, fs.Type), target) {
+	return matchTypedScalarStringSlice(fs.Enum, candidate, fs.Type)
+}
+
+func matchItemsEnumOptionIndex(fs FormFieldSchema, candidate string) int {
+	if idx := indexOfString(fs.ItemsEnum, candidate); idx >= 0 {
+		return idx
+	}
+	return matchTypedScalarStringSlice(fs.ItemsEnum, candidate, fs.ItemsType)
+}
+
+func matchTypedScalarStringSlice(opts []string, candidate, schemaType string) int {
+	switch schemaType {
+	case "integer":
+		canonCand, ok := NormalizeJSONIntegerString(candidate, 512)
+		if !ok {
+			return -1
+		}
+		for i, opt := range opts {
+			if canonOpt, optOK := NormalizeJSONIntegerString(opt, 512); optOK && canonOpt == canonCand {
+				return i
+			}
+		}
+	case "number":
+		candBF, _, err := new(big.Float).SetPrec(256).Parse(strings.TrimSpace(candidate), 10)
+		if err != nil {
+			return -1
+		}
+		for i, opt := range opts {
+			if optBF, _, optErr := new(big.Float).SetPrec(256).Parse(strings.TrimSpace(opt), 10); optErr == nil && candBF.Cmp(optBF) == 0 {
+				return i
+			}
+		}
+	case "boolean":
+		candBool, err := strconv.ParseBool(strings.TrimSpace(candidate))
+		if err != nil {
+			return -1
+		}
+		for i, opt := range opts {
+			if optBool, optErr := strconv.ParseBool(strings.TrimSpace(opt)); optErr == nil && optBool == candBool {
 				return i
 			}
 		}
 	}
 	return -1
+}
+
+func canonicalArrayItemKey(item string, fs FormFieldSchema) string {
+	if len(fs.ItemsEnum) > 0 {
+		if idx := matchItemsEnumOptionIndex(fs, item); idx >= 0 {
+			return "enum:" + strconv.Itoa(idx)
+		}
+	}
+	switch fs.ItemsType {
+	case "integer":
+		if canon, ok := NormalizeJSONIntegerString(item, 512); ok {
+			return "int:" + canon
+		}
+	case "number":
+		if bf, _, err := new(big.Float).SetPrec(256).Parse(strings.TrimSpace(item), 10); err == nil {
+			return "num:" + bf.Text('g', 80)
+		}
+	case "boolean":
+		if b, err := strconv.ParseBool(item); err == nil {
+			return "bool:" + strconv.FormatBool(b)
+		}
+	}
+	return "raw:" + item
+}
+
+func (fv *FormViewModel) multiEnumEffectiveIndices(f *formFieldState) []int {
+	if f.MultiHasOrder {
+		out := make([]int, len(f.MultiOrder))
+		copy(out, f.MultiOrder)
+		return out
+	}
+	return selectedOptionIndices(f.Schema, f.MultiSelected)
+}
+
+func selectedOptionIndices(fs FormFieldSchema, selected []bool) []int {
+	out := make([]int, 0, len(fs.ItemsEnum))
+	for i := range fs.ItemsEnum {
+		if i < len(selected) && selected[i] {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+func validateMultiEnumIndices(indices []int, fs FormFieldSchema) string {
+	if fs.MinItems != nil && len(indices) < *fs.MinItems {
+		return fmt.Sprintf("must have at least %d item(s)", *fs.MinItems)
+	}
+	if fs.MaxItems != nil && len(indices) > *fs.MaxItems {
+		return fmt.Sprintf("must have at most %d item(s)", *fs.MaxItems)
+	}
+	return ""
+}
+
+func validateMultiEnumRawItems(elems []any, fs FormFieldSchema) string {
+	if fs.MinItems != nil && len(elems) < *fs.MinItems {
+		return fmt.Sprintf("must have at least %d item(s)", *fs.MinItems)
+	}
+	if fs.MaxItems != nil && len(elems) > *fs.MaxItems {
+		return fmt.Sprintf("must have at most %d item(s)", *fs.MaxItems)
+	}
+	if fs.UniqueItems {
+		seen := make(map[string]struct{}, len(elems))
+		for _, elem := range elems {
+			key := canonicalRawMultiEnumKey(elem, fs)
+			if _, dup := seen[key]; dup {
+				if fs.IsSecret() {
+					return "items must be unique"
+				}
+				return fmt.Sprintf("duplicate item %q (items must be unique)", formatter.EscapeControlChars(formatScalarDefault(elem)))
+			}
+			seen[key] = struct{}{}
+		}
+	}
+	if len(fs.ItemsEnum) > 0 {
+		for _, elem := range elems {
+			if matchMultiEnumRawElement(fs, elem) < 0 {
+				if fs.IsSecret() {
+					return fmt.Sprintf("invalid item %q", MaskedSecretPlaceholder)
+				}
+				return fmt.Sprintf(
+					"invalid item %q (allowed: %s)",
+					formatter.EscapeControlChars(formatScalarDefault(elem)),
+					formatter.EscapeControlChars(strings.Join(fs.ItemsEnum, ", ")),
+				)
+			}
+		}
+	}
+	return ""
+}
+
+func canonicalRawMultiEnumKey(elem any, fs FormFieldSchema) string {
+	if idx := matchMultiEnumRawElement(fs, elem); idx >= 0 {
+		return "opt:" + strconv.Itoa(idx)
+	}
+	switch v := elem.(type) {
+	case bool:
+		return "bool:" + strconv.FormatBool(v)
+	case string:
+		return "str:" + v
+	default:
+		s := formatScalarDefault(elem)
+		if canon, ok := NormalizeJSONIntegerString(s, 512); ok {
+			return "int:" + canon
+		}
+		if bf, ok := numericRawBigFloat(elem); ok {
+			return "num:" + bf.Text('g', 80)
+		}
+		return fmt.Sprintf("%T:%s", elem, s)
+	}
+}
+
+func isNumericRawValue(v any) bool {
+	switch v.(type) {
+	case int, int64, int32, uint, uint64, float32, float64, json.Number:
+		return true
+	default:
+		return false
+	}
+}
+
+func numericRawBigFloat(v any) (*big.Float, bool) {
+	switch n := v.(type) {
+	case int:
+		return new(big.Float).SetPrec(256).SetInt64(int64(n)), true
+	case int64:
+		return new(big.Float).SetPrec(256).SetInt64(n), true
+	case int32:
+		return new(big.Float).SetPrec(256).SetInt64(int64(n)), true
+	case uint:
+		return new(big.Float).SetPrec(256).SetUint64(uint64(n)), true
+	case uint64:
+		return new(big.Float).SetPrec(256).SetUint64(n), true
+	case float32:
+		f := float64(n)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return nil, false
+		}
+		if math.Trunc(f) == f {
+			return new(big.Float).SetPrec(256).SetFloat64(f), true
+		}
+		bf, _, err := new(big.Float).SetPrec(256).Parse(strconv.FormatFloat(f, 'g', -1, 32), 10)
+		if err != nil {
+			return nil, false
+		}
+		return bf, true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, false
+		}
+		if math.Trunc(n) == n {
+			return new(big.Float).SetPrec(256).SetFloat64(n), true
+		}
+		bf, _, err := new(big.Float).SetPrec(256).Parse(strconv.FormatFloat(n, 'g', -1, 64), 10)
+		if err != nil {
+			return nil, false
+		}
+		return bf, true
+	case json.Number:
+		bf, _, err := new(big.Float).SetPrec(256).Parse(strings.TrimSpace(n.String()), 10)
+		if err != nil {
+			return nil, false
+		}
+		return bf, true
+	default:
+		return nil, false
+	}
+}
+
+func numericValuesEqual(a, b any) bool {
+	af, aOK := numericRawBigFloat(a)
+	bf, bOK := numericRawBigFloat(b)
+	return aOK && bOK && af.Cmp(bf) == 0
+}
+
+func matchMultiEnumRawElement(fs FormFieldSchema, elem any) int {
+	if len(fs.itemsEnumRaw) == len(fs.ItemsEnum) && len(fs.itemsEnumRaw) > 0 {
+		switch v := elem.(type) {
+		case bool:
+			for i, raw := range fs.itemsEnumRaw {
+				if rb, ok := raw.(bool); ok && rb == v {
+					return i
+				}
+			}
+			return -1
+		case string:
+			for i, raw := range fs.itemsEnumRaw {
+				if rs, ok := raw.(string); ok && rs == v {
+					return i
+				}
+			}
+			if fs.ItemsType == "integer" || fs.ItemsType == "number" || fs.ItemsType == "boolean" {
+				if idx := matchItemsEnumOptionIndex(fs, v); idx >= 0 {
+					return idx
+				}
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					return matchItemsEnumOptionIndex(fs, trimmed)
+				}
+			}
+			return -1
+		default:
+			if isNumericRawValue(elem) {
+				for i, raw := range fs.itemsEnumRaw {
+					if isNumericRawValue(raw) && numericValuesEqual(elem, raw) {
+						return i
+					}
+				}
+				return -1
+			}
+		}
+	}
+
+	s := formatScalarDefault(elem)
+	if idx := matchItemsEnumOptionIndex(fs, s); idx >= 0 {
+		return idx
+	}
+	if trimmed := strings.TrimSpace(s); trimmed != "" && trimmed != s {
+		return matchItemsEnumOptionIndex(fs, trimmed)
+	}
+	return -1
+}
+
+func parseMultiEnumInput(fs FormFieldSchema, raw any) (selected []bool, order []int, override []any, ok bool) {
+	selected = make([]bool, len(fs.ItemsEnum))
+	if raw == nil {
+		return selected, nil, nil, false
+	}
+	elems, validSlice := extractMultiEnumRawElements(raw)
+	if !validSlice {
+		elems = []any{raw}
+	}
+	order = make([]int, 0, len(elems))
+	hasInvalid := false
+	hasDuplicate := false
+	for _, elem := range elems {
+		idx := matchMultiEnumRawElement(fs, elem)
+		if idx < 0 {
+			hasInvalid = true
+			continue
+		}
+		if selected[idx] {
+			hasDuplicate = true
+			continue
+		}
+		selected[idx] = true
+		order = append(order, idx)
+	}
+	if hasInvalid || hasDuplicate {
+		override = make([]any, len(elems))
+		copy(override, elems)
+	}
+	return selected, order, override, true
+}
+
+func extractMultiEnumRawElements(v any) ([]any, bool) {
+	switch arr := v.(type) {
+	case []string:
+		out := make([]any, len(arr))
+		for i, s := range arr {
+			out[i] = s
+		}
+		return out, true
+	case []int:
+		out := make([]any, len(arr))
+		for i, n := range arr {
+			out[i] = n
+		}
+		return out, true
+	case []int64:
+		out := make([]any, len(arr))
+		for i, n := range arr {
+			out[i] = n
+		}
+		return out, true
+	case []float64:
+		out := make([]any, 0, len(arr))
+		for _, n := range arr {
+			if !math.IsNaN(n) && !math.IsInf(n, 0) {
+				out = append(out, n)
+			}
+		}
+		return out, true
+	case []bool:
+		out := make([]any, len(arr))
+		for i, b := range arr {
+			out[i] = b
+		}
+		return out, true
+	case []any:
+		out := make([]any, 0, len(arr))
+		for _, elem := range arr {
+			if elem != nil {
+				out = append(out, elem)
+			}
+		}
+		return out, true
+	case string:
+		parts := splitCommaSeparated(arr)
+		out := make([]any, len(parts))
+		for i, p := range parts {
+			out[i] = p
+		}
+		return out, true
+	default:
+		return nil, false
+	}
+}
+
+func rawSlicesEqual(a, b []any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if isNumericRawValue(a[i]) && isNumericRawValue(b[i]) {
+			if !numericValuesEqual(a[i], b[i]) {
+				return false
+			}
+			continue
+		}
+		if !reflect.DeepEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func countTrueBools(b []bool) int {
+	n := 0
+	for _, v := range b {
+		if v {
+			n++
+		}
+	}
+	return n
+}
+
+func boolSlicesEqual(a, b []bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasNonStringRawEnum(raw []any) bool {
+	for _, elem := range raw {
+		if _, ok := elem.(string); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+func coerceSingleRawValue(raw any) any {
+	switch val := raw.(type) {
+	case string:
+		return val
+	case bool:
+		return val
+	case int:
+		return val
+	case int64:
+		return intOrInt64(val)
+	case float64:
+		return val
+	case float32:
+		return float64(val)
+	case json.Number:
+		rawStr := val.String()
+		if !strings.ContainsAny(rawStr, ".eE") {
+			if i64, ok := parseExactInt64String(rawStr); ok {
+				return intOrInt64(i64)
+			}
+			if canon, ok := NormalizeJSONIntegerString(rawStr, 512); ok {
+				return json.Number(canon)
+			}
+		}
+		if integerLosesFloat64Precision(rawStr) {
+			if i64, ok := parseExactInt64String(rawStr); ok {
+				return intOrInt64(i64)
+			}
+			if canon, ok := NormalizeJSONIntegerString(rawStr, 512); ok {
+				return json.Number(canon)
+			}
+		}
+		if f, err := val.Float64(); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) {
+			return f
+		}
+		return val
+	default:
+		return formatScalarDefault(raw)
+	}
+}
+
+func integerLosesFloat64Precision(s string) bool {
+	canon, ok := NormalizeJSONIntegerString(s, 512)
+	if !ok {
+		return false
+	}
+	f, err := strconv.ParseFloat(canon, 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return true
+	}
+	bi, acc := new(big.Float).SetPrec(256).SetFloat64(f).Int(nil)
+	if acc != big.Exact {
+		return true
+	}
+	return bi.String() != canon
+}
+
+func coerceMultiEnumIndexedSlice(indices []int, fs FormFieldSchema) any {
+	items := make([]string, len(indices))
+	for i, optIdx := range indices {
+		if optIdx >= 0 && optIdx < len(fs.ItemsEnum) {
+			items[i] = fs.ItemsEnum[optIdx]
+		}
+	}
+
+	switch fs.ItemsType {
+	case "integer":
+		ints := make([]int, 0, len(items))
+		int64s := make([]int64, 0, len(items))
+		allFitInt := true
+		allFitInt64 := true
+		for _, s := range items {
+			i64, ok := parseExactInt64String(s)
+			if !ok {
+				allFitInt = false
+				allFitInt64 = false
+				break
+			}
+			int64s = append(int64s, i64)
+			if v, err := strconv.Atoi(strconv.FormatInt(i64, 10)); err == nil {
+				ints = append(ints, v)
+			} else {
+				allFitInt = false
+			}
+		}
+		if allFitInt {
+			return ints
+		}
+		if allFitInt64 {
+			return int64s
+		}
+		out := make([]any, len(items))
+		for i, s := range items {
+			out[i] = coerceEnumTypedValue(s, "integer")
+		}
+		return out
+
+	case "number":
+		floats := make([]float64, 0, len(items))
+		lossless := true
+		for _, s := range items {
+			if integerLosesFloat64Precision(s) {
+				lossless = false
+				break
+			}
+			f, err := strconv.ParseFloat(s, 64)
+			if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+				lossless = false
+				break
+			}
+			floats = append(floats, f)
+		}
+		if lossless {
+			return floats
+		}
+		out := make([]any, len(indices))
+		for i, optIdx := range indices {
+			if optIdx >= 0 && optIdx < len(fs.itemsEnumRaw) {
+				out[i] = coerceSingleRawValue(fs.itemsEnumRaw[optIdx])
+				continue
+			}
+			s := items[i]
+			if integerLosesFloat64Precision(s) {
+				out[i] = coerceEnumTypedValue(s, "integer")
+			} else {
+				out[i] = coerceEnumTypedValue(s, "number")
+			}
+		}
+		return out
+
+	case "boolean":
+		bools := make([]bool, 0, len(items))
+		for _, s := range items {
+			b, err := strconv.ParseBool(s)
+			if err != nil {
+				out := make([]any, len(items))
+				for j, raw := range items {
+					out[j] = coerceEnumTypedValue(raw, "boolean")
+				}
+				return out
+			}
+			bools = append(bools, b)
+		}
+		return bools
+
+	case "string":
+		return items
+
+	default:
+		if hasNonStringRawEnum(fs.itemsEnumRaw) {
+			out := make([]any, len(indices))
+			for i, optIdx := range indices {
+				if optIdx >= 0 && optIdx < len(fs.itemsEnumRaw) {
+					out[i] = coerceSingleRawValue(fs.itemsEnumRaw[optIdx])
+				} else {
+					out[i] = items[i]
+				}
+			}
+			return out
+		}
+		return items
+	}
+}
+
+func coerceMultiEnumRawOverrideSlice(elems []any, fs FormFieldSchema) any {
+	indices := make([]int, 0, len(elems))
+	allMatched := true
+	for _, elem := range elems {
+		idx := matchMultiEnumRawElement(fs, elem)
+		if idx < 0 {
+			allMatched = false
+			break
+		}
+		indices = append(indices, idx)
+	}
+	if allMatched {
+		return coerceMultiEnumIndexedSlice(indices, fs)
+	}
+	if fs.ItemsType == "string" || (fs.ItemsType == "" && !hasNonStringRawEnum(fs.itemsEnumRaw)) {
+		strs := make([]string, len(elems))
+		for i, elem := range elems {
+			strs[i] = formatScalarDefault(elem)
+		}
+		return strs
+	}
+	out := make([]any, len(elems))
+	for i, elem := range elems {
+		out[i] = coerceSingleRawValue(elem)
+	}
+	return out
 }
 
 func indexOfString(haystack []string, needle string) int {
