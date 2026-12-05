@@ -119,6 +119,9 @@ func computePanelLayoutMetrics(state PanelLayoutState) panelLayoutMetrics {
 	}
 
 	bottomHeight := 1
+	if state.HideFooter {
+		bottomHeight = 0
+	}
 	statusPanelWidth := winW
 	if statusPanelWidth < 1 {
 		statusPanelWidth = 1
@@ -162,6 +165,23 @@ func computePanelLayoutMetrics(state PanelLayoutState) panelLayoutMetrics {
 	infoContent := strings.TrimSpace(state.InfoPopupText)
 	if infoContent != "" {
 		infoContent = renderHelpMarkdown(infoContent, panelWidth-2, state.NoColor)
+	}
+
+	if statusPanelHeight > 0 {
+		minContentRows := 3
+		if state.HelpVisible {
+			minContentRows = 4
+		}
+		if infoContent != "" {
+			minContentRows += 3
+		}
+		maxStatusHeight := winH - bottomHeight - inputPanelHeight - minContentRows
+		if maxStatusHeight < 0 {
+			maxStatusHeight = 0
+		}
+		if statusPanelHeight > maxStatusHeight {
+			statusPanelHeight = maxStatusHeight
+		}
 	}
 
 	mainHeight := winH - bottomHeight - statusPanelHeight - inputPanelHeight
@@ -450,56 +470,45 @@ func RenderPanelLayout(state PanelLayoutState) string {
 	}
 
 	statusPanel := ""
-	if state.InputVisible {
+	if statusPanelHeight > 0 {
 		msg := wrapPlainText(strings.TrimRight(state.InfoMessage, "\n"), statusPanelWidth)
-		lines := strings.Split(msg, "\n")
-		if len(lines) < statusPanelHeight {
-			for len(lines) < statusPanelHeight {
-				lines = append(lines, "")
+		lines := boundStatusPanelLines(strings.Split(msg, "\n"), statusPanelHeight, statusPanelWidth)
+		if state.InputVisible {
+			style := lipgloss.NewStyle()
+			if !state.NoColor {
+				theme := CurrentTheme()
+				if state.InfoError {
+					style = style.Foreground(theme.StatusError)
+				} else {
+					style = style.Foreground(theme.StatusColor)
+				}
 			}
-		}
-		style := lipgloss.NewStyle()
-		if !state.NoColor {
-			theme := CurrentTheme()
-			if state.InfoError {
-				style = style.Foreground(theme.StatusError)
-			} else {
-				style = style.Foreground(theme.StatusColor)
+			for i, line := range lines {
+				lines[i] = padANSIToWidth(style.Render(line), statusPanelWidth)
 			}
-		}
-		for i, line := range lines {
-			lines[i] = padANSIToWidth(style.Render(line), statusPanelWidth)
-		}
-		statusPanel = strings.Join(lines, "\n")
-	} else {
-		msg := wrapPlainText(strings.TrimRight(state.InfoMessage, "\n"), statusPanelWidth)
-		lines := strings.Split(msg, "\n")
-		if len(lines) < statusPanelHeight {
-			for len(lines) < statusPanelHeight {
-				lines = append(lines, "")
+		} else {
+			style := lipgloss.NewStyle()
+			if !state.NoColor {
+				theme := CurrentTheme()
+				if state.InfoError {
+					style = style.Foreground(theme.StatusError)
+				} else {
+					style = style.Foreground(theme.StatusSuccess)
+				}
 			}
-		}
-		style := lipgloss.NewStyle()
-		if !state.NoColor {
-			theme := CurrentTheme()
-			if state.InfoError {
-				style = style.Foreground(theme.StatusError)
-			} else {
-				style = style.Foreground(theme.StatusSuccess)
+			for i, line := range lines {
+				styled := style.Render(line)
+				msgWidth := ansiVisibleWidth(styled)
+				if msgWidth > statusPanelWidth {
+					styled = runewidth.Truncate(styled, statusPanelWidth, "")
+					msgWidth = ansiVisibleWidth(styled)
+				}
+				padding := statusPanelWidth - msgWidth
+				if padding < 0 {
+					padding = 0
+				}
+				lines[i] = strings.Repeat(" ", padding) + styled
 			}
-		}
-		for i, line := range lines {
-			styled := style.Render(line)
-			msgWidth := ansiVisibleWidth(styled)
-			if msgWidth > statusPanelWidth {
-				styled = runewidth.Truncate(styled, statusPanelWidth, "")
-				msgWidth = ansiVisibleWidth(styled)
-			}
-			padding := statusPanelWidth - msgWidth
-			if padding < 0 {
-				padding = 0
-			}
-			lines[i] = strings.Repeat(" ", padding) + styled
 		}
 		statusPanel = strings.Join(lines, "\n")
 	}
@@ -759,4 +768,29 @@ func RenderPanelLayout(state PanelLayoutState) string {
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+func boundStatusPanelLines(lines []string, maxLines, maxWidth int) []string {
+	if maxLines <= 0 {
+		return nil
+	}
+	if len(lines) > maxLines {
+		bounded := append([]string(nil), lines[:maxLines]...)
+		last := bounded[maxLines-1]
+		switch {
+		case maxWidth <= 0:
+			bounded[maxLines-1] = last + "..."
+		case maxWidth <= 3:
+			bounded[maxLines-1] = runewidth.Truncate(last, maxWidth, "")
+		case runewidth.StringWidth(last)+3 <= maxWidth:
+			bounded[maxLines-1] = last + "..."
+		default:
+			bounded[maxLines-1] = strings.TrimRight(runewidth.Truncate(last, maxWidth-3, ""), " ") + "..."
+		}
+		return bounded
+	}
+	for len(lines) < maxLines {
+		lines = append(lines, "")
+	}
+	return lines
 }

@@ -62,6 +62,10 @@ type ColumnHint struct {
 	// MaxWidth caps the column width (in characters). 0 = no cap.
 	MaxWidth int
 
+	// HardMaxWidth prevents surplus-width reclamation from expanding this column
+	// beyond MaxWidth when Flex columns leave unused horizontal space.
+	HardMaxWidth bool
+
 	// Priority controls column importance when shrinking.
 	// Higher values resist shrinking; lower values shrink first.
 	Priority int

@@ -150,6 +150,9 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 			infoMessage = hint
 		}
 	}
+	if infoMessage == "" {
+		infoMessage = m.effectiveSummaryFooter()
+	}
 
 	var colHints map[string]formatter.ColumnHint
 	if (m.DisplaySchema != nil && len(m.DisplaySchema.ColumnHints) > 0) || len(m.ColumnHints) > 0 || len(opts.ColumnHints) > 0 {
@@ -161,7 +164,7 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		maps.Copy(colHints, opts.ColumnHints)
 	}
 
-	schemaActive := m.DisplaySchema != nil && !m.ShowRawView
+	schemaActive := m.DisplaySchema.HasCustomView() && !m.ShowRawView
 	state := PanelLayoutState{
 		WinWidth:        m.WinWidth,
 		WinHeight:       m.WinHeight,
@@ -271,16 +274,23 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		state.SplitRightContent = strings.Join(visibleLines, "\n")
 		state.SplitRightFooterLeft = rightFooterLeft
 		state.SplitRightFooterLabel = rightFooterLabel
-	} else if customContent, ok := m.renderCustomViewContent(); ok {
-		// Apply custom view mode content (list/detail views)
-		state.CustomContent = customContent
-		// Title is in the top border; clear the bottom-left path label
-		// so it doesn't show a meaningless path like "_.code".
-		state.PathLabel = ""
-		if count, sel, label := m.customViewRowCount(); label != "" {
-			state.CustomFooterLabel = label
-			state.RowCount = count
-			state.SelectedRow = sel - 1
+	} else if m.activeCustomView() != nil {
+		metrics := computePanelLayoutMetrics(state)
+		visibleHeight := metrics.dataPanelHeight - 2
+		if visibleHeight < 1 {
+			visibleHeight = 1
+		}
+		if customContent, ok := m.renderCustomViewContentWithSize(metrics.panelWidth, visibleHeight); ok {
+			// Apply custom view mode content (list/detail views)
+			state.CustomContent = customContent
+			// Title is in the top border; clear the bottom-left path label
+			// so it doesn't show a meaningless path like "_.code".
+			state.PathLabel = ""
+			if count, sel, label := m.customViewRowCount(); label != "" {
+				state.CustomFooterLabel = label
+				state.RowCount = count
+				state.SelectedRow = sel - 1
+			}
 		}
 	}
 

@@ -581,3 +581,161 @@ func TestPanelLayoutStateFromModel_RetainsModelColumnHintsWithoutDisplaySchema(t
 		assert.Contains(t, RenderPanelLayout(afterState), "1m 30s", "expr=%q", expr)
 	}
 }
+
+func TestGroupedListView_NavigationSearchFilterSplitPreviewAndScroll(t *testing.T) {
+	schema := &DisplaySchema{
+		Version:         "v1",
+		CollectionTitle: "Health Checks",
+		SummaryFooter:   "2 passed, 1 warning (50ms)",
+		List: &ListDisplayConfig{
+			TitleField:    "check",
+			SubtitleField: "detail",
+			BadgeFields:   []string{"status"},
+			GroupBy:       "category",
+			SplitPreview:  SplitPreviewAlways,
+		},
+		Detail: &DetailDisplayConfig{
+			TitleField: "check",
+			Sections: []DetailSection{
+				{Title: "Details", Fields: []string{"category", "status", "detail"}, Layout: DisplayLayoutTable},
+			},
+		},
+	}
+
+	// Interleaved categories: index 0 = CLI, index 1 = Auth, index 2 = CLI.
+	data := []any{
+		map[string]any{"category": "CLI", "check": "binary", "status": "pass", "detail": "binary installed"},
+		map[string]any{"category": "Auth", "check": "token", "status": "warn", "detail": "token expiring soon"},
+		map[string]any{"category": "CLI", "check": "config", "status": "pass", "detail": "config valid"},
+	}
+
+	m := InitialModel(data)
+	m.Root = data
+	m.Node = data
+	m.KeyMode = KeyModeVim
+	m.WinWidth = 120
+	m.WinHeight = 24
+	m.NoColor = true
+	m.DisplaySchema = schema
+	m.SplitPreviewMode = SplitPreviewAlways
+	m.updateViewMode(data)
+	m.syncSplitWidthState(m.WinWidth)
+	m.applyLayout(true)
+
+	require.NotNil(t, m.ListViewState)
+	require.True(t, m.ListViewState.Grouped)
+	require.Len(t, m.ListViewState.Items, 3)
+
+	// Items are ordered by first-seen group (CLI: [0, 2], Auth: [1]) while preserving original Index.
+	assert.Equal(t, 0, m.ListViewState.Items[0].Index)
+	assert.Equal(t, "CLI", m.ListViewState.Items[0].Group)
+	assert.Equal(t, 2, m.ListViewState.Items[1].Index)
+	assert.Equal(t, "CLI", m.ListViewState.Items[1].Group)
+	assert.Equal(t, 1, m.ListViewState.Items[2].Index)
+	assert.Equal(t, "Auth", m.ListViewState.Items[2].Group)
+
+	// Move down to the second item in CLI ("config", original index 2) and verify split preview target.
+	handled, _, _ := m.handleListViewKey("j")
+	require.True(t, handled)
+	assert.Equal(t, 1, m.ListViewState.Selected)
+
+	previewItem, previewLabel, previewIdx, ok := m.selectedSplitPreviewTarget()
+	require.True(t, ok)
+	assert.Equal(t, "config", previewLabel)
+	assert.Equal(t, 2, previewIdx)
+	assert.Equal(t, data[2], previewItem)
+
+	state := panelLayoutStateFromModel(&m, PanelLayoutModelOptions{})
+	renderedSplit := stripANSI(RenderPanelLayout(state))
+	assert.Contains(t, renderedSplit, "── CLI (2)")
+	assert.Contains(t, renderedSplit, "── Auth (1)")
+	assert.Contains(t, renderedSplit, "config valid")
+	assert.Contains(t, renderedSplit, "2 passed, 1 warning (50ms)")
+
+	// Toggle split preview off (pressing 's') to test direct Enter drill-in onto original index 2 ("_[2]") and Esc back.
+	_ = menuActionToggleSplit(&m)
+	handled, nextModel, _ := m.handleListViewKey("enter")
+	require.True(t, handled)
+	drilled := nextModel.(*Model)
+	assert.Equal(t, "detail", drilled.ViewMode)
+	assert.Equal(t, "_[2]", drilled.Path)
+	require.NotNil(t, drilled.DetailViewState)
+	assert.Equal(t, "config", drilled.DetailViewState.TitleText)
+
+	handled, backModel, _ := drilled.handleDetailViewKey("esc")
+	require.True(t, handled)
+	returned := backModel.(*Model)
+	assert.Equal(t, "list", returned.ViewMode)
+	require.NotNil(t, returned.ListViewState)
+	assert.Equal(t, 1, returned.ListViewState.Selected, "cursor should return to 'config'")
+
+	// Filter by group name ("auth") narrows to Auth items only.
+	returned.ListViewState.Filter = "auth"
+	returned.ListViewState.Selected = 0
+	filteredView := stripANSI(renderListView(returned.ListViewState, schema, true))
+	assert.Contains(t, filteredView, "── Auth (1)")
+	assert.NotContains(t, filteredView, "── CLI")
+
+	// Tight viewport scrolling keeps selected item visible across group headers without overflow.
+	returned.ListViewState.Filter = ""
+	returned.ListViewState.Height = 6
+	returned.ListViewState.Width = 60
+	returned.ListViewState.Selected = 2
+	scrolledView := stripANSI(renderListView(returned.ListViewState, schema, true))
+	scrolledLines := strings.Split(scrolledView, "\n")
+	assert.LessOrEqual(t, len(scrolledLines), 6)
+	assert.Contains(t, scrolledView, "token")
+}
+
+func TestDisplayListView_WrappedSummaryAdjustsUnsplitHeight(t *testing.T) {
+	data := []any{
+		map[string]any{"category": "CLI", "check": "binary", "message": "installed"},
+		map[string]any{"category": "CLI", "check": "config", "message": "valid"},
+		map[string]any{"category": "Auth", "check": "token", "message": "expires soon"},
+		map[string]any{"category": "Net", "check": "proxy", "message": "reachable"},
+	}
+	schema := &DisplaySchema{
+		Version:       "v1",
+		GroupBy:       "category",
+		SummaryFooter: "Long summary message that wraps onto four narrow terminal lines so the unsplit list panel shrinks accordingly and still scrolls to show selection",
+		List: &ListDisplayConfig{
+			TitleField:    "check",
+			SubtitleField: "message",
+			SplitPreview:  SplitPreviewOff,
+		},
+	}
+
+	m := InitialModel(data)
+	m.WinWidth = 34
+	m.WinHeight = 13
+	m.NoColor = true
+	m.DisplaySchema = schema
+	m.updateViewMode(data)
+	require.NotNil(t, m.ListViewState)
+
+	m.ListViewState.Selected = 3
+	state := panelLayoutStateFromModel(&m, PanelLayoutModelOptions{InputVisible: true})
+	rendered := stripANSI(RenderPanelLayout(state))
+	assert.Greater(t, m.ListViewState.ScrollTop, 0, "wrapped summary and visible input should scroll list to keep selected item in view")
+	assert.Contains(t, rendered, "│ proxy")
+
+	// One-line content viewport suppresses group divider so selected item title remains visible.
+	m.WinHeight = 12
+	m.ListViewState.Selected = 2
+	oneLineState := panelLayoutStateFromModel(&m, PanelLayoutModelOptions{InputVisible: true})
+	oneLineRendered := stripANSI(RenderPanelLayout(oneLineState))
+	assert.Equal(t, 1, m.ListViewState.Height)
+	assert.Contains(t, oneLineRendered, "│ token")
+	assert.NotContains(t, oneLineRendered, "── Auth")
+
+	// Overflow boundary (34x10 with 5-row wrapped summary and visible input panel) bounds summary
+	// height so the selected item, input panel, and footer all remain visible.
+	m.WinHeight = 10
+	m.ListViewState.Selected = 2
+	overflowState := panelLayoutStateFromModel(&m, PanelLayoutModelOptions{InputVisible: true})
+	overflowRendered := stripANSI(RenderPanelLayout(overflowState))
+	assert.Len(t, strings.Split(overflowRendered, "\n"), 10)
+	assert.Contains(t, overflowRendered, "│ token")
+	assert.Contains(t, overflowRendered, "Input")
+	assert.Contains(t, overflowRendered, "? help")
+}

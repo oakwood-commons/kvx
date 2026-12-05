@@ -14,15 +14,15 @@ Even without view-level extensions, `kvx` reads standard JSON Schema keywords an
 | JSON Schema Keyword | `ColumnHint` Effect |
 |---------------------|---------------------|
 | `title` | Overrides the column header label (`DisplayName`) |
-| `maxLength` | Caps column width in characters (`MaxWidth`), never narrower than the header |
-| `enum` | Caps width to the longest enum value |
+| `maxLength` | Caps column width in characters (`MaxWidth`), never narrower than the header; reclaims unused `Flex` space in descending `Priority` order |
+| `enum` | Caps width to the longest enum value; reclaims unused `Flex` space in descending `Priority` order |
 | `format` | Applies sensible width caps (`date`: 10, `time`: 15, `ipv4`: 15, `date-time`: 26, `uuid`: 36, `ipv6`: 39, `email`: 40, `uri`/`iri`: 60) |
 | `type: "integer"` or `"number"` | Right-aligns numeric values (`Align: "right"`) |
 | `deprecated: true` | Hides the column (`Hidden: true`) |
 | `required` | Boosts column shrink-resistance priority (`+10`) when terminal space is tight |
 | Unconstrained width (`MaxWidth == 0`) | Marks visible unconstrained columns without `x-kvx-format` as `Flex: true` so bordered tables expand to fill available width |
 | `x-kvx-header` | Overrides the column header label (`DisplayName`), taking precedence over `title` |
-| `x-kvx-maxWidth` | Explicitly caps column width in characters (`MaxWidth`, floored at the header width) and disables auto-`Flex` |
+| `x-kvx-maxWidth` | Explicitly hard-caps column width in characters (`MaxWidth`, `HardMaxWidth: true`, floored at the header width) and disables auto-`Flex` |
 | `x-kvx-visible` | Explicitly shows (`true`, even when `deprecated: true`) or hides (`false`, setting `Hidden: true` and `Flex: false`) the column |
 | `x-kvx-priority` | Explicitly sets column ordering and shrink-resistance priority (`Priority`, integer; negative values shrink first), overriding derived `required` / declaration-order priority |
 | `x-kvx-format` | Applies semantic cell formatting: `"status"` (theme status coloring), `"bar"` (bounded meter bar using `minimum` and `maximum`), `"duration"`, `"relative-time"`, or `"bytes"` (SI base-1000 byte sizes, right-aligned by default) |
@@ -80,6 +80,7 @@ When `x-kvx-list` is defined on an array schema, `kvx` renders each object as a 
 | `subtitleMaxLines` | `int` | Maximum subtitle lines per card (default: `1`) |
 | `badgeFields` | `[]string` | Properties rendered as inline colored pill badges beside the title (array values expand into multiple badges) |
 | `secondaryFields` | `[]string` | Additional metadata keys rendered beneath the subtitle |
+| `groupBy` | `string` | Optional item property used to group cards and table/list rows under section dividers |
 | `arrayStyle` | `string` | Optional per-list index override (`none`, `index`, `numbered`, `bullet`) |
 | `splitPreview` | `string` | Master-detail split preview mode: `"auto"` (`>= 110` cols, default), `"always"` (`>= 90` cols), or `"off"` |
 | `splitRatio` | `number` | Fraction of width allocated to the left list pane (`0.2` to `0.8`, default: `0.4`) |
@@ -87,6 +88,40 @@ When `x-kvx-list` is defined on an array schema, `kvx` renders each object as a 
 Top-level schema metadata keys:
 - `x-kvx-icon`: Optional symbol shown before the collection header.
 - `x-kvx-collectionTitle`: Collection heading displayed in the top border (for example `"Services"` or `"Providers"`).
+- `x-kvx-groupBy`: Item property used to partition rows into labeled sections across `-o table`, `-o auto`, `-o list`, and `-i` card lists (preserving first-seen group order, sharing column widths across all groups, and hiding the redundant `groupBy` column unless explicitly kept via `SelectColumns` or `--column-order`).
+- `x-kvx-summaryFooter`: Optional one-line summary rendered below human output formats (`auto`, `table`, `list`, `card`) and in the TUI status area, while leaving structured serialization (`json`, `yaml`, `csv`, `toml`) and scalar plain-text outputs unchanged.
+
+### Grouped Tables (`x-kvx-groupBy`) and Summary Footers (`x-kvx-summaryFooter`)
+
+Health-check, validation, and test-runner CLIs can group homogeneous object arrays by category or suite and display an aggregate summary line without writing bespoke terminal printers:
+
+```json
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "x-kvx-collectionTitle": "Diagnostics",
+  "x-kvx-groupBy": "category",
+  "x-kvx-summaryFooter": "12 passed, 1 warning, 0 failed (84ms)",
+  "x-kvx-list": {
+    "titleField": "check",
+    "subtitleField": "message",
+    "badgeFields": ["status"],
+    "groupBy": "category"
+  },
+  "items": {
+    "type": "object",
+    "required": ["check", "status"],
+    "properties": {
+      "category": { "type": "string" },
+      "check": { "type": "string", "maxLength": 20 },
+      "status": { "type": "string", "x-kvx-format": "status" },
+      "message": { "type": "string" }
+    }
+  }
+}
+```
+
+Library callers can also configure grouping and summary footers programmatically via `tui.TableOptions{GroupByField: "category", SummaryFooter: "..."}`, `tui.ListOptions{GroupByField: "category", SummaryFooter: "..."}`, and `tui.Config{SummaryFooter: "..."}`.
 
 ### Sectioned Detail View (`x-kvx-detail`)
 

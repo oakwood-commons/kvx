@@ -53,6 +53,7 @@ type Config struct {
 	AllowDecode                *bool                  // Whether Enter/Right can decode serialized scalars (default: true)
 	AutoDecode                 string                 // Auto-decode mode: "" (manual only), "lazy" (on navigate), "eager" (at load)
 	DisplaySchema              *DisplaySchema         // Optional display schema for rich TUI rendering (list/detail/status/diff/graph/form views)
+	SummaryFooter              string                 // Optional summary line shown in the TUI status/footer area (overrides DisplaySchema.SummaryFooter)
 	ColumnHints                map[string]ColumnHint  // Optional per-property display and semantic format hints
 	KeyMode                    string                 // Keybinding mode: "vim" (default), "emacs", or "function"
 	SplitPreview               string                 // Master-detail split preview mode: "auto" (default), "always", or "off"

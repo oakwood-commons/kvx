@@ -697,6 +697,10 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 // renderCustomViewContent renders the content for custom view modes (list, detail, status).
 // Returns the rendered string and true if a custom view was rendered, or ("", false) for default.
 func (m *Model) renderCustomViewContent() (string, bool) {
+	return m.renderCustomViewContentWithSize(0, 0)
+}
+
+func (m *Model) renderCustomViewContentWithSize(widthOverride, heightOverride int) (string, bool) {
 	cv := m.activeCustomView()
 	if cv == nil {
 		return "", false
@@ -718,34 +722,43 @@ func (m *Model) renderCustomViewContent() (string, bool) {
 	}
 
 	width := m.WinWidth
-	height := m.WinHeight - 6 // account for borders, footer, status
-	if m.ViewMode == "status" || m.ViewMode == "form" {
-		// Status and form views omit the 3-row bottom Expression/Search/Filter panel.
-		// Account for panel borders (2), footer (1), status flash line(s) (1+),
-		// optional debug bar, and optional non-modal info popup.
-		overhead := 4
-		if m.DebugMode {
-			overhead++
-		}
-		flashText := ""
-		if m.ViewMode == "status" && m.StatusViewState != nil {
-			flashText = m.StatusViewState.FlashMsg
-		} else if m.ViewMode == "form" && m.FormViewState != nil {
-			flashText = m.FormViewState.FlashMsg
-		}
-		if flashText != "" && m.WinWidth > 2 {
-			wrapped := wrapPlainText(flashText, m.WinWidth-2)
-			if flashLines := len(strings.Split(wrapped, "\n")); flashLines > 1 {
-				overhead += flashLines - 1
+	if widthOverride > 0 {
+		width = widthOverride
+	}
+	height := heightOverride
+	if height <= 0 {
+		height = m.WinHeight - 6 // account for borders, footer, status
+		if m.ViewMode == "status" || m.ViewMode == "form" {
+			// Status and form views omit the 3-row bottom Expression/Search/Filter panel.
+			// Account for panel borders (2), footer (1), status flash line(s) (1+),
+			// optional debug bar, and optional non-modal info popup.
+			overhead := 4
+			if m.DebugMode {
+				overhead++
 			}
-		}
-		if popup := infoPopupText(m); popup != "" && m.WinWidth > 2 {
-			renderedPopup := renderHelpMarkdown(popup, m.WinWidth-2, m.NoColor)
-			overhead += len(strings.Split(renderedPopup, "\n")) + 2
-		}
-		height = m.WinHeight - overhead
-		if height < 1 {
-			height = 1
+			flashText := ""
+			if m.ViewMode == "status" && m.StatusViewState != nil {
+				flashText = m.StatusViewState.FlashMsg
+			} else if m.ViewMode == "form" && m.FormViewState != nil {
+				flashText = m.FormViewState.FlashMsg
+			}
+			if flashText == "" {
+				flashText = m.effectiveSummaryFooter()
+			}
+			if flashText != "" && m.WinWidth > 2 {
+				wrapped := wrapPlainText(flashText, m.WinWidth-2)
+				if flashLines := len(strings.Split(wrapped, "\n")); flashLines > 1 {
+					overhead += flashLines - 1
+				}
+			}
+			if popup := infoPopupText(m); popup != "" && m.WinWidth > 2 {
+				renderedPopup := renderHelpMarkdown(popup, m.WinWidth-2, m.NoColor)
+				overhead += len(strings.Split(renderedPopup, "\n")) + 2
+			}
+			height = m.WinHeight - overhead
+			if height < 1 {
+				height = 1
+			}
 		}
 	}
 	content := cv.Render(width, height, m.NoColor)

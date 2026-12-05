@@ -136,7 +136,31 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		return nil, fmt.Errorf("invalid display schema: %w", err)
 	}
 
+	if v, exists := probe["x-kvx-groupBy"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-groupBy must be a string, got %T", v)
+		}
+		ds.GroupBy = s
+	}
+	if v, exists := probe["x-kvx-summaryFooter"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-summaryFooter must be a string, got %T", v)
+		}
+		ds.SummaryFooter = s
+	}
+
 	if listRaw, ok := probe["list"].(map[string]any); ok {
+		if v, exists := listRaw["x-kvx-groupBy"]; exists && v != nil {
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("display schema: list.x-kvx-groupBy must be a string, got %T", v)
+			}
+			if ds.List != nil && ds.List.GroupBy == "" {
+				ds.List.GroupBy = s
+			}
+		}
 		if v, exists := listRaw["splitRatio"]; exists && v != nil {
 			f, ok := toFloat64(v)
 			if !ok {
@@ -317,6 +341,10 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		ds.Detail.Form.Fields = fields
 	}
 
+	if ds.List != nil && ds.List.GroupBy == "" && ds.GroupBy != "" {
+		ds.List.GroupBy = ds.GroupBy
+	}
+
 	if err := validateDisplaySchema(&ds); err != nil {
 		return nil, err
 	}
@@ -345,6 +373,8 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		if itemsMap, ok := raw["items"].(map[string]any); ok {
 			if _, ok := itemsMap["x-kvx-form"]; ok {
 				hasExtension = true
+			} else if _, ok := itemsMap["x-kvx-groupBy"]; ok {
+				hasExtension = true
 			}
 		}
 	}
@@ -359,6 +389,28 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 	}
 	if title, ok := target["x-kvx-collectionTitle"].(string); ok {
 		ds.CollectionTitle = title
+	}
+	if v, exists := target["x-kvx-groupBy"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-groupBy must be a string, got %T", v)
+		}
+		ds.GroupBy = s
+	} else if itemsMap, ok := raw["items"].(map[string]any); ok {
+		if v, exists := itemsMap["x-kvx-groupBy"]; exists && v != nil {
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("display schema: items.x-kvx-groupBy must be a string, got %T", v)
+			}
+			ds.GroupBy = s
+		}
+	}
+	if v, exists := target["x-kvx-summaryFooter"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-summaryFooter must be a string, got %T", v)
+		}
+		ds.SummaryFooter = s
 	}
 
 	// x-kvx-list
@@ -380,6 +432,16 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		}
 		if v, ok := listRaw["secondaryFields"]; ok {
 			list.SecondaryFields = extractStringArray(v)
+		}
+		if v, exists := firstPresentKey(listRaw, "groupBy", "x-kvx-groupBy"); exists && v != nil {
+			s, ok := v.(string)
+			if !ok {
+				return nil, fmt.Errorf("display schema: list.groupBy must be a string, got %T", v)
+			}
+			list.GroupBy = s
+		}
+		if list.GroupBy == "" && ds.GroupBy != "" {
+			list.GroupBy = ds.GroupBy
 		}
 		if v, ok := listRaw["arrayStyle"].(string); ok {
 			list.ArrayStyle = v
