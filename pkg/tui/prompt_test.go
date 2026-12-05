@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -722,8 +723,10 @@ func TestPrompts_ContextCancellationTerminatesReadLoopAndConcurrentSafety(t *tes
 		_, escWriteErr := escPipeW.Write([]byte("y"))
 		require.ErrorIs(t, escWriteErr, ErrCancelled)
 
-		// 4. Unclosed *os.File pipe: cancelreader epoll/kqueue wakes Read without closing osR,
-		// so bytes written later remain intact for a subsequent prompt!
+		// 4. Unclosed *os.File pipe: on Unix, cancelreader epoll/kqueue wakes Read without closing osR,
+		// so bytes written later remain intact for a subsequent prompt. On Windows, anonymous os.Pipe
+		// handles are synchronous Win32 pipes without overlapped I/O or console mode, so Confirm still
+		// returns ErrCancelled promptly on context timeout while non-destructive reuse is Unix-only.
 		osR, osW, pipeErr := os.Pipe()
 		require.NoError(t, pipeErr)
 		defer func() {
@@ -737,13 +740,15 @@ func TestPrompts_ContextCancellationTerminatesReadLoopAndConcurrentSafety(t *tes
 		_, err = Confirm(ctxOS, "First?", WithPromptIO(osR, &out), WithPromptNoColor(true))
 		require.ErrorIs(t, err, ErrCancelled)
 
-		// Write "y" to the still-open osW and verify a second prompt receives it without theft.
-		_, err = osW.WriteString("y")
-		require.NoError(t, err)
-		out.Reset()
-		ok, err = Confirm(context.Background(), "Second?", WithPromptIO(osR, &out), WithPromptNoColor(true))
-		require.NoError(t, err)
-		assert.True(t, ok)
+		if runtime.GOOS != "windows" {
+			// Write "y" to the still-open osW and verify a second prompt receives it without theft.
+			_, err = osW.WriteString("y")
+			require.NoError(t, err)
+			out.Reset()
+			ok, err = Confirm(context.Background(), "Second?", WithPromptIO(osR, &out), WithPromptNoColor(true))
+			require.NoError(t, err)
+			assert.True(t, ok)
+		}
 
 		// 5. Slow SetReadDeadline interleaving with context.AfterFunc + Stop(): Stop() waits for
 		// Interrupt() to finish, drains activeReads to 0, and clears the read deadline for reuse.
