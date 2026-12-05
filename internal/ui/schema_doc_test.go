@@ -504,3 +504,54 @@ func BenchmarkRenderSchemaDoc(b *testing.B) {
 		_ = RenderSchemaDocWith(raw, opts)
 	}
 }
+
+func TestExtractSchemaDoc_NullableArrayAndMapUnionBranches(t *testing.T) {
+	raw := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"itemsList": map[string]any{
+				"anyOf": []any{
+					map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"name": map[string]any{"type": "string"},
+							},
+						},
+					},
+					map[string]any{"type": "null"},
+				},
+			},
+			"envMap": map[string]any{
+				"oneOf": []any{
+					map[string]any{
+						"type": "object",
+						"additionalProperties": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"endpoint": map[string]any{"type": "string"},
+							},
+						},
+					},
+					map[string]any{"type": "null"},
+				},
+			},
+		},
+	}
+
+	fields := ExtractSchemaDocFields(raw, 4, nil)
+	if len(fields) == 0 {
+		t.Fatal("expected ExtractSchemaDocFields to return fields")
+	}
+	byName := make(map[string]SchemaDocField, len(fields))
+	for _, f := range fields {
+		byName[f.Name] = f
+	}
+	if len(byName["itemsList"].Children) != 1 || byName["itemsList"].Children[0].Name != "name" {
+		t.Fatalf("expected nullable array branch child 'name', got %+v", byName["itemsList"].Children)
+	}
+	if len(byName["envMap"].Children) != 1 || byName["envMap"].Children[0].Name != "endpoint" {
+		t.Fatalf("expected nullable map branch child 'endpoint', got %+v", byName["envMap"].Children)
+	}
+}

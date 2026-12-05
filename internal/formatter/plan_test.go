@@ -419,3 +419,25 @@ func BenchmarkFormatAsPlan(b *testing.B) {
 		_ = FormatAsPlanWith(doc, opts, styles)
 	}
 }
+
+func TestExtractExecutionPlan_HiddenWarningsFieldOmitted(t *testing.T) {
+	node := map[string]any{
+		"warnings": []any{"root-hidden"},
+		"actions": []any{
+			map[string]any{
+				"name":     "deploy",
+				"warnings": []any{"action-hidden"},
+			},
+		},
+	}
+	hints := map[string]ColumnHint{
+		"warnings": {Hidden: true},
+	}
+	plan, ok := BuildExecutionPlan(node, nil, hints, true)
+	if !ok {
+		t.Fatal("expected execution plan to be extracted")
+	}
+	if len(plan.Warnings) != 0 {
+		t.Fatalf("expected hidden warnings to be omitted, got %v", plan.Warnings)
+	}
+}

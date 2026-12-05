@@ -3291,7 +3291,7 @@ func getKeysFromNode(node interface{}) []string {
 		for k := range t {
 			// Check if key needs bracket notation (contains special chars)
 			if needsBracketNotation(k) {
-				keys = append(keys, fmt.Sprintf(`["%s"]`, k))
+				keys = append(keys, bracketQuoteKey(k))
 			} else {
 				keys = append(keys, k)
 			}
@@ -3378,7 +3378,7 @@ func performAdvancedSearch(node interface{}, query string, limit int) (results [
 					} else {
 						// Check if key needs bracket notation
 						if needsBracketNotation(k) {
-							fullPath = currentPath + `["` + k + `"]`
+							fullPath = currentPath + bracketQuoteKey(k)
 						} else {
 							fullPath = currentPath + "." + k
 						}
@@ -3387,7 +3387,7 @@ func performAdvancedSearch(node interface{}, query string, limit int) (results [
 					// Display key with bracket notation if needed
 					displayKey := k
 					if needsBracketNotation(k) {
-						displayKey = `["` + k + `"]`
+						displayKey = bracketQuoteKey(k)
 					}
 
 					results = append(results, SearchResult{
@@ -3408,13 +3408,13 @@ func performAdvancedSearch(node interface{}, query string, limit int) (results [
 					var nextPath string
 					if currentPath == "" {
 						if needsBracketNotation(k) {
-							nextPath = `["` + k + `"]`
+							nextPath = bracketQuoteKey(k)
 						} else {
 							nextPath = k
 						}
 					} else {
 						if needsBracketNotation(k) {
-							nextPath = currentPath + `["` + k + `"]`
+							nextPath = currentPath + bracketQuoteKey(k)
 						} else {
 							nextPath = currentPath + "." + k
 						}
@@ -3426,13 +3426,13 @@ func performAdvancedSearch(node interface{}, query string, limit int) (results [
 					var basePath string
 					if currentPath == "" {
 						if needsBracketNotation(k) {
-							basePath = `["` + k + `"]`
+							basePath = bracketQuoteKey(k)
 						} else {
 							basePath = k
 						}
 					} else {
 						if needsBracketNotation(k) {
-							basePath = currentPath + `["` + k + `"]`
+							basePath = currentPath + bracketQuoteKey(k)
 						} else {
 							basePath = currentPath + "." + k
 						}
@@ -6124,7 +6124,7 @@ func (m *Model) applyMapFilter() {
 			// Display key with bracket notation if needed
 			displayKey := k
 			if needsBracketNotation(k) {
-				displayKey = `["` + k + `"]`
+				displayKey = bracketQuoteKey(k)
 			}
 			// Truncate key and value to fit column widths
 			if len(displayKey) > keyW {
@@ -8071,7 +8071,6 @@ func makePathCLISafe(path string) string {
 	// Check if path needs quoting (has special shell characters)
 	needsQuoting := false
 	hasSingleQuote := false
-	hasDoubleQuote := false
 
 	specialChars := []rune{'[', ']', '(', ')', ' ', '\t', '&', '|', ';', '<', '>', '$', '`', '\\', '!', '*', '?', '{', '}', '#', '~'}
 
@@ -8081,7 +8080,6 @@ func makePathCLISafe(path string) string {
 			hasSingleQuote = true
 			needsQuoting = true
 		case '"':
-			hasDoubleQuote = true
 			needsQuoting = true
 		default:
 			for _, special := range specialChars {
@@ -8098,24 +8096,20 @@ func makePathCLISafe(path string) string {
 		return path
 	}
 
-	// Path has both single and double quotes - escape double quotes and wrap in double quotes
-	if hasSingleQuote && hasDoubleQuote {
+	// Path has single quotes (with or without double quotes) - escape double quotes and wrap in double quotes
+	if hasSingleQuote {
 		escaped := strings.ReplaceAll(path, `"`, `\"`)
 		return `"` + escaped + `"`
 	}
 
-	// Path has single quotes - wrap in double quotes
-	if hasSingleQuote {
-		return `"` + path + `"`
-	}
+	// Default (including paths with double quotes): escape single quotes and wrap in single quotes
+	escaped := strings.ReplaceAll(path, "'", `'\''`)
+	return "'" + escaped + "'"
+}
 
-	// Path has double quotes - wrap in single quotes
-	if hasDoubleQuote {
-		return `'` + path + `'`
-	}
-
-	// Default: wrap in single quotes (safer for most shells)
-	return `'` + path + `'`
+// bracketQuoteKey formats a map key as a safely escaped CEL bracket subscript.
+func bracketQuoteKey(key string) string {
+	return "[" + strconv.Quote(key) + "]"
 }
 
 // copyToClipboard attempts to copy text to the system clipboard using platform-specific commands.

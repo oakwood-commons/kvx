@@ -1063,6 +1063,32 @@ func extractChildrenFromSchemaNode(node map[string]any, path string, nextDepth i
 		return extractChildrenFromSchemaNode(addProps, path, nextDepth, ctx)
 	}
 
+	var unionChildren []SchemaDocField
+	seenNames := make(map[string]struct{})
+	unionRecursive := false
+	unionTruncated := false
+	for _, combKey := range []string{"allOf", "anyOf", "oneOf"} {
+		for _, branch := range nonNullCombinatorBranches(resolved, combKey) {
+			children, rec, trunc := extractChildrenFromSchemaNode(branch, path, nextDepth, ctx)
+			if rec {
+				unionRecursive = true
+			}
+			if trunc {
+				unionTruncated = true
+			}
+			for _, child := range children {
+				if _, dup := seenNames[child.Name]; dup {
+					continue
+				}
+				seenNames[child.Name] = struct{}{}
+				unionChildren = append(unionChildren, child)
+			}
+		}
+	}
+	if len(unionChildren) > 0 || unionRecursive || unionTruncated {
+		return unionChildren, unionRecursive, unionTruncated
+	}
+
 	return nil, false, false
 }
 

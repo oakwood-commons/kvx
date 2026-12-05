@@ -357,7 +357,7 @@ func BuildExecutionPlan(node any, cfg *PlanDisplayConfig, hints map[string]Colum
 		if len(rootMap) == 0 {
 			return ExecutionPlan{}, false
 		}
-		rootWarnings := extractPlanWarnings(lookupPlanWarningValue(rootMap, cfg))
+		rootWarnings := extractPlanWarnings(lookupPlanWarningValue(rootMap, cfg, hints))
 
 		// 1a. Pre-grouped phases on rootMap (configured phasesField or auto-detected phases/stages).
 		if phaseObjs, phaseSegs, foundPhases := resolvePlanPhasesFromMap(rootMap, cfg); foundPhases {
@@ -371,7 +371,7 @@ func BuildExecutionPlan(node any, cfg *PlanDisplayConfig, hints map[string]Colum
 		if cfg == nil || (strings.TrimSpace(cfg.PhasesField) == "" && strings.TrimSpace(cfg.ActionsField) == "") {
 			if innerPlan, isInnerMap := coercePlanMap(rootMap["plan"]); isInnerMap && len(innerPlan) > 0 {
 				innerSeg := []PlanPathSeg{{Key: "plan"}}
-				innerWarnings := extractPlanWarnings(lookupPlanWarningValue(innerPlan, cfg))
+				innerWarnings := extractPlanWarnings(lookupPlanWarningValue(innerPlan, cfg, hints))
 				if phaseObjs, phaseSegs, foundPhases := resolvePlanPhasesFromMap(innerPlan, cfg); foundPhases {
 					stages, extraWarns := buildPreGroupedStages(phaseObjs, append(innerSeg, phaseSegs...), cfg, hints)
 					warnings := dedupeStrings(append(append(rootWarnings, innerWarnings...), extraWarns...))
@@ -617,7 +617,7 @@ func buildPreGroupedStages(
 	var extraWarnings []string
 
 	for pIdx, pObj := range phaseObjs {
-		extraWarnings = append(extraWarnings, extractPlanWarnings(lookupPlanWarningValue(pObj, cfg))...)
+		extraWarnings = append(extraWarnings, extractPlanWarnings(lookupPlanWarningValue(pObj, cfg, hints))...)
 
 		phaseName := resolvePhaseHeaderName(pObj, pIdx)
 		phaseSegs := append(clonePathSegs(prefixSegs), PlanPathSeg{Index: pIdx, IsIndex: true})
@@ -857,7 +857,7 @@ func extractPlanAction(
 	inputsVal, hasInputs := resolvePlanInputs(obj, cfg, hints)
 
 	phaseRaw, hasPhase := resolvePlanPhaseField(obj, cfg)
-	warnings := extractPlanWarnings(lookupPlanWarningValue(obj, cfg))
+	warnings := extractPlanWarnings(lookupPlanWarningValue(obj, cfg, hints))
 
 	childItems, childKeys, childSegs, childKeyPath, hasChildren := resolvePlanChildActions(obj, navSegs, cfg)
 	var children []PlanAction
@@ -1255,12 +1255,19 @@ func resolvePlanChildActions(
 	return nil, nil, nil, nil, false
 }
 
-func lookupPlanWarningValue(m map[string]any, cfg *PlanDisplayConfig) any {
+func lookupPlanWarningValue(m map[string]any, cfg *PlanDisplayConfig, hints map[string]ColumnHint) any {
 	if m == nil {
 		return nil
 	}
+	field := "warnings"
 	if cfg != nil && strings.TrimSpace(cfg.WarningsField) != "" {
-		v, _, _ := lookupNestedField(m, strings.TrimSpace(cfg.WarningsField))
+		field = strings.TrimSpace(cfg.WarningsField)
+	}
+	if isHiddenPlanField(field, hints) {
+		return nil
+	}
+	if field != "warnings" {
+		v, _, _ := lookupNestedField(m, field)
 		return v
 	}
 	return m["warnings"]

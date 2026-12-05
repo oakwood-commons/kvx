@@ -328,7 +328,7 @@ func (p *CELProvider) FilterCompletions(input string, context CompletionContext)
 					if _, err := strconv.Atoi(key); err == nil {
 						completionText = baseExpr + "[" + key + "]"
 					} else if !isValidCELIdentifier(key) {
-						completionText = baseExpr + `["` + key + `"]`
+						completionText = baseExpr + "[" + strconv.Quote(key) + "]"
 					} else {
 						completionText = baseExpr + "." + key
 					}
