@@ -2102,3 +2102,33 @@ func TestRenderTable_PriorityElisionAndNarrowFallback(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+func TestRenderTable_AllRequiredSchemaProtectsEveryColumn(t *testing.T) {
+	schemaJSON := []byte(`{
+		"type": "array",
+		"items": {
+			"type": "object",
+			"required": ["alpha", "beta", "gamma"],
+			"properties": {
+				"alpha": {"type": "string", "maxLength": 20},
+				"beta":  {"type": "string", "maxLength": 20},
+				"gamma": {"type": "string", "maxLength": 20}
+			}
+		}
+	}`)
+	hints, ds, err := ParseSchemaWithDisplay(schemaJSON)
+	require.NoError(t, err)
+
+	rows := []any{
+		map[string]any{"alpha": "aaaaaaaaaaaaaaaaaa", "beta": "bbbbbbbbbbbbbbbbbb", "gamma": ""},
+	}
+	out := RenderTable(rows, TableOptions{
+		Width:       42,
+		NoColor:     true,
+		ColumnHints: hints,
+		Schema:      ds,
+	})
+	assert.Contains(t, out, "alpha")
+	assert.Contains(t, out, "beta")
+	assert.Contains(t, out, "gamma")
+}

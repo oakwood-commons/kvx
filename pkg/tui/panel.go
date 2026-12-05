@@ -292,6 +292,7 @@ func toFormatterHints(hints map[string]ColumnHint) map[string]formatter.ColumnHi
 			Format:      h.Format,
 			Min:         h.Min,
 			Max:         h.Max,
+			Required:    h.Required,
 		}
 	}
 	return out
@@ -327,7 +328,7 @@ func mergedFormatterHints(opts TableOptions) map[string]formatter.ColumnHint {
 	case len(optHints) == 0:
 		merged = schemaHints
 	default:
-		merged = make(map[string]formatter.ColumnHint, len(schemaHints)+len(optHints))
+		merged = make(map[string]formatter.ColumnHint, max(len(schemaHints), len(optHints)))
 		maps.Copy(merged, schemaHints)
 		for k, v := range optHints {
 			if prev, exists := merged[k]; exists && prev.Required {

@@ -206,7 +206,7 @@ func ApplyHeaderCaseHints(columns []string, hints map[string]ColumnHint, headerC
 		return hints
 	}
 
-	out := make(map[string]ColumnHint, len(hints)+len(columns))
+	out := make(map[string]ColumnHint, max(len(hints), len(columns)))
 	maps.Copy(out, hints)
 	for _, col := range columns {
 		h := out[col]
