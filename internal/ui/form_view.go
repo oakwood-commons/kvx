@@ -4144,18 +4144,6 @@ func countTrueBools(b []bool) int {
 	return n
 }
 
-func boolSlicesEqual(a, b []bool) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 func hasNonStringRawEnum(raw []any) bool {
 	for _, elem := range raw {
 		if _, ok := elem.(string); !ok {
