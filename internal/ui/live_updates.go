@@ -190,37 +190,69 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		m.updateDecodedState()
 	}()
 
-	// 1. Active phased DAG graph view: preserve selected node by stable ID + scroll/filter.
+	// 1. Active phased execution plan view: preserve selected action by stable ID + scroll/filter.
+	if m.ViewMode == "plan" && m.PlanViewState != nil {
+		m.refreshLivePlanViewState()
+		return
+	}
+
+	// 1b. Drilled into a single action from plan view: locate the action by stable ID in the updated plan.
+	if m.PlanDrillActive && m.DisplaySchema != nil && m.DisplaySchema.Plan != nil && m.PlanSelectedID != "" {
+		parentNode, parentPath := resolveLivePath(m.navRoot(), m.DetailSourcePath)
+		plan, ok := formatter.BuildExecutionPlan(parentNode, m.DisplaySchema.Plan, m.mergedColumnHints(nil), true)
+		var matched *formatter.PlanAction
+		if ok {
+			for si := range plan.Stages {
+				flat := formatter.FlattenStageActions(plan.Stages[si].Actions)
+				for ai := range flat {
+					if flat[ai].ID == m.PlanSelectedID {
+						matched = &flat[ai]
+						break
+					}
+				}
+				if matched != nil {
+					break
+				}
+			}
+		}
+		if matched == nil {
+			oldDrillPath := m.PlanDrillNodePath
+			m.PlanDrillActive = false
+			m.PlanDrillNodePath = ""
+			m.clearRemovedSubtreeSearchState(oldDrillPath)
+			m.Node = parentNode
+			m.Path = parentPath
+			m.PathKeys = parsePathKeys(parentPath)
+			m.updateViewMode(parentNode)
+			m.applyLayout(true)
+			return
+		}
+		pvTmp := &PlanViewModel{Plan: plan}
+		updatedChildPath := normalizePathForModel(pvTmp.ChildNavPath(parentPath, *matched))
+		oldDrillPath := m.PlanDrillNodePath
+		m.rebaseSubtreeStatePaths(oldDrillPath, updatedChildPath)
+		normCur := normalizePathForModel(m.Path)
+		if m.ViewMode == "detail" && m.DetailViewState != nil && m.DisplaySchema.Detail != nil && normCur == oldDrillPath {
+			prevDV := m.DetailViewState
+			m.Node = matched.RawObject
+			m.Path = updatedChildPath
+			m.PathKeys = parsePathKeys(updatedChildPath)
+			m.PlanDrillNodePath = updatedChildPath
+			m.DetailViewState = buildDetailViewModel(matched.RawObject, m.DisplaySchema, m.WinWidth, m.WinHeight)
+			restoreDetailViewInteractiveState(m.DetailViewState, prevDV)
+			m.applyLayout(true)
+			return
+		}
+		if isWithinGraphDrillSubtree(normCur, oldDrillPath) {
+			suffix := normCur[len(oldDrillPath):]
+			m.Path = updatedChildPath + suffix
+			m.PlanDrillNodePath = updatedChildPath
+		}
+	}
+
+	// 1c. Active phased DAG graph view: preserve selected node by stable ID + scroll/filter.
 	if m.ViewMode == "graph" && m.GraphViewState != nil {
-		selID := m.GraphViewState.SelectedNodeID()
-		if selID != "" {
-			m.GraphSelectedID = selID
-		}
-		prevStage := m.GraphViewState.StageIdx
-		prevNode := m.GraphViewState.NodeIdx
-		prevScroll := m.GraphViewState.ScrollTop
-		prevFilter := m.GraphViewState.Filter
-		prevSearch := m.GraphViewState.SearchQuery
-
-		targetNode, resolvedPath := resolveLivePath(m.navRoot(), m.Path)
-		m.Node = targetNode
-		m.Path = resolvedPath
-		m.PathKeys = parsePathKeys(resolvedPath)
-
-		gv := buildGraphViewModel(targetNode, m.DisplaySchema, m.KeyMode, m.NoColor, m.WinWidth, m.WinHeight)
-		if gv != nil {
-			gv.Filter = prevFilter
-			gv.SearchQuery = prevSearch
-			gv.ScrollTop = prevScroll
-			gv.StageIdx = prevStage
-			gv.NodeIdx = prevNode
-			gv.SelectByID(selID)
-			m.GraphViewState = gv
-			m.GraphSelectedID = gv.SelectedNodeID()
-		} else {
-			m.updateViewMode(targetNode)
-		}
-		m.applyLayout(true)
+		m.refreshLiveGraphViewState()
 		return
 	}
 
@@ -260,15 +292,13 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		m.rebaseSubtreeStatePaths(oldDrillPath, updatedChildPath)
 		normCur := normalizePathForModel(m.Path)
 		if m.ViewMode == "detail" && m.DetailViewState != nil && m.DisplaySchema.Detail != nil && normCur == oldDrillPath {
-			prevScroll := m.DetailViewState.ScrollTop
+			prevDV := m.DetailViewState
 			m.Node = matched.RawObject
 			m.Path = updatedChildPath
 			m.PathKeys = parsePathKeys(updatedChildPath)
 			m.GraphDrillNodePath = updatedChildPath
 			m.DetailViewState = buildDetailViewModel(matched.RawObject, m.DisplaySchema, m.WinWidth, m.WinHeight)
-			if m.DetailViewState != nil {
-				m.DetailViewState.ScrollTop = prevScroll
-			}
+			restoreDetailViewInteractiveState(m.DetailViewState, prevDV)
 			m.applyLayout(true)
 			return
 		}
@@ -323,15 +353,13 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 
 			normCur := normalizePathForModel(m.Path)
 			if idx == len(m.ListDrillStack)-1 && m.ViewMode == "detail" && m.DetailViewState != nil && m.DisplaySchema.Detail != nil && normCur == oldItemPath {
-				prevScroll := m.DetailViewState.ScrollTop
+				prevDV := m.DetailViewState
 				m.Node = rawObj
 				m.Path = updatedChildPath
 				m.PathKeys = parsePathKeys(updatedChildPath)
 				m.DetailSourcePath = parentPath
 				m.DetailViewState = buildDetailViewModel(rawObj, m.DisplaySchema, m.WinWidth, m.WinHeight)
-				if m.DetailViewState != nil {
-					m.DetailViewState.ScrollTop = prevScroll
-				}
+				restoreDetailViewInteractiveState(m.DetailViewState, prevDV)
 				m.applyLayout(true)
 				return
 			}
@@ -402,18 +430,16 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		return
 	}
 
-	// 5. Active detail view: refresh sections and preserve ScrollTop.
+	// 5. Active detail view: refresh sections and preserve ScrollTop/Filter/SearchQuery/folds.
 	if m.ViewMode == "detail" && m.DetailViewState != nil {
-		prevScroll := m.DetailViewState.ScrollTop
+		prevDV := m.DetailViewState
 		targetNode, resolvedPath := resolveLivePath(m.navRoot(), m.Path)
 		m.Node = targetNode
 		m.Path = resolvedPath
 		m.PathKeys = parsePathKeys(resolvedPath)
 		if _, isObj := targetNode.(map[string]any); isObj && m.DisplaySchema != nil && m.DisplaySchema.Detail != nil {
 			m.DetailViewState = buildDetailViewModel(targetNode, m.DisplaySchema, m.WinWidth, m.WinHeight)
-			if m.DetailViewState != nil {
-				m.DetailViewState.ScrollTop = prevScroll
-			}
+			restoreDetailViewInteractiveState(m.DetailViewState, prevDV)
 		} else {
 			m.updateViewMode(targetNode)
 		}

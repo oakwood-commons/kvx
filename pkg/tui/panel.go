@@ -62,9 +62,12 @@ const (
 	FormatMermaid OutputFormat = "mermaid"
 	// FormatGraph renders data as a phased terminal DAG diagram.
 	FormatGraph OutputFormat = "graph"
+	// FormatPlan renders data as a phased dry-run / WhatIf execution plan.
+	FormatPlan OutputFormat = "plan"
 	// FormatCard renders a single object (or object slice) as an unclipped x-kvx-detail card.
 	FormatCard OutputFormat = "card"
-	// FormatAuto renders a phased DAG for collections when Schema.Graph is set,
+	// FormatAuto renders a phased execution plan when Schema.Plan is set,
+	// a phased DAG for collections when Schema.Graph is set,
 	// an x-kvx-detail card for single objects when Schema.Detail is set,
 	// plain text for scalars and scalar slices, a tree for nested maps,
 	// or a table with priority column elision and narrow-terminal list fallback.
@@ -1497,6 +1500,45 @@ type TreeOptions = formatter.TreeOptions
 // MermaidOptions controls Mermaid diagram output formatting.
 type MermaidOptions = formatter.MermaidOptions
 
+// PlanOptions controls phased execution plan output formatting.
+type PlanOptions struct {
+	// Width is the available terminal width in columns (if <= 0, auto-detect terminal width).
+	Width int
+
+	// NoColor disables ANSI color sequences while preserving badges and structure.
+	NoColor bool
+
+	// Config provides optional x-kvx-plan field mappings. When nil, common plan
+	// wrappers (phases, actions, steps, changes, actionPlan) and fields are
+	// detected automatically.
+	Config *PlanDisplayConfig
+
+	// ColumnHints provides optional per-property semantic formatting hints.
+	ColumnHints map[string]ColumnHint
+
+	// SelectedID highlights the matching action entry for interactive navigation.
+	SelectedID string
+}
+
+// SchemaDocOptions controls standalone schema / property-tree rendering.
+type SchemaDocOptions struct {
+	// Width is the available terminal width in columns (if <= 0, auto-detect terminal width).
+	Width int
+
+	// NoColor disables ANSI color sequences while preserving structure and markers.
+	NoColor bool
+
+	// Title is an optional heading rendered above the property tree.
+	Title string
+
+	// MaxDepth caps recursive nested property expansion (defaults to 12 when <= 0).
+	MaxDepth int
+
+	// FieldOrder specifies preferred top-level property ordering before falling back
+	// to required-first alphabetical ordering.
+	FieldOrder []string
+}
+
 // GraphOptions controls phased terminal DAG output formatting.
 type GraphOptions struct {
 	// Width is the available terminal width in columns (if <= 0, auto-detect terminal width).
@@ -1559,6 +1601,45 @@ func RenderGraph(node any, opts GraphOptions) string {
 		ColumnHints: fmtHints,
 		SelectedID:  opts.SelectedID,
 	}, styles)
+}
+
+// RenderPlan renders data as a phased execution plan (dry-run / WhatIf view).
+// If opts.Width <= 0, terminal width is auto-detected.
+func RenderPlan(node any, opts PlanOptions) string {
+	if opts.Width <= 0 {
+		opts.Width, _ = DetectTerminalSize()
+	}
+	th := ui.CurrentTheme()
+	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
+	fmtHints := toFormatterHints(opts.ColumnHints)
+	if len(fmtHints) > 0 {
+		styles.ColumnHints = fmtHints
+	}
+	return formatter.FormatAsPlanWith(node, formatter.PlanOptions{
+		Width:       opts.Width,
+		NoColor:     opts.NoColor,
+		Config:      opts.Config,
+		ColumnHints: fmtHints,
+		SelectedID:  opts.SelectedID,
+	}, styles)
+}
+
+// RenderSchemaDoc renders a JSON Schema document (map, JSON bytes/string, or struct)
+// or normalized field descriptors as a width-wrapped recursive property-reference tree.
+// If opts.Width <= 0, terminal width is auto-detected.
+func RenderSchemaDoc(schema any, opts SchemaDocOptions) string {
+	if opts.Width <= 0 {
+		opts.Width, _ = DetectTerminalSize()
+	}
+	th := ui.CurrentTheme()
+	return ui.RenderSchemaDocWith(schema, ui.SchemaDocRenderOptions{
+		Width:      opts.Width,
+		NoColor:    opts.NoColor,
+		Title:      opts.Title,
+		MaxDepth:   opts.MaxDepth,
+		FieldOrder: opts.FieldOrder,
+		Theme:      &th,
+	})
 }
 
 func isStringKeyMapNode(node any) bool {
@@ -1647,7 +1728,7 @@ func RenderCard(node any, opts TableOptions) string {
 
 // Render formats data according to the given OutputFormat.
 //
-// FormatTable, FormatCard, FormatGraph, FormatList, and FormatAuto accept
+// FormatTable, FormatCard, FormatGraph, FormatPlan, FormatList, and FormatAuto accept
 // TableOptions for fine-tuning (borders, columnar mode, column hints, display
 // schema, etc.). Serialization formats (FormatYAML, FormatJSON, FormatCSV,
 // FormatTOML) ignore opts and render plain serialized output.
@@ -1733,9 +1814,34 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 			ColumnHints: fmtHints,
 		}, styles)
 		return appendTableSummaryFooter(graphOut, node, effectiveSummaryFooter(opts), width, opts.NoColor, styles)
+	case FormatPlan:
+		width := opts.Width
+		if width <= 0 {
+			width, _ = DetectTerminalSize()
+		}
+		var planCfg *PlanDisplayConfig
+		if opts.Schema != nil {
+			planCfg = opts.Schema.Plan
+		}
+		th := ui.CurrentTheme()
+		styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
+		fmtHints := mergedFormatterHints(opts)
+		if len(fmtHints) > 0 {
+			styles.ColumnHints = fmtHints
+		}
+		planOut := formatter.FormatAsPlanWith(node, formatter.PlanOptions{
+			Width:       width,
+			NoColor:     opts.NoColor,
+			Config:      planCfg,
+			ColumnHints: fmtHints,
+		}, styles)
+		return appendTableSummaryFooter(planOut, node, effectiveSummaryFooter(opts), width, opts.NoColor, styles)
 	case FormatAuto:
 		if unwrapped, _, isNil, isStringer := unwrapAutoValue(node); !isNil && !isStringer {
 			node = unwrapped
+		}
+		if opts.Schema != nil && opts.Schema.Plan != nil && formatter.IsPlanCollection(node, opts.Schema.Plan, true) {
+			return Render(node, FormatPlan, opts)
 		}
 		if opts.Schema != nil && opts.Schema.Graph != nil && formatter.IsGraphCollection(node, opts.Schema.Graph, true) {
 			return Render(node, FormatGraph, opts)
@@ -1755,7 +1861,7 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 			styles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
 			return appendTableSummaryFooter(plain, node, summary, width, opts.NoColor, styles)
 		}
-		if isStringKeyMapNode(node) && (opts.Schema == nil || (opts.Schema.Detail == nil && opts.Schema.Graph == nil)) {
+		if isStringKeyMapNode(node) && (opts.Schema == nil || (opts.Schema.Detail == nil && opts.Schema.Graph == nil && opts.Schema.Plan == nil)) {
 			effectiveOrder := opts.ColumnOrder
 			effectiveHidden := opts.HiddenColumns
 			if opts.Schema != nil {

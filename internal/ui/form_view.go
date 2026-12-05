@@ -149,6 +149,10 @@ type formParentReturnState struct {
 	GraphSelectedID    string
 	GraphDrillActive   bool
 	GraphDrillNodePath string
+	PlanViewState      *PlanViewModel
+	PlanSelectedID     string
+	PlanDrillActive    bool
+	PlanDrillNodePath  string
 	SplitFocusedRight  bool
 	SplitRightScroll   int
 	LiveUpdateSeq      int
@@ -3014,6 +3018,8 @@ func baseItemFormFromParentSchema(parentSchema *DisplaySchema) *FormDisplayConfi
 		return parentSchema.Form
 	case parentSchema.Graph != nil && parentSchema.Form != nil:
 		return parentSchema.Form
+	case parentSchema.Plan != nil && parentSchema.Form != nil:
+		return parentSchema.Form
 	default:
 		return nil
 	}
@@ -3036,7 +3042,7 @@ func mayMatchItemFormKey(keyStr string, keyMode KeyMode, parentSchema *DisplaySc
 // activeItemFormFooterHint returns a styled key + label hint for the bottom footer
 // when the currently focused list or detail item exposes an x-kvx-form action.
 func (m *Model) activeItemFormFooterHint() string {
-	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail" && m.ViewMode != "graph") {
+	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail" && m.ViewMode != "graph" && m.ViewMode != "plan") {
 		return ""
 	}
 	itemObj := m.selectedListOrDetailItemNode()
@@ -3054,7 +3060,7 @@ func (m *Model) activeItemFormFooterHint() string {
 	}
 	label = formatter.EscapeControlChars(label)
 
-	allowSingle := m.ViewMode == "detail" || ((m.ViewMode == "list" || m.ViewMode == "graph") && m.SplitFocusedRight && m.isSplitPreviewActive())
+	allowSingle := m.ViewMode == "detail" || ((m.ViewMode == "list" || m.ViewMode == "graph" || m.ViewMode == "plan") && m.SplitFocusedRight && m.isSplitPreviewActive())
 	keyDisplay := itemFormDisplayKey(m.KeyMode, fc, allowSingle)
 	if keyDisplay == "" {
 		return ""
@@ -3088,6 +3094,12 @@ func (m *Model) selectedListOrDetailItemNode() any {
 		if m.GraphViewState != nil {
 			if selNode, ok := m.GraphViewState.SelectedNode(); ok {
 				return selNode.RawObject
+			}
+		}
+	case "plan":
+		if m.PlanViewState != nil {
+			if selAction, ok := m.PlanViewState.SelectedAction(); ok {
+				return selAction.RawObject
 			}
 		}
 	}
@@ -3207,6 +3219,14 @@ func inferItemTarget(obj map[string]any, ds *DisplaySchema) string {
 			}
 			if ds.Graph.IDField != "" {
 				candidates = append(candidates, ds.Graph.IDField)
+			}
+		}
+		if ds.Plan != nil {
+			if ds.Plan.LabelField != "" {
+				candidates = append(candidates, ds.Plan.LabelField)
+			}
+			if ds.Plan.IDField != "" {
+				candidates = append(candidates, ds.Plan.IDField)
 			}
 		}
 	}

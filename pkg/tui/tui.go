@@ -145,11 +145,12 @@ func RunForm(initialValues map[string]any, schemaJSON []byte, cfg Config, opts .
 	if cfg.DisplaySchema == nil || cfg.DisplaySchema.Form == nil {
 		return nil, fmt.Errorf("tui.RunForm: schema with x-kvx-form is required")
 	}
-	// Ensure root form mode activates even if the input schema also declared list/status/graph extensions.
+	// Ensure root form mode activates even if the input schema also declared list/status/graph/plan extensions.
 	dsCopy := *cfg.DisplaySchema
 	dsCopy.List = nil
 	dsCopy.Status = nil
 	dsCopy.Graph = nil
+	dsCopy.Plan = nil
 	cfg.DisplaySchema = &dsCopy
 
 	var root any = map[string]any{}

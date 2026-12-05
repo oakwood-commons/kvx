@@ -51,6 +51,9 @@ type DisplaySchema struct {
 	// or dependency graphs (x-kvx-graph).
 	Graph *GraphDisplayConfig `json:"graph,omitempty"`
 
+	// Plan configures a phased dry-run / WhatIf execution plan view (x-kvx-plan).
+	Plan *PlanDisplayConfig `json:"plan,omitempty"`
+
 	// Form configures a schema-driven interactive form and CLI command builder.
 	Form *FormDisplayConfig `json:"form,omitempty"`
 
@@ -96,7 +99,7 @@ type ListDisplayConfig struct {
 	Form *FormDisplayConfig `json:"form,omitempty"`
 }
 
-// SplitPreview mode constants for ListDisplayConfig and UI configuration.
+// SplitPreview mode constants for ListDisplayConfig, GraphDisplayConfig, PlanDisplayConfig, and UI configuration.
 const (
 	SplitPreviewAuto   = "auto"
 	SplitPreviewAlways = "always"
@@ -133,6 +136,7 @@ type DetailSection struct {
 	//   - "paragraph" — full-width wrapped text block (with styled `inline_code`)
 	//   - "tags"      — colored pill badges (for arrays of strings)
 	//   - "code"      — wrapped code/command block (with styled # comments and $ commands)
+	//   - "schema"    — recursive property-tree reference (JSON Schema or normalized field descriptors)
 	//   - "table"     — standard KEY/VALUE table rows (default)
 	Layout string `json:"layout,omitempty"`
 
@@ -149,6 +153,7 @@ const (
 	DisplayLayoutTags      = "tags"
 	DisplayLayoutTable     = "table"
 	DisplayLayoutCode      = "code"
+	DisplayLayoutSchema    = "schema"
 )
 
 // ListPanelMode constants control the behaviour of the search panel in list view.
@@ -307,6 +312,9 @@ type DiffDisplayConfig struct {
 // GraphDisplayConfig controls phased terminal DAG extraction and rendering (x-kvx-graph).
 type GraphDisplayConfig = formatter.GraphDisplayConfig
 
+// PlanDisplayConfig controls phased execution plan extraction and rendering (x-kvx-plan).
+type PlanDisplayConfig = formatter.PlanDisplayConfig
+
 // Argument style constants for FormDisplayConfig.
 const (
 	FormArgStylePositionalKV = "positional-kv"
@@ -434,7 +442,7 @@ type FormPreviewFunc func(values map[string]any) (any, error)
 // IsStandaloneFormSchema reports whether ds activates a top-level root form view
 // rather than a list, graph, or status screen.
 func IsStandaloneFormSchema(ds *DisplaySchema) bool {
-	if ds == nil || ds.Form == nil || ds.List != nil || ds.Graph != nil {
+	if ds == nil || ds.Form == nil || ds.List != nil || ds.Graph != nil || ds.Plan != nil {
 		return false
 	}
 	if ds.Status != nil && ds.Status.TitleField != "" {
@@ -482,13 +490,13 @@ func (ds *DisplaySchema) EffectiveGroupBy() string {
 }
 
 // HasCustomView reports whether ds defines an interactive schema view (list,
-// detail, status, diff, graph, or form) rather than only non-view metadata
+// detail, status, diff, graph, plan, or form) rather than only non-view metadata
 // such as GroupBy or SummaryFooter.
 func (ds *DisplaySchema) HasCustomView() bool {
 	if ds == nil {
 		return false
 	}
-	return ds.List != nil || ds.Detail != nil || ds.Status != nil || ds.Diff != nil || ds.Graph != nil || ds.Form != nil
+	return ds.List != nil || ds.Detail != nil || ds.Status != nil || ds.Diff != nil || ds.Graph != nil || ds.Plan != nil || ds.Form != nil
 }
 
 // MergeDisplaySchemaColumnHints returns a shallow copy of ds with explicit

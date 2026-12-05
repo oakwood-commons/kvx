@@ -251,9 +251,12 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 
 		rightFooterLeft := ""
 		if m.SplitFocusedRight {
-			if m.ViewMode == "graph" {
+			switch m.ViewMode {
+			case "graph":
 				rightFooterLeft = "Esc: graph"
-			} else {
+			case "plan":
+				rightFooterLeft = "Esc: plan"
+			default:
 				rightFooterLeft = "Esc: list"
 			}
 		}

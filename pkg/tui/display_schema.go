@@ -53,6 +53,9 @@ type DiffDisplayConfig = ui.DiffDisplayConfig
 // GraphDisplayConfig controls how a workflow DAG is rendered in phased stages (x-kvx-graph).
 type GraphDisplayConfig = ui.GraphDisplayConfig
 
+// PlanDisplayConfig controls how a dry-run / WhatIf execution plan is rendered in phased stages (x-kvx-plan).
+type PlanDisplayConfig = ui.PlanDisplayConfig
+
 // FormDisplayConfig controls how JSON Schema properties are rendered as an interactive form and command builder.
 type FormDisplayConfig = ui.FormDisplayConfig
 
@@ -85,7 +88,7 @@ const (
 	DoneBehaviorWaitForKey     = ui.DoneBehaviorWaitForKey
 )
 
-// SplitPreview mode constants for ListDisplayConfig, GraphDisplayConfig, and Config.
+// SplitPreview mode constants for ListDisplayConfig, GraphDisplayConfig, PlanDisplayConfig, and Config.
 const (
 	SplitPreviewAuto   = ui.SplitPreviewAuto
 	SplitPreviewAlways = ui.SplitPreviewAlways
@@ -99,12 +102,14 @@ const (
 	DisplaySchemaLayoutTags      = ui.DisplayLayoutTags
 	DisplaySchemaLayoutTable     = ui.DisplayLayoutTable
 	DisplaySchemaLayoutCode      = ui.DisplayLayoutCode
+	DisplaySchemaLayoutSchema    = ui.DisplayLayoutSchema
 
 	DisplayLayoutInline    = ui.DisplayLayoutInline
 	DisplayLayoutParagraph = ui.DisplayLayoutParagraph
 	DisplayLayoutTags      = ui.DisplayLayoutTags
 	DisplayLayoutTable     = ui.DisplayLayoutTable
 	DisplayLayoutCode      = ui.DisplayLayoutCode
+	DisplayLayoutSchema    = ui.DisplayLayoutSchema
 )
 
 // ParseDisplaySchema parses a standalone display schema JSON document.
@@ -249,6 +254,36 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		ds.Graph = gc
 	}
 
+	if planRaw, ok := probe["plan"].(map[string]any); ok {
+		if v, exists := planRaw["splitRatio"]; exists && v != nil {
+			f, ok := toFloat64(v)
+			if !ok {
+				return nil, fmt.Errorf("display schema: plan.splitRatio must be a finite number, got %T", v)
+			}
+			if f < 0.2 || f > 0.8 {
+				return nil, fmt.Errorf("display schema: plan.splitRatio must be between 0.2 and 0.8 (got %v)", f)
+			}
+		}
+		if v, exists := planRaw["maxInputLines"]; exists && v != nil {
+			n, ok := toInt(v)
+			if !ok {
+				return nil, fmt.Errorf("display schema: plan.maxInputLines must be an integer, got %T", v)
+			}
+			ds.Plan.MaxInputLines = n
+		}
+	}
+	if planRaw, ok := probe["x-kvx-plan"]; ok && planRaw != nil {
+		planMap, ok := planRaw.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-plan must be an object")
+		}
+		pc, err := parsePlanExtension(planMap)
+		if err != nil {
+			return nil, err
+		}
+		ds.Plan = pc
+	}
+
 	// Parse form / x-kvx-form strictly and extract properties if present.
 	if formVal, ok := probe["form"]; ok && formVal != nil {
 		formMap, ok := formVal.(map[string]any)
@@ -273,7 +308,10 @@ func ParseDisplaySchema(data []byte) (*DisplaySchema, error) {
 		ds.Form = fc
 	}
 	var graphNodeSub map[string]any
-	if ds.Graph != nil {
+	if ds.Plan != nil {
+		graphNodeSub = findPlanActionSubschema(probe, ds.Plan)
+	}
+	if graphNodeSub == nil && ds.Graph != nil {
 		graphNodeSub = findGraphNodeSubschema(probe, ds.Graph)
 	}
 	if ds.Form == nil {
@@ -561,8 +599,24 @@ func extractDisplaySchemaFromJSONSchema(raw map[string]any) (*DisplaySchema, err
 		ds.Graph = gc
 	}
 
+	// x-kvx-plan
+	if planVal, exists := target["x-kvx-plan"]; exists && planVal != nil {
+		planRaw, ok := planVal.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("display schema: x-kvx-plan must be an object")
+		}
+		pc, err := parsePlanExtension(planRaw)
+		if err != nil {
+			return nil, err
+		}
+		ds.Plan = pc
+	}
+
 	var graphNodeSub map[string]any
-	if ds.Graph != nil {
+	if ds.Plan != nil {
+		graphNodeSub = findPlanActionSubschema(raw, ds.Plan)
+	}
+	if graphNodeSub == nil && ds.Graph != nil {
 		graphNodeSub = findGraphNodeSubschema(raw, ds.Graph)
 	}
 
@@ -755,6 +809,88 @@ func parseGraphExtension(raw map[string]any) (*GraphDisplayConfig, error) {
 		gc.SplitRatio = f
 	}
 	return gc, nil
+}
+
+// parsePlanExtension parses a raw x-kvx-plan map into a PlanDisplayConfig.
+func parsePlanExtension(raw map[string]any) (*PlanDisplayConfig, error) {
+	pc := &PlanDisplayConfig{}
+	if v, ok := raw["title"].(string); ok {
+		pc.Title = v
+	}
+	if v, ok := raw["phasesField"].(string); ok {
+		pc.PhasesField = v
+	}
+	if v, ok := raw["actionsField"].(string); ok {
+		pc.ActionsField = v
+	}
+	if v, ok := raw["idField"].(string); ok {
+		pc.IDField = v
+	}
+	if v, ok := raw["labelField"].(string); ok {
+		pc.LabelField = v
+	}
+	if v, ok := raw["statusField"].(string); ok {
+		pc.StatusField = v
+	}
+	if v, ok := raw["summaryField"].(string); ok {
+		pc.SummaryField = v
+	}
+	if v, ok := raw["phaseField"].(string); ok {
+		pc.PhaseField = v
+	}
+	if v, ok := raw["dependsOnField"].(string); ok {
+		pc.DependsOnField = v
+	}
+	if v, ok := raw["whenField"].(string); ok {
+		pc.WhenField = v
+	}
+	if v, ok := raw["deferredField"].(string); ok {
+		pc.DeferredField = v
+	}
+	if v, ok := raw["fingerprintField"].(string); ok {
+		pc.FingerprintField = v
+	}
+	if v, ok := raw["inputsField"].(string); ok {
+		pc.InputsField = v
+	}
+	if v, ok := raw["childrenField"].(string); ok {
+		pc.ChildrenField = v
+	}
+	if v, ok := raw["warningsField"].(string); ok {
+		pc.WarningsField = v
+	}
+	if v, exists := raw["showInputs"]; exists && v != nil {
+		b, ok := v.(bool)
+		if !ok {
+			return nil, fmt.Errorf("display schema: plan.showInputs must be a boolean, got %T", v)
+		}
+		pc.ShowInputs = &b
+	}
+	if v, exists := raw["maxInputLines"]; exists && v != nil {
+		n, ok := toInt(v)
+		if !ok {
+			return nil, fmt.Errorf("display schema: plan.maxInputLines must be an integer, got %T", v)
+		}
+		pc.MaxInputLines = n
+	}
+	if v, exists := raw["splitPreview"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("display schema: plan.splitPreview must be a string, got %T", v)
+		}
+		pc.SplitPreview = s
+	}
+	if v, exists := raw["splitRatio"]; exists && v != nil {
+		f, ok := toFloat64(v)
+		if !ok {
+			return nil, fmt.Errorf("display schema: plan.splitRatio must be a finite number, got %T", v)
+		}
+		if f < 0.2 || f > 0.8 {
+			return nil, fmt.Errorf("display schema: plan.splitRatio must be between 0.2 and 0.8 (got %v)", f)
+		}
+		pc.SplitRatio = f
+	}
+	return pc, nil
 }
 
 // parseStatusExtension parses a raw x-kvx-status map into a StatusDisplayConfig.
@@ -954,7 +1090,8 @@ func validateDisplaySchema(ds *DisplaySchema) error {
 			}
 			switch s.Layout {
 			case "", DisplaySchemaLayoutInline, DisplaySchemaLayoutParagraph,
-				DisplaySchemaLayoutTags, DisplaySchemaLayoutTable, DisplaySchemaLayoutCode:
+				DisplaySchemaLayoutTags, DisplaySchemaLayoutTable,
+				DisplaySchemaLayoutCode, DisplaySchemaLayoutSchema:
 				// valid
 			default:
 				return fmt.Errorf("display schema: detail.sections[%d].layout: unknown layout %q", i, s.Layout)
@@ -993,6 +1130,19 @@ func validateDisplaySchema(ds *DisplaySchema) error {
 		if ds.Graph.SplitRatio != 0 {
 			if math.IsNaN(ds.Graph.SplitRatio) || math.IsInf(ds.Graph.SplitRatio, 0) || ds.Graph.SplitRatio < 0.2 || ds.Graph.SplitRatio > 0.8 {
 				return fmt.Errorf("display schema: graph.splitRatio must be between 0.2 and 0.8 (got %v)", ds.Graph.SplitRatio)
+			}
+		}
+	}
+	if ds.Plan != nil {
+		switch ds.Plan.SplitPreview {
+		case "", SplitPreviewAuto, SplitPreviewAlways, SplitPreviewOff:
+			// valid
+		default:
+			return fmt.Errorf("display schema: plan.splitPreview: unknown mode %q (expected %q, %q, or %q)", ds.Plan.SplitPreview, SplitPreviewAuto, SplitPreviewAlways, SplitPreviewOff)
+		}
+		if ds.Plan.SplitRatio != 0 {
+			if math.IsNaN(ds.Plan.SplitRatio) || math.IsInf(ds.Plan.SplitRatio, 0) || ds.Plan.SplitRatio < 0.2 || ds.Plan.SplitRatio > 0.8 {
+				return fmt.Errorf("display schema: plan.splitRatio must be between 0.2 and 0.8 (got %v)", ds.Plan.SplitRatio)
 			}
 		}
 	}

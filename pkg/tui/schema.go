@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -114,7 +115,7 @@ func ParseSchema(schemaJSON []byte) (map[string]ColumnHint, error) {
 // ParseSchemaWithDisplay extracts both [ColumnHint] values and an optional
 // [DisplaySchema] from a JSON Schema document. The display schema is derived
 // from x-kvx-* vendor extension keys (e.g., x-kvx-list, x-kvx-detail,
-// x-kvx-graph, x-kvx-status, x-kvx-diff, x-kvx-form, x-kvx-groupBy,
+// x-kvx-graph, x-kvx-plan, x-kvx-status, x-kvx-diff, x-kvx-form, x-kvx-groupBy,
 // x-kvx-summaryFooter, x-kvx-icon, x-kvx-collectionTitle).
 //
 // When no x-kvx-* extensions are present, the returned *DisplaySchema is nil.
@@ -140,6 +141,18 @@ func ParseSchemaWithDisplay(schemaJSON []byte) (map[string]ColumnHint, *DisplayS
 					hints = subHints
 				}
 			} else if isWrappedGraph {
+				hints = nil
+			}
+		}
+		if ds.Plan != nil {
+			isWrappedPlan := strings.TrimSpace(ds.Plan.ActionsField) != "" || strings.TrimSpace(ds.Plan.PhasesField) != "" || hasImplicitPlanWrapper(raw, ds.Plan)
+			if resolvedActSub := findPlanActionSubschema(raw, ds.Plan); resolvedActSub != nil {
+				if subHints, subErr := parseSchemaObject(resolvedActSub); subErr == nil && len(subHints) > 0 {
+					hints = subHints
+				} else if isWrappedPlan && ds.Graph == nil {
+					hints = nil
+				}
+			} else if isWrappedPlan && ds.Graph == nil {
 				hints = nil
 			}
 		}
@@ -289,6 +302,756 @@ func findGraphNodeSubschema(raw map[string]any, gc *GraphDisplayConfig) map[stri
 	}
 
 	return extractEntrySub(raw)
+}
+
+func hasImplicitPlanWrapper(raw map[string]any, pc *PlanDisplayConfig) bool {
+	return hasImplicitPlanWrapperWithRoot(raw, raw, pc, make(map[string]bool), 0)
+}
+
+func hasImplicitPlanWrapperWithRoot(root, cur map[string]any, pc *PlanDisplayConfig, active map[string]bool, depth int) bool {
+	if cur == nil || depth > 8 {
+		return false
+	}
+	if innerPlan := lookupSchemaPropertyInObject(root, cur, "plan", active, 0); innerPlan != nil {
+		if !schemaLooksLikePlanAction(root, innerPlan, pc, active) && !siblingPropertiesLookLikePlanActions(root, cur, "plan", pc, active) {
+			if hasImplicitPlanWrapperWithRoot(root, innerPlan, pc, active, depth+1) {
+				return true
+			}
+		}
+	}
+	for _, pk := range []string{"phases", "stages"} {
+		if cand := lookupSchemaPropertyInObject(root, cur, pk, active, 0); cand != nil {
+			if !schemaLooksLikePlanAction(root, cand, pc, active) && !siblingPropertiesLookLikePlanActions(root, cur, pk, pc, active) && schemaHasExplicitCollectionEntries(root, cand, active, 0) {
+				return true
+			}
+		}
+	}
+	for _, wk := range planActionWrapperSchemaKeys {
+		if cand := lookupSchemaPropertyInObject(root, cur, wk, active, 0); cand != nil {
+			if _, ok := extractImplicitWrapperSubschemas(root, cur, wk, cand, pc, active); ok {
+				return true
+			}
+		}
+	}
+	for _, entry := range extractPlanEntrySubschemas(root, cur, active) {
+		if _, isPhase := phaseItemActionSubschemas(root, entry, "", pc, active); isPhase {
+			return true
+		}
+	}
+	return false
+}
+
+var planActionWrapperSchemaKeys = []string{"actions", "actionPlan", "steps", "changes", "resources", "items", "nodes"}
+
+func resolveLocalSchemaPointer(root map[string]any, ref string) map[string]any {
+	if root == nil || !strings.HasPrefix(ref, "#/") {
+		return nil
+	}
+	cur := any(root)
+	for _, rawSeg := range strings.Split(strings.TrimPrefix(ref, "#/"), "/") {
+		seg := strings.ReplaceAll(strings.ReplaceAll(rawSeg, "~1", "/"), "~0", "~")
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur, ok = m[seg]
+		if !ok {
+			return nil
+		}
+	}
+	res, _ := cur.(map[string]any)
+	return res
+}
+
+func mergeSchemaDescriptors(base, overlay map[string]any) map[string]any {
+	if base == nil {
+		return maps.Clone(overlay)
+	}
+	if overlay == nil {
+		return maps.Clone(base)
+	}
+	_, baseHasRef := base["$ref"].(string)
+	_, overHasRef := overlay["$ref"].(string)
+	if baseHasRef || overHasRef {
+		return combineSchemaMapsForAllOf([]map[string]any{base, overlay})
+	}
+	out := maps.Clone(base)
+	for k, v := range overlay {
+		if k == "properties" {
+			if overProps, ok := v.(map[string]any); ok {
+				mergedProps := make(map[string]any, len(overProps))
+				if baseProps, ok := out["properties"].(map[string]any); ok {
+					maps.Copy(mergedProps, baseProps)
+				}
+				for pk, pv := range overProps {
+					if existMap, ok := mergedProps[pk].(map[string]any); ok {
+						if pvMap, ok := pv.(map[string]any); ok {
+							mergedProps[pk] = mergeSchemaDescriptors(existMap, pvMap)
+							continue
+						}
+					}
+					mergedProps[pk] = pv
+				}
+				out["properties"] = mergedProps
+				continue
+			}
+		}
+		if k == "items" || k == "additionalProperties" {
+			if overMap, ok := v.(map[string]any); ok {
+				if baseMap, ok := out[k].(map[string]any); ok {
+					out[k] = combineSchemaMapsForAllOf([]map[string]any{baseMap, overMap})
+					continue
+				}
+			}
+		}
+		if k == "allOf" || k == "anyOf" || k == "oneOf" || k == "required" {
+			if overArr, ok := v.([]any); ok {
+				if baseArr, ok := out[k].([]any); ok {
+					combined := make([]any, 0, len(baseArr))
+					combined = append(combined, baseArr...)
+					combined = append(combined, overArr...)
+					out[k] = combined
+					continue
+				}
+			}
+		}
+		out[k] = v
+	}
+	return out
+}
+
+func derefLocalSchemaChain(root, node map[string]any, active map[string]bool) (map[string]any, []string, bool) {
+	if node == nil {
+		return nil, nil, false
+	}
+	var added []string
+	var hops []map[string]any
+	cur := node
+	for range 16 {
+		hops = append(hops, cur)
+		ref, ok := cur["$ref"].(string)
+		if !ok || !strings.HasPrefix(ref, "#/") {
+			break
+		}
+		if active[ref] {
+			releaseActiveRefs(active, added)
+			return cur, nil, true
+		}
+		target := resolveLocalSchemaPointer(root, ref)
+		if target == nil {
+			break
+		}
+		active[ref] = true
+		added = append(added, ref)
+		cur = target
+	}
+	if len(hops) == 1 {
+		return hops[0], added, false
+	}
+	merged := maps.Clone(hops[len(hops)-1])
+	delete(merged, "$ref")
+	for i := len(hops) - 2; i >= 0; i-- {
+		hop := maps.Clone(hops[i])
+		delete(hop, "$ref")
+		merged = mergeSchemaDescriptors(merged, hop)
+	}
+	return merged, added, false
+}
+
+func releaseActiveRefs(active map[string]bool, refs []string) {
+	for _, r := range refs {
+		delete(active, r)
+	}
+}
+
+func isSchemaObjectDescriptor(root, cand map[string]any, active map[string]bool) bool {
+	return isSchemaObjectDescriptorAtDepth(root, cand, active, 0)
+}
+
+func isSchemaObjectDescriptorAtDepth(root, cand map[string]any, active map[string]bool, depth int) bool {
+	if cand == nil || depth > 12 {
+		return false
+	}
+	resolved, refs, isCycle := derefLocalSchemaChain(root, cand, active)
+	if isCycle || resolved == nil {
+		return false
+	}
+	defer releaseActiveRefs(active, refs)
+	if _, hasProps := resolved["properties"].(map[string]any); hasProps {
+		return true
+	}
+	for _, comb := range []string{"allOf", "anyOf", "oneOf"} {
+		if arr, ok := resolved[comb].([]any); ok {
+			for _, elem := range arr {
+				if subMap, ok := elem.(map[string]any); ok && isSchemaObjectDescriptorAtDepth(root, subMap, active, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func combineSchemaMapsForAllOf(subs []map[string]any) map[string]any {
+	if len(subs) == 0 {
+		return nil
+	}
+	if len(subs) == 1 {
+		return subs[0]
+	}
+	arr := make([]any, len(subs))
+	for i, s := range subs {
+		arr[i] = s
+	}
+	return map[string]any{"allOf": arr}
+}
+
+func schemaHasExplicitCollectionEntries(root, prop map[string]any, active map[string]bool, depth int) bool {
+	if prop == nil || depth > 12 {
+		return false
+	}
+	resolved, refs, isCycle := derefLocalSchemaChain(root, prop, active)
+	if isCycle || resolved == nil {
+		return false
+	}
+	defer releaseActiveRefs(active, refs)
+	if _, ok := resolved["items"].(map[string]any); ok {
+		return true
+	}
+	if itemsArr, ok := resolved["items"].([]any); ok && len(itemsArr) > 0 {
+		return true
+	}
+	if prefixArr, ok := resolved["prefixItems"].([]any); ok && len(prefixArr) > 0 {
+		return true
+	}
+	if _, ok := resolved["additionalItems"].(map[string]any); ok {
+		return true
+	}
+	if _, ok := resolved["additionalProperties"].(map[string]any); ok {
+		return true
+	}
+	if patProps, ok := resolved["patternProperties"].(map[string]any); ok {
+		for _, pv := range patProps {
+			if _, ok := pv.(map[string]any); ok {
+				return true
+			}
+		}
+	}
+	for _, comb := range []string{"allOf", "anyOf", "oneOf"} {
+		if arr, ok := resolved[comb].([]any); ok {
+			for _, elem := range arr {
+				if sub, ok := elem.(map[string]any); ok && schemaHasExplicitCollectionEntries(root, sub, active, depth+1) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func schemaHasCollectionEntries(root, prop map[string]any, active map[string]bool, depth int) bool {
+	if schemaHasExplicitCollectionEntries(root, prop, active, depth) {
+		return true
+	}
+	return len(extractDeclaredObjectPropertySubschemas(root, prop, active, nil)) > 0
+}
+
+func schemaLooksLikePlanAction(root, cand map[string]any, pc *PlanDisplayConfig, active map[string]bool) bool {
+	if cand == nil {
+		return false
+	}
+	keys := []string{"whatIf", "what_if", "dependsOn", "when", "deferred", "fingerprint", "status", "operation", "action"}
+	if pc != nil {
+		for _, custom := range []string{pc.StatusField, pc.SummaryField, pc.PhaseField, pc.DependsOnField, pc.WhenField} {
+			if trimmed := strings.TrimSpace(custom); trimmed != "" {
+				keys = append(keys, trimmed)
+			}
+		}
+	}
+	for _, k := range keys {
+		if prop := lookupSchemaPropertyInObject(root, cand, k, active, 0); prop != nil && !isSchemaObjectDescriptor(root, prop, active) {
+			return true
+		}
+	}
+	return false
+}
+
+func siblingPropertiesLookLikePlanActions(root, container map[string]any, wrapperKey string, pc *PlanDisplayConfig, active map[string]bool) bool {
+	skip := map[string]bool{wrapperKey: true, "warnings": true}
+	for _, sib := range extractDeclaredObjectPropertySubschemas(root, container, active, skip) {
+		if schemaLooksLikePlanAction(root, sib, pc, active) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractImplicitWrapperSubschemas(root, container map[string]any, wrapperKey string, prop map[string]any, pc *PlanDisplayConfig, active map[string]bool) ([]map[string]any, bool) {
+	if prop == nil || schemaLooksLikePlanAction(root, prop, pc, active) || siblingPropertiesLookLikePlanActions(root, container, wrapperKey, pc, active) {
+		return nil, false
+	}
+	if entries := extractPlanEntrySubschemas(root, prop, active); len(entries) > 0 || schemaHasExplicitCollectionEntries(root, prop, active, 0) {
+		return entries, true
+	}
+	decl := extractDeclaredObjectPropertySubschemas(root, prop, active, nil)
+	for _, sub := range decl {
+		if schemaLooksLikePlanAction(root, sub, pc, active) {
+			return decl, true
+		}
+	}
+	return nil, false
+}
+
+func extractPlanEntrySubschemas(root, container map[string]any, active map[string]bool) []map[string]any {
+	resolved, refs, isCycle := derefLocalSchemaChain(root, container, active)
+	if isCycle || resolved == nil {
+		return nil
+	}
+	defer releaseActiveRefs(active, refs)
+	var out []map[string]any
+	if items, ok := resolved["items"].(map[string]any); ok && isSchemaObjectDescriptor(root, items, active) {
+		out = append(out, items)
+	}
+	for _, arrKey := range []string{"items", "prefixItems"} {
+		if itemsArr, ok := resolved[arrKey].([]any); ok {
+			for _, elem := range itemsArr {
+				if elemMap, ok := elem.(map[string]any); ok && isSchemaObjectDescriptor(root, elemMap, active) {
+					out = append(out, elemMap)
+				}
+			}
+		}
+	}
+	if addItems, ok := resolved["additionalItems"].(map[string]any); ok && isSchemaObjectDescriptor(root, addItems, active) {
+		out = append(out, addItems)
+	}
+	if addProps, ok := resolved["additionalProperties"].(map[string]any); ok && isSchemaObjectDescriptor(root, addProps, active) {
+		out = append(out, addProps)
+	}
+	if patProps, ok := resolved["patternProperties"].(map[string]any); ok {
+		for _, pv := range patProps {
+			if pvMap, ok := pv.(map[string]any); ok && isSchemaObjectDescriptor(root, pvMap, active) {
+				out = append(out, pvMap)
+			}
+		}
+	}
+	for _, comb := range []string{"allOf", "anyOf", "oneOf"} {
+		if arr, ok := resolved[comb].([]any); ok {
+			for _, elem := range arr {
+				if subMap, ok := elem.(map[string]any); ok {
+					out = append(out, extractPlanEntrySubschemas(root, subMap, active)...)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func extractPlanCollectionSubschemas(root, container map[string]any, active map[string]bool) []map[string]any {
+	out := extractPlanEntrySubschemas(root, container, active)
+	out = append(out, extractDeclaredObjectPropertySubschemas(root, container, active, nil)...)
+	return out
+}
+
+func extractDeclaredObjectPropertySubschemas(root, container map[string]any, active map[string]bool, skipKeys map[string]bool) []map[string]any {
+	resolved, refs, isCycle := derefLocalSchemaChain(root, container, active)
+	if isCycle || resolved == nil {
+		return nil
+	}
+	defer releaseActiveRefs(active, refs)
+	var out []map[string]any
+	if props, ok := resolved["properties"].(map[string]any); ok && len(props) > 0 {
+		for _, k := range sortedKeys(props) {
+			if skipKeys[k] {
+				continue
+			}
+			if pvMap, ok := props[k].(map[string]any); ok && isSchemaObjectDescriptor(root, pvMap, active) {
+				out = append(out, pvMap)
+			}
+		}
+	}
+	for _, comb := range []string{"allOf", "anyOf", "oneOf"} {
+		if arr, ok := resolved[comb].([]any); ok {
+			for _, elem := range arr {
+				if subMap, ok := elem.(map[string]any); ok {
+					out = append(out, extractDeclaredObjectPropertySubschemas(root, subMap, active, skipKeys)...)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func extractPlanArrayItemSubschemas(root, container map[string]any, active map[string]bool) []map[string]any {
+	resolved, refs, isCycle := derefLocalSchemaChain(root, container, active)
+	if isCycle || resolved == nil {
+		return nil
+	}
+	defer releaseActiveRefs(active, refs)
+	var out []map[string]any
+	if items, ok := resolved["items"].(map[string]any); ok && isSchemaObjectDescriptor(root, items, active) {
+		out = append(out, items)
+	}
+	for _, arrKey := range []string{"items", "prefixItems"} {
+		if itemsArr, ok := resolved[arrKey].([]any); ok {
+			for _, elem := range itemsArr {
+				if elemMap, ok := elem.(map[string]any); ok && isSchemaObjectDescriptor(root, elemMap, active) {
+					out = append(out, elemMap)
+				}
+			}
+		}
+	}
+	if addItems, ok := resolved["additionalItems"].(map[string]any); ok && isSchemaObjectDescriptor(root, addItems, active) {
+		out = append(out, addItems)
+	}
+	for _, comb := range []string{"allOf", "anyOf", "oneOf"} {
+		if arr, ok := resolved[comb].([]any); ok {
+			for _, elem := range arr {
+				if subMap, ok := elem.(map[string]any); ok {
+					out = append(out, extractPlanArrayItemSubschemas(root, subMap, active)...)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func lookupSchemaPropertyInObject(root, node map[string]any, key string, active map[string]bool, depth int) map[string]any {
+	if node == nil || key == "" || depth > 12 {
+		return nil
+	}
+	resolved, refs, isCycle := derefLocalSchemaChain(root, node, active)
+	if isCycle || resolved == nil {
+		return nil
+	}
+	defer releaseActiveRefs(active, refs)
+	var matches []map[string]any
+	for _, comb := range []string{"allOf", "anyOf", "oneOf"} {
+		if arr, ok := resolved[comb].([]any); ok {
+			for _, elem := range arr {
+				if subMap, ok := elem.(map[string]any); ok {
+					if found := lookupSchemaPropertyInObject(root, subMap, key, active, depth+1); found != nil {
+						matches = append(matches, found)
+					}
+				}
+			}
+		}
+	}
+	if props, ok := resolved["properties"].(map[string]any); ok {
+		if sub, ok := props[key].(map[string]any); ok {
+			matches = append(matches, sub)
+		}
+	}
+	return combineSchemaMapsForAllOf(matches)
+}
+
+func lookupSchemaPropertyPath(root, container map[string]any, fieldPath string, active map[string]bool) map[string]any {
+	fieldPath = strings.TrimSpace(fieldPath)
+	if container == nil || fieldPath == "" {
+		return nil
+	}
+	if direct := lookupSchemaPropertyInObject(root, container, fieldPath, active, 0); direct != nil {
+		return direct
+	}
+	parts := strings.Split(fieldPath, ".")
+	cur := container
+	for idx := 0; idx < len(parts); idx++ {
+		seg := parts[idx]
+		if seg == "" {
+			continue
+		}
+		rem := strings.Join(parts[idx:], ".")
+		if exact := lookupSchemaPropertyInObject(root, cur, rem, active, 0); exact != nil {
+			return exact
+		}
+		next := lookupSchemaPropertyInObject(root, cur, seg, active, 0)
+		if next == nil {
+			return nil
+		}
+		cur = next
+	}
+	return cur
+}
+
+func phaseItemActionSubschemas(root, entry map[string]any, actField string, pc *PlanDisplayConfig, active map[string]bool) ([]map[string]any, bool) {
+	if entry == nil {
+		return nil, false
+	}
+	// Match runtime sliceLooksLikePhaseList: phase items wrap actions under an action
+	// collection key and do not declare direct action metadata fields.
+	for _, directActionKey := range []string{"whatIf", "when", "dependsOn"} {
+		if lookupSchemaPropertyInObject(root, entry, directActionKey, active, 0) != nil {
+			return nil, false
+		}
+	}
+	if actField != "" {
+		if prop := lookupSchemaPropertyPath(root, entry, actField, active); prop != nil {
+			subs := extractPlanCollectionSubschemas(root, prop, active)
+			return subs, len(subs) > 0 || schemaHasCollectionEntries(root, prop, active, 0)
+		}
+		return nil, false
+	}
+	if schemaLooksLikePlanAction(root, entry, pc, active) {
+		return nil, false
+	}
+	var out []map[string]any
+	isPhase := false
+	for _, wk := range planActionWrapperSchemaKeys {
+		if prop := lookupSchemaPropertyInObject(root, entry, wk, active, 0); prop != nil {
+			if subs, ok := extractImplicitWrapperSubschemas(root, entry, wk, prop, pc, active); ok {
+				isPhase = true
+				out = append(out, subs...)
+			}
+		}
+	}
+	return out, isPhase
+}
+
+func resolvePlanContainerEntry(root, entry map[string]any, actField string, pc *PlanDisplayConfig, active map[string]bool, depth int) []map[string]any {
+	if entry == nil || depth > 8 {
+		return nil
+	}
+	resolved, refs, isCycle := derefLocalSchemaChain(root, entry, active)
+	if !isCycle && resolved != nil {
+		_, hasProps := resolved["properties"].(map[string]any)
+		_, hasAllOf := resolved["allOf"].([]any)
+		if !hasProps && !hasAllOf {
+			var branchOut []map[string]any
+			branched := false
+			for _, comb := range []string{"anyOf", "oneOf"} {
+				if arr, ok := resolved[comb].([]any); ok {
+					branched = true
+					for _, elem := range arr {
+						if subMap, ok := elem.(map[string]any); ok && isSchemaObjectDescriptor(root, subMap, active) {
+							branchOut = append(branchOut, resolvePlanContainerEntry(root, subMap, actField, pc, active, depth+1)...)
+						}
+					}
+				}
+			}
+			releaseActiveRefs(active, refs)
+			if branched {
+				return branchOut
+			}
+		} else {
+			releaseActiveRefs(active, refs)
+		}
+	}
+	if phaseActions, isPhase := phaseItemActionSubschemas(root, entry, actField, pc, active); isPhase {
+		return phaseActions
+	}
+	return []map[string]any{entry}
+}
+
+func findPlanActionsInContainer(root, container map[string]any, actField string, pc *PlanDisplayConfig, active map[string]bool) []map[string]any {
+	if container == nil {
+		return nil
+	}
+	if actField != "" {
+		var out []map[string]any
+		if prop := lookupSchemaPropertyPath(root, container, actField, active); prop != nil {
+			out = append(out, extractPlanCollectionSubschemas(root, prop, active)...)
+		}
+		entries := extractPlanEntrySubschemas(root, container, active)
+		if len(out) > 0 {
+			entries = extractPlanArrayItemSubschemas(root, container, active)
+		}
+		for _, entry := range entries {
+			out = append(out, resolvePlanContainerEntry(root, entry, actField, pc, active, 0)...)
+		}
+		return out
+	}
+	var out []map[string]any
+	for _, wk := range planActionWrapperSchemaKeys {
+		if prop := lookupSchemaPropertyInObject(root, container, wk, active, 0); prop != nil {
+			if subs, ok := extractImplicitWrapperSubschemas(root, container, wk, prop, pc, active); ok {
+				out = append(out, subs...)
+			}
+		}
+	}
+	entries := extractPlanEntrySubschemas(root, container, active)
+	if len(out) > 0 {
+		entries = extractPlanArrayItemSubschemas(root, container, active)
+	}
+	for _, entry := range entries {
+		out = append(out, resolvePlanContainerEntry(root, entry, "", pc, active, 0)...)
+	}
+	if len(out) == 0 {
+		out = append(out, extractDeclaredObjectPropertySubschemas(root, container, active, map[string]bool{"warnings": true})...)
+	}
+	return out
+}
+
+// findPlanActionSubschema locates the flattened combined action object subschema for x-kvx-plan.
+func findPlanActionSubschema(raw map[string]any, pc *PlanDisplayConfig) map[string]any {
+	combined := combineSchemaMapsForAllOf(findPlanActionSubschemas(raw, pc))
+	if combined == nil {
+		return nil
+	}
+	return flattenActionSubschemaForHints(raw, combined)
+}
+
+func findPlanActionSubschemas(raw map[string]any, pc *PlanDisplayConfig) []map[string]any {
+	return findPlanActionSubschemasWithRoot(raw, raw, pc, make(map[string]bool), 0)
+}
+
+func findPlanActionSubschemasWithRoot(root, cur map[string]any, pc *PlanDisplayConfig, active map[string]bool, depth int) []map[string]any {
+	if cur == nil || depth > 8 {
+		return nil
+	}
+	actField := ""
+	phasesField := ""
+	if pc != nil {
+		actField = strings.TrimSpace(pc.ActionsField)
+		phasesField = strings.TrimSpace(pc.PhasesField)
+	}
+	if phasesField != "" {
+		if phaseProp := lookupSchemaPropertyPath(root, cur, phasesField, active); phaseProp != nil {
+			var out []map[string]any
+			for _, phaseSub := range extractPlanCollectionSubschemas(root, phaseProp, active) {
+				out = append(out, findPlanActionsInContainer(root, phaseSub, actField, pc, active)...)
+			}
+			return out
+		}
+		return nil
+	}
+	if actField == "" {
+		var phaseOut []map[string]any
+		for _, pk := range []string{"phases", "stages"} {
+			if phaseProp := lookupSchemaPropertyInObject(root, cur, pk, active, 0); phaseProp != nil {
+				if schemaLooksLikePlanAction(root, phaseProp, pc, active) || siblingPropertiesLookLikePlanActions(root, cur, pk, pc, active) {
+					continue
+				}
+				for _, phaseSub := range extractPlanEntrySubschemas(root, phaseProp, active) {
+					phaseOut = append(phaseOut, findPlanActionsInContainer(root, phaseSub, actField, pc, active)...)
+				}
+			}
+		}
+		if len(phaseOut) > 0 {
+			return phaseOut
+		}
+		if innerPlan := lookupSchemaPropertyInObject(root, cur, "plan", active, 0); innerPlan != nil {
+			if !schemaLooksLikePlanAction(root, innerPlan, pc, active) && !siblingPropertiesLookLikePlanActions(root, cur, "plan", pc, active) {
+				if subs := findPlanActionSubschemasWithRoot(root, innerPlan, pc, active, depth+1); len(subs) > 0 {
+					return subs
+				}
+			}
+		}
+	}
+	return findPlanActionsInContainer(root, cur, actField, pc, active)
+}
+
+func stripTopLevelRef(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	if _, hasRef := m["$ref"]; !hasRef {
+		return m
+	}
+	cloned := maps.Clone(m)
+	delete(cloned, "$ref")
+	return cloned
+}
+
+func flattenPropertyDescriptorForHints(root, prop map[string]any, active map[string]bool, depth int) map[string]any {
+	if prop == nil {
+		return nil
+	}
+	if depth > 8 {
+		return stripTopLevelRef(prop)
+	}
+	resolved, refs, isCycle := derefLocalSchemaChain(root, prop, active)
+	if isCycle || resolved == nil {
+		return stripTopLevelRef(prop)
+	}
+	defer releaseActiveRefs(active, refs)
+	var acc map[string]any
+	for _, comb := range []string{"allOf", "anyOf", "oneOf"} {
+		if arr, ok := resolved[comb].([]any); ok {
+			for _, elem := range arr {
+				if subMap, ok := elem.(map[string]any); ok {
+					flatSub := flattenPropertyDescriptorForHints(root, subMap, active, depth+1)
+					if flatSub != nil {
+						acc = mergeSchemaDescriptors(acc, flatSub)
+					}
+				}
+			}
+		}
+	}
+	direct := maps.Clone(resolved)
+	delete(direct, "$ref")
+	delete(direct, "allOf")
+	delete(direct, "anyOf")
+	delete(direct, "oneOf")
+	return mergeSchemaDescriptors(acc, direct)
+}
+
+func flattenActionSubschemaForHints(root, actSub map[string]any) map[string]any {
+	if actSub == nil {
+		return nil
+	}
+	mergedProps := make(map[string]any)
+	var mergedReq []any
+	var formExt any
+	active := make(map[string]bool)
+	var collect func(node map[string]any, depth int)
+	collect = func(node map[string]any, depth int) {
+		if node == nil || depth > 8 {
+			return
+		}
+		resolved, refs, isCycle := derefLocalSchemaChain(root, node, active)
+		if isCycle || resolved == nil {
+			return
+		}
+		defer releaseActiveRefs(active, refs)
+		for _, comb := range []string{"allOf", "anyOf", "oneOf"} {
+			if arr, ok := resolved[comb].([]any); ok {
+				for _, elem := range arr {
+					if sub, ok := elem.(map[string]any); ok {
+						collect(sub, depth+1)
+					}
+				}
+			}
+		}
+		if ext, ok := resolved["x-kvx-form"]; ok && ext != nil {
+			formExt = ext
+		} else if ext, ok := resolved["form"]; ok && ext != nil && formExt == nil {
+			formExt = ext
+		}
+		if props, ok := resolved["properties"].(map[string]any); ok {
+			for k, v := range props {
+				vMap, ok := v.(map[string]any)
+				if !ok {
+					if _, exists := mergedProps[k]; !exists {
+						mergedProps[k] = v
+					}
+					continue
+				}
+				vFlat := flattenPropertyDescriptorForHints(root, vMap, active, 0)
+				if existMap, ok := mergedProps[k].(map[string]any); ok {
+					mergedProps[k] = mergeSchemaDescriptors(existMap, vFlat)
+				} else {
+					mergedProps[k] = vFlat
+				}
+			}
+		}
+		if req, ok := resolved["required"].([]any); ok {
+			mergedReq = append(mergedReq, req...)
+		}
+	}
+	collect(actSub, 0)
+	if len(mergedProps) == 0 {
+		return actSub
+	}
+	out := map[string]any{
+		"type":       "object",
+		"properties": mergedProps,
+	}
+	if len(mergedReq) > 0 {
+		out["required"] = mergedReq
+	}
+	if formExt != nil {
+		out["x-kvx-form"] = formExt
+	}
+	return out
 }
 
 func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //nolint:unparam

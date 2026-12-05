@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	rdebug "runtime/debug"
 	"sort"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/table"
@@ -262,6 +264,10 @@ type Model struct {
 	GraphSelectedID        string                          // Selected DAG node ID preserved across detail drill-in
 	GraphDrillActive       bool                            // Whether currently drilled into a single DAG node
 	GraphDrillNodePath     string                          // Normalized path of the drilled-in DAG node
+	PlanViewState          *PlanViewModel                  // State for phased execution plan rendering
+	PlanSelectedID         string                          // Selected plan action ID preserved across detail drill-in
+	PlanDrillActive        bool                            // Whether currently drilled into a single plan action
+	PlanDrillNodePath      string                          // Normalized path of the drilled-in plan action
 	FormViewState          *FormViewModel                  // State for schema-driven interactive form rendering
 	OnFormSubmit           FormSubmitFunc                  // Optional callback invoked when x-kvx-form is submitted
 	OnFormPreview          FormPreviewFunc                 // Optional callback invoked to preview current x-kvx-form values
@@ -275,21 +281,28 @@ type Model struct {
 	PreRawViewMode         string                          // ViewMode saved when entering raw view, used to restore list/detail on toggle-back
 
 	// Snapshot of list/detail/diff state captured when entering raw view, restored on toggle-back.
-	preRawListSelected     int
-	preRawListScrollTop    int
-	preRawListFilter       string
-	preRawListSearchQuery  string
-	preRawDetailScrollTop  int
-	preRawDiffSelected     int
-	preRawDiffScrollTop    int
-	preRawDiffDetailScroll int
-	preRawDiffKindFilter   string
-	preRawDiffFilter       string
-	preRawDiffSearchQuery  string
-	preRawGraphSelectedID  string
-	preRawGraphScrollTop   int
-	preRawGraphFilter      string
-	preRawGraphSearchQuery string
+	preRawListSelected      int
+	preRawListScrollTop     int
+	preRawListFilter        string
+	preRawListSearchQuery   string
+	preRawDetailScrollTop   int
+	preRawDetailFilter      string
+	preRawDetailSearchQuery string
+	preRawDetailCollapsed   map[string]bool
+	preRawDiffSelected      int
+	preRawDiffScrollTop     int
+	preRawDiffDetailScroll  int
+	preRawDiffKindFilter    string
+	preRawDiffFilter        string
+	preRawDiffSearchQuery   string
+	preRawGraphSelectedID   string
+	preRawGraphScrollTop    int
+	preRawGraphFilter       string
+	preRawGraphSearchQuery  string
+	preRawPlanSelectedID    string
+	preRawPlanScrollTop     int
+	preRawPlanFilter        string
+	preRawPlanSearchQuery   string
 
 	// Master-detail split preview pane state
 	SplitPreviewMode        string
@@ -497,6 +510,28 @@ func (m *Model) evaluateForOutput(evalExpr string, preferProjection bool) (inter
 // navigateBack handles back navigation (going to parent node).
 // This is used by vim 'h' key and left arrow.
 func (m *Model) navigateBack() (tea.Model, tea.Cmd) {
+	// Returning directly from a drilled-in plan action restores the parent plan view and selected action.
+	if m.PlanDrillActive && (m.ViewMode == "detail" || normalizePathForModel(m.Path) == m.PlanDrillNodePath) {
+		targetPath := m.DetailSourcePath
+		m.PlanDrillActive = false
+		m.PlanDrillNodePath = ""
+		var newNode interface{}
+		var err error
+		if targetPath == "" {
+			newNode = m.navRoot()
+		} else {
+			newNode, err = navigator.Resolve(m.navRoot(), targetPath)
+			if err != nil {
+				newNode = m.navRoot()
+				targetPath = ""
+			}
+		}
+		newModel := m.NavigateTo(newNode, targetPath)
+		newModel.updateDecodedState()
+		newModel.applyLayout(true)
+		return newModel, nil
+	}
+
 	// Returning directly from a drilled-in DAG node restores the parent graph view and selected node.
 	if m.GraphDrillActive && (m.ViewMode == "detail" || normalizePathForModel(m.Path) == m.GraphDrillNodePath) {
 		targetPath := m.DetailSourcePath
@@ -596,6 +631,10 @@ func (m *Model) openItemForm(formSchema *DisplaySchema, initValues any) (tea.Mod
 		GraphSelectedID:    m.GraphSelectedID,
 		GraphDrillActive:   m.GraphDrillActive,
 		GraphDrillNodePath: m.GraphDrillNodePath,
+		PlanViewState:      m.PlanViewState,
+		PlanSelectedID:     m.PlanSelectedID,
+		PlanDrillActive:    m.PlanDrillActive,
+		PlanDrillNodePath:  m.PlanDrillNodePath,
 		SplitFocusedRight:  m.SplitFocusedRight,
 		SplitRightScroll:   m.SplitRightScroll,
 		LiveUpdateSeq:      m.liveUpdateSeq,
@@ -608,6 +647,7 @@ func (m *Model) openItemForm(formSchema *DisplaySchema, initValues any) (tea.Mod
 	m.DetailViewState = nil
 	m.DiffViewState = nil
 	m.GraphViewState = nil
+	m.PlanViewState = nil
 	m.FormViewState = buildFormViewModel(
 		initValues, formSchema, m.KeyMode, m.NoColor,
 		m.OnFormSubmit, m.OnFormPreview, m.WinWidth, m.WinHeight,
@@ -651,6 +691,10 @@ func (m *Model) restoreParentFromForm() (tea.Model, tea.Cmd) {
 	m.GraphSelectedID = ps.GraphSelectedID
 	m.GraphDrillActive = ps.GraphDrillActive
 	m.GraphDrillNodePath = ps.GraphDrillNodePath
+	m.PlanViewState = ps.PlanViewState
+	m.PlanSelectedID = ps.PlanSelectedID
+	m.PlanDrillActive = ps.PlanDrillActive
+	m.PlanDrillNodePath = ps.PlanDrillNodePath
 	m.SplitFocusedRight = ps.SplitFocusedRight
 	m.SplitRightScroll = ps.SplitRightScroll
 	if m.liveUpdateSeq != ps.LiveUpdateSeq {
@@ -761,6 +805,7 @@ func (m *Model) restoreFormFromPreview() (tea.Model, tea.Cmd) {
 	m.DetailViewState = nil
 	m.DiffViewState = nil
 	m.GraphViewState = nil
+	m.PlanViewState = nil
 	m.AdvancedSearchActive = false
 	m.SearchContextActive = false
 	m.MapFilterActive = false
@@ -838,13 +883,13 @@ func (m *Model) handleFormPreviewResult(msg formPreviewResultMsg) (tea.Model, te
 }
 
 func (m *Model) tryOpenActiveItemForm(keyStr string) (bool, tea.Model, tea.Cmd) {
-	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail" && m.ViewMode != "graph") {
+	if m == nil || (m.ViewMode != "list" && m.ViewMode != "detail" && m.ViewMode != "graph" && m.ViewMode != "plan") {
 		return false, m, nil
 	}
 	if m.AdvancedSearchActive || m.InputFocused || m.MapFilterActive {
 		return false, m, nil
 	}
-	splitDetailFocused := (m.ViewMode == "list" || m.ViewMode == "graph") && m.SplitFocusedRight && m.isSplitPreviewActive()
+	splitDetailFocused := (m.ViewMode == "list" || m.ViewMode == "graph" || m.ViewMode == "plan") && m.SplitFocusedRight && m.isSplitPreviewActive()
 	allowSingle := m.ViewMode == "detail" || splitDetailFocused
 	isSplitEnter := splitDetailFocused && keyStr == "enter"
 	if !isSplitEnter && !mayMatchItemFormKey(keyStr, m.KeyMode, m.DisplaySchema, allowSingle) {
@@ -2017,6 +2062,10 @@ func (m *Model) NavigateTo(node interface{}, path string) *Model {
 	if m.GraphDrillActive && !isWithinGraphDrillSubtree(normalizedPath, m.GraphDrillNodePath) {
 		m.GraphDrillActive = false
 		m.GraphDrillNodePath = ""
+	}
+	if m.PlanDrillActive && !isWithinGraphDrillSubtree(normalizedPath, m.PlanDrillNodePath) {
+		m.PlanDrillActive = false
+		m.PlanDrillNodePath = ""
 	}
 	if len(m.ListDrillStack) > 0 {
 		keep := 0
@@ -3242,7 +3291,7 @@ func getKeysFromNode(node interface{}) []string {
 		for k := range t {
 			// Check if key needs bracket notation (contains special chars)
 			if needsBracketNotation(k) {
-				keys = append(keys, fmt.Sprintf(`["%s"]`, k))
+				keys = append(keys, bracketQuoteKey(k))
 			} else {
 				keys = append(keys, k)
 			}
@@ -3329,7 +3378,7 @@ func performAdvancedSearch(node interface{}, query string, limit int) (results [
 					} else {
 						// Check if key needs bracket notation
 						if needsBracketNotation(k) {
-							fullPath = currentPath + `["` + k + `"]`
+							fullPath = currentPath + bracketQuoteKey(k)
 						} else {
 							fullPath = currentPath + "." + k
 						}
@@ -3338,7 +3387,7 @@ func performAdvancedSearch(node interface{}, query string, limit int) (results [
 					// Display key with bracket notation if needed
 					displayKey := k
 					if needsBracketNotation(k) {
-						displayKey = `["` + k + `"]`
+						displayKey = bracketQuoteKey(k)
 					}
 
 					results = append(results, SearchResult{
@@ -3359,13 +3408,13 @@ func performAdvancedSearch(node interface{}, query string, limit int) (results [
 					var nextPath string
 					if currentPath == "" {
 						if needsBracketNotation(k) {
-							nextPath = `["` + k + `"]`
+							nextPath = bracketQuoteKey(k)
 						} else {
 							nextPath = k
 						}
 					} else {
 						if needsBracketNotation(k) {
-							nextPath = currentPath + `["` + k + `"]`
+							nextPath = currentPath + bracketQuoteKey(k)
 						} else {
 							nextPath = currentPath + "." + k
 						}
@@ -3377,13 +3426,13 @@ func performAdvancedSearch(node interface{}, query string, limit int) (results [
 					var basePath string
 					if currentPath == "" {
 						if needsBracketNotation(k) {
-							basePath = `["` + k + `"]`
+							basePath = bracketQuoteKey(k)
 						} else {
 							basePath = k
 						}
 					} else {
 						if needsBracketNotation(k) {
-							basePath = currentPath + `["` + k + `"]`
+							basePath = currentPath + bracketQuoteKey(k)
 						} else {
 							basePath = currentPath + "." + k
 						}
@@ -4140,12 +4189,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return result, viewCmd
 			}
 		}
+		if m.ViewMode == "plan" {
+			if handled, result, viewCmd := m.handlePlanViewKey(keyStr); handled {
+				return result, viewCmd
+			}
+		}
 
-		// When drilled into a raw node table from graph view (no x-kvx-detail),
-		// allow Esc, Backspace, or Left arrow to return directly to the graph.
+		// When drilled into a raw node table from graph or plan view (no x-kvx-detail),
+		// allow Esc, Backspace, or Left arrow to return directly to the parent view.
 		if !m.InputFocused && !m.AdvancedSearchActive && !m.MapFilterActive &&
 			(!m.FilterActive || m.FilterBuffer == "") &&
-			m.GraphDrillActive && normalizePathForModel(m.Path) == m.GraphDrillNodePath &&
+			((m.GraphDrillActive && normalizePathForModel(m.Path) == m.GraphDrillNodePath) ||
+				(m.PlanDrillActive && normalizePathForModel(m.Path) == m.PlanDrillNodePath)) &&
 			(keyStr == "esc" || keyStr == "backspace" || ((keyStr == "left" || keyStr == "alt+left") && !m.SearchContextActive)) {
 			return m.navigateBack()
 		}
@@ -6069,7 +6124,7 @@ func (m *Model) applyMapFilter() {
 			// Display key with bracket notation if needed
 			displayKey := k
 			if needsBracketNotation(k) {
-				displayKey = `["` + k + `"]`
+				displayKey = bracketQuoteKey(k)
 			}
 			// Truncate key and value to fit column widths
 			if len(displayKey) > keyW {
@@ -7245,6 +7300,38 @@ func (m *Model) handleMenuKey(keyStr string) (bool, tea.Cmd) {
 			m.AdvancedSearchCommitted = false
 			return true, m.SearchInput.Focus()
 		}
+		if cv.HandlesSearch() && m.ViewMode == "plan" && m.PlanViewState != nil {
+			if item.Action == "search" {
+				m.ListPanelMode = ListPanelModeSearch
+				m.AdvancedSearchQuery = ""
+				m.SearchInput.SetValue("")
+				m.SearchInput.SetCursor(0)
+			} else {
+				m.ListPanelMode = ListPanelModeFilter
+				m.AdvancedSearchQuery = m.PlanViewState.Filter
+				m.SearchInput.SetValue(m.PlanViewState.Filter)
+				m.SearchInput.SetCursor(utf8.RuneCountInString(m.PlanViewState.Filter))
+			}
+			m.AdvancedSearchActive = true
+			m.AdvancedSearchCommitted = false
+			return true, m.SearchInput.Focus()
+		}
+		if cv.HandlesSearch() && m.ViewMode == "detail" && m.DetailViewState != nil {
+			if item.Action == "search" {
+				m.ListPanelMode = ListPanelModeSearch
+				m.AdvancedSearchQuery = ""
+				m.SearchInput.SetValue("")
+				m.SearchInput.SetCursor(0)
+			} else {
+				m.ListPanelMode = ListPanelModeFilter
+				m.AdvancedSearchQuery = m.DetailViewState.Filter
+				m.SearchInput.SetValue(m.DetailViewState.Filter)
+				m.SearchInput.SetCursor(utf8.RuneCountInString(m.DetailViewState.Filter))
+			}
+			m.AdvancedSearchActive = true
+			m.AdvancedSearchCommitted = false
+			return true, m.SearchInput.Focus()
+		}
 		// Custom view doesn't handle search — swallow the action.
 		return true, nil
 	}
@@ -7360,6 +7447,13 @@ func (m *Model) captureSchemaViewState() {
 	}
 	if m.DetailViewState != nil {
 		m.preRawDetailScrollTop = m.DetailViewState.ScrollTop
+		m.preRawDetailFilter = m.DetailViewState.Filter
+		m.preRawDetailSearchQuery = m.DetailViewState.SearchQuery
+		if len(m.DetailViewState.CollapsedPaths) > 0 {
+			m.preRawDetailCollapsed = maps.Clone(m.DetailViewState.CollapsedPaths)
+		} else {
+			m.preRawDetailCollapsed = nil
+		}
 	}
 	if m.DiffViewState != nil {
 		m.preRawDiffSelected = m.DiffViewState.Selected
@@ -7374,6 +7468,12 @@ func (m *Model) captureSchemaViewState() {
 		m.preRawGraphScrollTop = m.GraphViewState.ScrollTop
 		m.preRawGraphFilter = m.GraphViewState.Filter
 		m.preRawGraphSearchQuery = m.GraphViewState.SearchQuery
+	}
+	if m.PlanViewState != nil {
+		m.preRawPlanSelectedID = m.PlanViewState.SelectedActionID()
+		m.preRawPlanScrollTop = m.PlanViewState.ScrollTop
+		m.preRawPlanFilter = m.PlanViewState.Filter
+		m.preRawPlanSearchQuery = m.PlanViewState.SearchQuery
 	}
 }
 
@@ -7391,6 +7491,12 @@ func (m *Model) restoreSchemaViewState() {
 	}
 	if m.DetailViewState != nil {
 		m.DetailViewState.ScrollTop = m.preRawDetailScrollTop
+		m.DetailViewState.Filter = m.preRawDetailFilter
+		m.DetailViewState.SearchQuery = m.preRawDetailSearchQuery
+		if len(m.preRawDetailCollapsed) > 0 {
+			m.DetailViewState.CollapsedPaths = maps.Clone(m.preRawDetailCollapsed)
+			m.DetailViewState.foldRev++
+		}
 	}
 	if m.DiffViewState != nil {
 		if m.preRawDiffKindFilter != "" {
@@ -7411,11 +7517,21 @@ func (m *Model) restoreSchemaViewState() {
 		m.GraphViewState.ScrollTop = m.preRawGraphScrollTop
 		m.GraphViewState.SelectByID(m.preRawGraphSelectedID)
 	}
+	if m.PlanViewState != nil {
+		m.PlanViewState.Filter = m.preRawPlanFilter
+		m.PlanViewState.SearchQuery = m.preRawPlanSearchQuery
+		m.PlanViewState.ScrollTop = m.preRawPlanScrollTop
+		m.PlanViewState.SelectByID(m.preRawPlanSelectedID)
+		m.PlanViewState.markManualScroll()
+	}
 	m.preRawListSelected = 0
 	m.preRawListScrollTop = 0
 	m.preRawListFilter = ""
 	m.preRawListSearchQuery = ""
 	m.preRawDetailScrollTop = 0
+	m.preRawDetailFilter = ""
+	m.preRawDetailSearchQuery = ""
+	m.preRawDetailCollapsed = nil
 	m.preRawDiffSelected = 0
 	m.preRawDiffScrollTop = 0
 	m.preRawDiffDetailScroll = 0
@@ -7426,6 +7542,10 @@ func (m *Model) restoreSchemaViewState() {
 	m.preRawGraphScrollTop = 0
 	m.preRawGraphFilter = ""
 	m.preRawGraphSearchQuery = ""
+	m.preRawPlanSelectedID = ""
+	m.preRawPlanScrollTop = 0
+	m.preRawPlanFilter = ""
+	m.preRawPlanSearchQuery = ""
 }
 
 func menuActionExprToggle(m *Model) tea.Cmd {
@@ -7951,7 +8071,6 @@ func makePathCLISafe(path string) string {
 	// Check if path needs quoting (has special shell characters)
 	needsQuoting := false
 	hasSingleQuote := false
-	hasDoubleQuote := false
 
 	specialChars := []rune{'[', ']', '(', ')', ' ', '\t', '&', '|', ';', '<', '>', '$', '`', '\\', '!', '*', '?', '{', '}', '#', '~'}
 
@@ -7961,7 +8080,6 @@ func makePathCLISafe(path string) string {
 			hasSingleQuote = true
 			needsQuoting = true
 		case '"':
-			hasDoubleQuote = true
 			needsQuoting = true
 		default:
 			for _, special := range specialChars {
@@ -7978,24 +8096,20 @@ func makePathCLISafe(path string) string {
 		return path
 	}
 
-	// Path has both single and double quotes - escape double quotes and wrap in double quotes
-	if hasSingleQuote && hasDoubleQuote {
+	// Path has single quotes (with or without double quotes) - escape double quotes and wrap in double quotes
+	if hasSingleQuote {
 		escaped := strings.ReplaceAll(path, `"`, `\"`)
 		return `"` + escaped + `"`
 	}
 
-	// Path has single quotes - wrap in double quotes
-	if hasSingleQuote {
-		return `"` + path + `"`
-	}
+	// Default (including paths with double quotes): escape single quotes and wrap in single quotes
+	escaped := strings.ReplaceAll(path, "'", `'\''`)
+	return "'" + escaped + "'"
+}
 
-	// Path has double quotes - wrap in single quotes
-	if hasDoubleQuote {
-		return `'` + path + `'`
-	}
-
-	// Default: wrap in single quotes (safer for most shells)
-	return `'` + path + `'`
+// bracketQuoteKey formats a map key as a safely escaped CEL bracket subscript.
+func bracketQuoteKey(key string) string {
+	return "[" + strconv.Quote(key) + "]"
 }
 
 // copyToClipboard attempts to copy text to the system clipboard using platform-specific commands.

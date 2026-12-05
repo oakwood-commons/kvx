@@ -27,6 +27,9 @@ type DetailRenderConfig struct {
 	MaxCollectionItems int
 	MaxTextLines       int
 	EscapeControls     bool
+	SchemaFilter       string
+	SchemaSearchQuery  string
+	SchemaCollapsed    map[string]bool
 }
 
 func renderDetailTruncatedNotice(remaining int, noun string, cfg DetailRenderConfig) string {
@@ -71,7 +74,13 @@ type DetailViewModel struct {
 	ScrollTop       int                    // First visible line
 	Width           int                    // Available width
 	Height          int                    // Available height
+	Filter          string                 // Active real-time filter for schema sections
+	SearchQuery     string                 // Committed search query for schema sections
+	CollapsedPaths  map[string]bool        // Folded schema property paths in interactive mode
 	renderedNoColor bool                   // Whether Sections were rendered with NoColor
+	renderedFilter  string                 // Cached filter token used for Sections
+	renderedFoldRev int                    // Cached fold revision used for Sections
+	foldRev         int
 }
 
 // renderedSection is a pre-computed section of the detail view.
@@ -521,6 +530,8 @@ func renderDetailSectionWith(obj map[string]interface{}, section DetailSection, 
 		rs.Lines = renderTagsSectionWith(obj, section.Fields, width, hidden, cfg)
 	case DisplayLayoutCode:
 		rs.Lines = renderCodeSectionWith(obj, section.Fields, width, hidden, cfg)
+	case DisplayLayoutSchema:
+		rs.Lines = renderSchemaSectionWith(obj, section.Fields, width, hidden, section.ColumnOrder, cfg, cfg.SchemaCollapsed, "", cfg.SchemaSearchQuery, cfg.SchemaFilter)
 	default: // table
 		rs.Lines = renderTableSectionWith(obj, section.Fields, width, hidden, section.ColumnOrder, cfg)
 	}
@@ -1894,33 +1905,176 @@ func (dv *DetailViewModel) Title() string {
 	}
 	return dv.TitleText
 }
-func (dv *DetailViewModel) FooterBar() string            { return "" }
-func (dv *DetailViewModel) HandlesSearch() bool          { return false }
+func (dv *DetailViewModel) FooterBar() string { return "" }
+
+// HasSchemaSection reports whether the detail configuration includes any
+// section with Layout == DisplayLayoutSchema.
+func (dv *DetailViewModel) HasSchemaSection() bool {
+	if dv == nil || dv.Schema == nil || dv.Schema.Detail == nil {
+		return false
+	}
+	for _, s := range dv.Schema.Detail.Sections {
+		if s.Layout == DisplayLayoutSchema {
+			return true
+		}
+	}
+	return false
+}
+
+func (dv *DetailViewModel) schemaFilterCacheKey() string {
+	if dv == nil {
+		return ""
+	}
+	return strings.TrimSpace(dv.SearchQuery) + "\x00" + strings.TrimSpace(dv.Filter)
+}
+
+func restoreDetailViewInteractiveState(dst, src *DetailViewModel) {
+	if dst == nil || src == nil {
+		return
+	}
+	dst.ScrollTop = src.ScrollTop
+	dst.Filter = src.Filter
+	dst.SearchQuery = src.SearchQuery
+	if len(src.CollapsedPaths) > 0 {
+		dst.CollapsedPaths = maps.Clone(src.CollapsedPaths)
+		dst.foldRev = src.foldRev + 1
+	}
+}
+
+// MaxScroll returns the maximum top-line scroll offset for the detail viewport.
+func (dv *DetailViewModel) MaxScroll() int {
+	if dv == nil {
+		return 0
+	}
+	totalLines := 0
+	for _, sec := range dv.Sections {
+		totalLines++
+		if sec.Title != "" {
+			totalLines++
+		}
+		totalLines += len(sec.Lines)
+	}
+	visibleHeight := max(dv.Height-2, 1)
+	return max(totalLines-visibleHeight, 0)
+}
+
+// ToggleAllSchemaFolds collapses or expands nested property subtrees across all
+// schema sections in interactive detail mode.
+func (dv *DetailViewModel) ToggleAllSchemaFolds() bool {
+	if !dv.HasSchemaSection() || dv.Object == nil {
+		return false
+	}
+	hiddenSet := make(map[string]bool, len(dv.Schema.Detail.HiddenFields))
+	for _, h := range dv.Schema.Detail.HiddenFields {
+		hiddenSet[h] = true
+	}
+	for name, hint := range dv.Schema.ColumnHints {
+		if hint.Hidden {
+			hiddenSet[name] = true
+		}
+	}
+	if dv.Schema.Detail.TitleField != "" {
+		hiddenSet[dv.Schema.Detail.TitleField] = true
+	}
+
+	var allPaths []string
+	for _, s := range dv.Schema.Detail.Sections {
+		if s.Layout != DisplayLayoutSchema {
+			continue
+		}
+		var visible []string
+		for _, f := range s.Fields {
+			if !hiddenSet[f] && dv.Object[f] != nil {
+				visible = append(visible, f)
+			}
+		}
+		for _, f := range visible {
+			docFields := ExtractSchemaDocFields(dv.Object[f], defaultMaxSchemaDocDepth, s.ColumnOrder)
+			if len(visible) > 1 {
+				docFields = prefixSchemaDocPaths(docFields, f)
+			}
+			allPaths = append(allPaths, CollectExpandableSchemaPaths(docFields)...)
+		}
+	}
+	if len(allPaths) == 0 {
+		return false
+	}
+	if dv.CollapsedPaths == nil {
+		dv.CollapsedPaths = make(map[string]bool, len(allPaths))
+	}
+	anyExpanded := false
+	for _, p := range allPaths {
+		if !dv.CollapsedPaths[p] {
+			anyExpanded = true
+			break
+		}
+	}
+	if anyExpanded {
+		for _, p := range allPaths {
+			dv.CollapsedPaths[p] = true
+		}
+	} else {
+		clear(dv.CollapsedPaths)
+	}
+	dv.foldRev++
+	dv.ScrollTop = 0
+	return true
+}
+
+func (dv *DetailViewModel) HandlesSearch() bool {
+	return dv.HasSchemaSection()
+}
 func (dv *DetailViewModel) Init() tea.Cmd                { return nil }
 func (dv *DetailViewModel) SearchTitle() string          { return "" }
 func (dv *DetailViewModel) FlashMessage() (string, bool) { return "", false }
 
 func (dv *DetailViewModel) Render(width, height int, noColor bool) string {
-	if dv.Schema != nil && dv.Object != nil && (width != dv.Width || noColor != dv.renderedNoColor) {
+	filterKey := dv.schemaFilterCacheKey()
+	hasActiveQuery := strings.TrimSpace(dv.Filter) != "" || strings.TrimSpace(dv.SearchQuery) != ""
+	var collapsed map[string]bool
+	if dv.HasSchemaSection() {
+		if dv.CollapsedPaths == nil {
+			dv.CollapsedPaths = make(map[string]bool)
+		}
+		collapsed = dv.CollapsedPaths
+	}
+	if dv.Schema != nil && dv.Object != nil && (width != dv.Width || noColor != dv.renderedNoColor || filterKey != dv.renderedFilter || dv.foldRev != dv.renderedFoldRev) {
 		contentWidth := width - 4
 		if contentWidth < 10 {
 			contentWidth = 10
 		}
 		cfg := DetailRenderConfig{
-			Theme:       CurrentTheme(),
-			NoColor:     noColor,
-			ColumnHints: dv.Schema.ColumnHints,
+			Theme:             CurrentTheme(),
+			NoColor:           noColor,
+			ColumnHints:       dv.Schema.ColumnHints,
+			SchemaFilter:      strings.TrimSpace(dv.Filter),
+			SchemaSearchQuery: strings.TrimSpace(dv.SearchQuery),
+			SchemaCollapsed:   collapsed,
 		}
 		_, dv.Sections = buildDetailSections(dv.Object, dv.Schema, contentWidth, cfg)
 		dv.renderedNoColor = noColor
+		dv.renderedFilter = filterKey
+		dv.renderedFoldRev = dv.foldRev
 	}
 	dv.Width = width
 	dv.Height = height
+	if hasActiveQuery && len(dv.Sections) == 0 {
+		return "  (no matches)"
+	}
 	return renderDetailView(dv, nil, noColor)
 }
 
 func (dv *DetailViewModel) RowCount() (count int, selected int, label string) {
-	return 1, 1, "detail"
+	lbl := "detail"
+	if dv != nil {
+		if dv.SearchQuery != "" {
+			lbl += " /" + dv.SearchQuery
+		}
+		if dv.Filter != "" {
+			lbl += " f:" + dv.Filter
+		}
+	}
+	return 1, 1, lbl
 }
 
 func (dv *DetailViewModel) Update(_ tea.Msg) (CustomView, tea.Cmd) {
