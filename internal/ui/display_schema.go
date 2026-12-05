@@ -383,10 +383,13 @@ type FormFieldSchema struct {
 	Pattern     string   `json:"pattern,omitempty" yaml:"pattern,omitempty"`
 	MinItems    *int     `json:"minItems,omitempty" yaml:"minItems,omitempty"`
 	MaxItems    *int     `json:"maxItems,omitempty" yaml:"maxItems,omitempty"`
+	UniqueItems bool     `json:"uniqueItems,omitempty" yaml:"uniqueItems,omitempty"`
+	ItemsType   string   `json:"itemsType,omitempty" yaml:"itemsType,omitempty"`
 	ItemsEnum   []string `json:"itemsEnum,omitempty" yaml:"itemsEnum,omitempty"`
 
-	minRaw string `json:"-" yaml:"-"`
-	maxRaw string `json:"-" yaml:"-"`
+	minRaw       string `json:"-" yaml:"-"`
+	maxRaw       string `json:"-" yaml:"-"`
+	itemsEnumRaw []any  `json:"-" yaml:"-"`
 }
 
 // IsSecret reports whether the field represents sensitive input whose value must

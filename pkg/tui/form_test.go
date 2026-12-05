@@ -204,7 +204,7 @@ func TestRunForm_SubmitAndCancel(t *testing.T) {
 		cfg.Height = 28
 		cfg.NoColor = true
 		cfg.StartKeys = []string{
-			"billing-svc<Tab><Right><Tab>4<Tab>super-secret-token<Tab><Space><Tab>web, api<Ctrl+s>",
+			"billing-svc<Tab><Right><Tab>4<Tab>super-secret-token<Tab><Space><Tab><Enter><Space><Down><Space><Enter><Ctrl+s>",
 		}
 
 		res, err := RunForm(
@@ -684,6 +684,418 @@ func TestFormSchema_LargeInt64AndTypedEnumDecoding(t *testing.T) {
 	})
 }
 
+func TestFormMultiEnum_TypedSlicesUniqueItemsAndSerialization(t *testing.T) {
+	t.Run("JSON Schema items.enum preserves exact 64-bit integer float boolean and string slices", func(t *testing.T) {
+		schemaJSON := []byte(`{
+		  "type": "object",
+		  "required": ["features", "shardIds"],
+		  "x-kvx-form": {
+		    "title": "Typed Multi-Select",
+		    "commandPrefix": "acme-cli apply",
+		    "argStyle": "json",
+		    "fieldOrder": ["features", "shardIds", "weights", "flags"],
+		    "omitDefaults": false
+		  },
+		  "properties": {
+		    "features": {
+		      "type": "array",
+		      "minItems": 1,
+		      "maxItems": 3,
+		      "uniqueItems": true,
+		      "default": ["parameters", "actions"],
+		      "items": {
+		        "type": "string",
+		        "enum": ["parameters", "resolvers", "actions", "tests"]
+		      }
+		    },
+		    "shardIds": {
+		      "type": "array",
+		      "uniqueItems": true,
+		      "items": {
+		        "type": "integer",
+		        "enum": [42, 9007199254740993, 9223372036854775807]
+		      }
+		    },
+		    "weights": {
+		      "type": "array",
+		      "default": [0.25, 0.75],
+		      "items": {
+		        "type": "number",
+		        "enum": [0.25, 0.5, 0.75]
+		      }
+		    },
+		    "flags": {
+		      "type": "array",
+		      "default": [true],
+		      "items": {
+		        "type": "boolean",
+		        "enum": [true, false]
+		      }
+		    }
+		  }
+		}`)
+
+		_, ds, err := ParseSchemaWithDisplay(schemaJSON)
+		require.NoError(t, err)
+		require.NotNil(t, ds)
+		require.NotNil(t, ds.Form)
+		require.Len(t, ds.Form.Fields, 4)
+		assert.True(t, ds.Form.Fields[0].UniqueItems)
+		assert.Equal(t, "string", ds.Form.Fields[0].ItemsType)
+		assert.True(t, ds.Form.Fields[1].UniqueItems)
+		assert.Equal(t, "integer", ds.Form.Fields[1].ItemsType)
+		assert.Equal(t, []string{"42", "9007199254740993", "9223372036854775807"}, ds.Form.Fields[1].ItemsEnum)
+
+		cfg := DefaultConfig()
+		cfg.Width = 100
+		cfg.Height = 28
+		cfg.NoColor = true
+		// Tab to shardIds, open popup, check 9007199254740993 and 9223372036854775807, confirm, and submit.
+		cfg.StartKeys = []string{"<Tab><Enter><Down><Space><Down><Space><Enter><Ctrl+s>"}
+
+		res, err := RunForm(
+			nil,
+			schemaJSON,
+			cfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.True(t, res.Submitted)
+		assert.Equal(t, []string{"parameters", "actions"}, res.Values["features"])
+		expectedShards64 := []int64{9007199254740993, 9223372036854775807}
+		if strconv.IntSize == 64 {
+			assert.Equal(t, []int{int(expectedShards64[0]), int(expectedShards64[1])}, res.Values["shardIds"])
+		} else {
+			assert.Equal(t, expectedShards64, res.Values["shardIds"])
+		}
+		assert.Equal(t, []float64{0.25, 0.75}, res.Values["weights"])
+		assert.Equal(t, []bool{true}, res.Values["flags"])
+		assert.Equal(
+			t,
+			`acme-cli apply '{"features":["parameters","actions"],"shardIds":[9007199254740993,9223372036854775807],"weights":[0.25,0.75],"flags":[true]}'`,
+			res.Command,
+		)
+	})
+
+	t.Run("standalone displaySchema form.fields extracts items.enum uniqueItems and enforces duplicate validation", func(t *testing.T) {
+		doc := []byte(`{
+		  "displaySchema": "v1",
+		  "form": {
+		    "title": "Standalone Multi-Enum",
+		    "commandPrefix": "catalog remote add",
+		    "argStyle": "flags",
+		    "omitDefaults": false,
+		    "fields": [
+		      {
+		        "name": "kinds",
+		        "type": "array",
+		        "required": true,
+		        "minItems": 1,
+		        "maxItems": 2,
+		        "uniqueItems": true,
+		        "items": {
+		          "enum": ["solution", "provider", "plugin"]
+		        }
+		      },
+		      {
+		        "name": "ports",
+		        "type": "array",
+		        "uniqueItems": true,
+		        "itemsEnum": [80, 443, 8443]
+		      }
+		    ]
+		  }
+		}`)
+
+		ds, err := ParseDisplaySchema(doc)
+		require.NoError(t, err)
+		require.NotNil(t, ds.Form)
+		require.Len(t, ds.Form.Fields, 2)
+		assert.True(t, ds.Form.Fields[0].UniqueItems)
+		assert.Equal(t, "string", ds.Form.Fields[0].ItemsType)
+		assert.Equal(t, []string{"solution", "provider", "plugin"}, ds.Form.Fields[0].ItemsEnum)
+		assert.Equal(t, "integer", ds.Form.Fields[1].ItemsType)
+		assert.Equal(t, []string{"80", "443", "8443"}, ds.Form.Fields[1].ItemsEnum)
+
+		// Snapshot with duplicate initial values surfaces uniqueItems error on submit attempt.
+		snapCfg := DefaultConfig()
+		snapCfg.Width = 96
+		snapCfg.Height = 24
+		snapCfg.NoColor = true
+		snapCfg.DisplaySchema = ds
+		snapCfg.StartKeys = []string{"<Ctrl+s>"}
+		dupSnap := RenderSnapshot(map[string]any{
+			"kinds": []any{"solution", "solution"},
+		}, snapCfg)
+		assert.Contains(t, dupSnap, "items must be unique")
+
+		// Snapshot while multi-select popup is open renders checkboxes and footer hints.
+		popupSnapCfg := DefaultConfig()
+		popupSnapCfg.Width = 96
+		popupSnapCfg.Height = 24
+		popupSnapCfg.NoColor = true
+		popupSnapCfg.DisplaySchema = ds
+		popupSnapCfg.StartKeys = []string{"<Enter><Space>"}
+		openPopupSnap := RenderSnapshot(map[string]any{}, popupSnapCfg)
+		assert.Contains(t, openPopupSnap, "Select kinds (1 selected)")
+		assert.Contains(t, openPopupSnap, "[x] solution")
+		assert.Contains(t, openPopupSnap, "[ ] provider")
+		assert.Contains(t, openPopupSnap, "Space toggle  Enter confirm  Esc cancel")
+
+		// Confirming valid multi-select choices in both fields submits typed slices and flag command across vim, emacs, and function keymaps.
+		for _, tc := range []struct {
+			keyMode   string
+			startKeys string
+		}{
+			{keyMode: "vim", startKeys: "<Enter><Space>j<Space><Enter><Tab><Space><Space><Down><Space><Enter><Ctrl+s>"},
+			{keyMode: "emacs", startKeys: "<Enter><Space><C-n><Space><Enter><Tab><Space><Space><C-n><Space><Enter><C-s>"},
+			{keyMode: "function", startKeys: "<Enter><Space><Down><Space><Enter><Tab><Space><Space><Down><Space><Enter><F9>"},
+		} {
+			runCfg := DefaultConfig()
+			runCfg.KeyMode = tc.keyMode
+			runCfg.Width = 96
+			runCfg.Height = 24
+			runCfg.NoColor = true
+			runCfg.StartKeys = []string{tc.startKeys}
+			res, err := RunForm(
+				nil,
+				doc,
+				runCfg,
+				tea.WithoutRenderer(),
+				tea.WithInput(bytes.NewReader(nil)),
+			)
+			require.NoError(t, err, "keyMode=%s", tc.keyMode)
+			require.NotNil(t, res, "keyMode=%s", tc.keyMode)
+			assert.True(t, res.Submitted, "keyMode=%s", tc.keyMode)
+			assert.Equal(t, []string{"solution", "provider"}, res.Values["kinds"], "keyMode=%s", tc.keyMode)
+			assert.Equal(t, []int{80, 443}, res.Values["ports"], "keyMode=%s", tc.keyMode)
+			assert.Equal(t, "catalog remote add --kinds solution,provider --ports 80,443", res.Command, "keyMode=%s", tc.keyMode)
+		}
+	})
+
+	t.Run("preserves empty-string defaults array order mixed-label types and lossless large ints in mixed numbers", func(t *testing.T) {
+		schemaJSON := []byte(`{
+		  "type": "object",
+		  "required": ["emptyAllowed"],
+		  "x-kvx-form": {
+		    "title": "Edge Fidelity",
+		    "commandPrefix": "acme-cli check",
+		    "argStyle": "json",
+		    "fieldOrder": ["emptyAllowed", "ordered", "sameLabel", "mixedNums"],
+		    "omitDefaults": true
+		  },
+		  "properties": {
+		    "emptyAllowed": {
+		      "type": "array",
+		      "default": [""],
+		      "items": { "type": "string", "enum": ["", "x"] }
+		    },
+		    "ordered": {
+		      "type": "array",
+		      "default": ["b", "a"],
+		      "items": { "type": "string", "enum": ["a", "b", "c"] }
+		    },
+		    "sameLabel": {
+		      "type": "array",
+		      "uniqueItems": true,
+		      "items": { "enum": [true, "true"] }
+		    },
+		    "mixedNums": {
+		      "type": "array",
+		      "items": { "enum": [9007199254740993, 0.5] }
+		    }
+		  }
+		}`)
+
+		// 1) Initial ["a", "b"] differs in order from default ["b", "a"] (so not omitted),
+		//    and initial ["true"] selects string "true" rather than boolean true.
+		cfg := DefaultConfig()
+		cfg.Width = 100
+		cfg.Height = 26
+		cfg.NoColor = true
+		// Tab to sameLabel (cursor opens on checked index 1 "true"), move Up to index 0 (bool true) and toggle so both [true, "true"] are selected;
+		// Tab to mixedNums, open popup, check both 9007199254740993 and 0.5; submit.
+		cfg.StartKeys = []string{"<Tab><Tab><Enter><Up><Space><Enter><Tab><Enter><Space><Down><Space><Enter><Ctrl+s>"}
+
+		res, err := RunForm(
+			map[string]any{
+				"ordered":   []any{"a", "b"},
+				"sameLabel": []any{"true"},
+			},
+			schemaJSON,
+			cfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.True(t, res.Submitted)
+		assert.Equal(t, []string{""}, res.Values["emptyAllowed"])
+		assert.Equal(t, []string{"a", "b"}, res.Values["ordered"])
+		assert.Equal(t, []any{true, "true"}, res.Values["sameLabel"])
+		expectedBig := int64(9007199254740993)
+		if strconv.IntSize == 64 {
+			assert.Equal(t, []any{int(expectedBig), 0.5}, res.Values["mixedNums"])
+		} else {
+			assert.Equal(t, []any{expectedBig, 0.5}, res.Values["mixedNums"])
+		}
+		assert.Equal(
+			t,
+			`acme-cli check '{"ordered":["a","b"],"sameLabel":[true,"true"],"mixedNums":[9007199254740993,0.5]}'`,
+			res.Command,
+		)
+
+		// 2) Untouched default ["b", "a"] preserves ["b", "a"] order in Values and omits all defaults in Command.
+		untouchedCfg := DefaultConfig()
+		untouchedCfg.Width = 100
+		untouchedCfg.Height = 26
+		untouchedCfg.NoColor = true
+		untouchedCfg.StartKeys = []string{"<Ctrl+s>"}
+		untouchedRes, err := RunForm(
+			nil,
+			schemaJSON,
+			untouchedCfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, untouchedRes)
+		assert.True(t, untouchedRes.Submitted)
+		assert.Equal(t, []string{""}, untouchedRes.Values["emptyAllowed"])
+		assert.Equal(t, []string{"b", "a"}, untouchedRes.Values["ordered"])
+		assert.Equal(t, `acme-cli check '{}'`, untouchedRes.Command)
+
+		// 3) []float64{0.1} round-trips cleanly against json.Number("0.1"), explicit empty slice []
+		//    is preserved in Values/JSON command (and enforces minItems when set), and string "9007199254740992"
+		//    does not falsely match integer enum 9007199254740993 via float64 rounding.
+		roundTripSchema := []byte(`{
+		  "type": "object",
+		  "x-kvx-form": {
+		    "title": "Float & Empty Round-Trip",
+		    "argStyle": "json",
+		    "omitDefaults": false
+		  },
+		  "properties": {
+		    "alphas": {
+		      "type": "array",
+		      "items": { "type": "number", "enum": [0.1, 0.2] }
+		    },
+		    "emptyDef": {
+		      "type": "array",
+		      "default": [],
+		      "items": { "type": "string", "enum": ["x", "y"] }
+		    },
+		    "cleared": {
+		      "type": "array",
+		      "items": { "type": "string", "enum": ["x", "y"] }
+		    }
+		  }
+		}`)
+		rtCfg := DefaultConfig()
+		rtCfg.Width = 90
+		rtCfg.Height = 22
+		rtCfg.NoColor = true
+		rtCfg.StartKeys = []string{"<Ctrl+s>"}
+		rtRes, err := RunForm(
+			map[string]any{
+				"alphas":  []float64{0.1},
+				"cleared": []string{},
+			},
+			roundTripSchema,
+			rtCfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, rtRes)
+		assert.True(t, rtRes.Submitted)
+		assert.Equal(t, []float64{0.1}, rtRes.Values["alphas"])
+		assert.Equal(t, []string{}, rtRes.Values["emptyDef"])
+		assert.Equal(t, []string{}, rtRes.Values["cleared"])
+		assert.Equal(t, `{"alphas":[0.1],"cleared":[],"emptyDef":[]}`, rtRes.Command)
+
+		// Explicit empty initial slice on minItems=1 field triggers validation error, and "9007199254740992" is rejected against [9007199254740993, 0.5].
+		_, edgeDS, err := ParseSchemaWithDisplay(schemaJSON)
+		require.NoError(t, err)
+		badSnapCfg := DefaultConfig()
+		badSnapCfg.Width = 100
+		badSnapCfg.Height = 24
+		badSnapCfg.NoColor = true
+		badSnapCfg.DisplaySchema = edgeDS
+		badSnapCfg.StartKeys = []string{"<Ctrl+s>"}
+		badSnap := RenderSnapshot(map[string]any{
+			"mixedNums": []string{"9007199254740992"},
+		}, badSnapCfg)
+		assert.Contains(t, badSnap, `invalid item "9007199254740992"`)
+
+		_, deployDS, err := ParseSchemaWithDisplay([]byte(sampleDeployFormSchema))
+		require.NoError(t, err)
+		emptyMinSnapCfg := DefaultConfig()
+		emptyMinSnapCfg.Width = 100
+		emptyMinSnapCfg.Height = 26
+		emptyMinSnapCfg.NoColor = true
+		emptyMinSnapCfg.DisplaySchema = deployDS
+		emptyMinSnapCfg.StartKeys = []string{"orders-api<Ctrl+s>"}
+		emptyMinSnap := RenderSnapshot(map[string]any{
+			"tags": []string{},
+		}, emptyMinSnapCfg)
+		assert.Contains(t, emptyMinSnap, "must have at least 1 item(s)")
+
+		// 4) Exact integral float64 values (e.g. 1000000000000000128) match their exact option rather than
+		//    rounding to 1e18/1000000000000000100, and opening+confirming an unchanged popup preserves valid
+		//    repeated default items when uniqueItems is false.
+		integralAndRepeatSchema := []byte(`{
+		  "type": "object",
+		  "x-kvx-form": {
+		    "title": "Integral Float & Repeat",
+		    "argStyle": "json",
+		    "fieldOrder": ["repeated", "bigNums"],
+		    "omitDefaults": false
+		  },
+		  "properties": {
+		    "repeated": {
+		      "type": "array",
+		      "minItems": 2,
+		      "default": ["a", "a"],
+		      "items": { "type": "string", "enum": ["a", "b"] }
+		    },
+		    "bigNums": {
+		      "type": "array",
+		      "items": { "type": "integer", "enum": [1000000000000000100, 1000000000000000128] }
+		    }
+		  }
+		}`)
+		irCfg := DefaultConfig()
+		irCfg.Width = 96
+		irCfg.Height = 22
+		irCfg.NoColor = true
+		// Open popup on repeated and confirm without toggling (<Enter><Enter>), then submit (<Ctrl+s>).
+		irCfg.StartKeys = []string{"<Enter><Enter><Ctrl+s>"}
+		irRes, err := RunForm(
+			map[string]any{
+				"bigNums": []float64{float64(1000000000000000128)},
+			},
+			integralAndRepeatSchema,
+			irCfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, irRes)
+		assert.True(t, irRes.Submitted)
+		assert.Equal(t, []string{"a", "a"}, irRes.Values["repeated"])
+		expectedExact := int64(1000000000000000128)
+		if strconv.IntSize == 64 {
+			assert.Equal(t, []int{int(expectedExact)}, irRes.Values["bigNums"])
+		} else {
+			assert.Equal(t, []int64{expectedExact}, irRes.Values["bigNums"])
+		}
+		assert.Equal(t, `{"repeated":["a","a"],"bigNums":[1000000000000000128]}`, irRes.Command)
+	})
+}
+
 func BenchmarkFormRenderSnapshot(b *testing.B) {
 	_, ds, err := ParseSchemaWithDisplay([]byte(sampleDeployFormSchema))
 	require.NoError(b, err)
@@ -702,4 +1114,65 @@ func BenchmarkFormRenderSnapshot(b *testing.B) {
 	for b.Loop() {
 		_ = RenderSnapshot(root, cfg)
 	}
+}
+
+func TestForm_MultiEnumNonUniqueRepeatedItemsAndPreservedMultiplicity(t *testing.T) {
+	schemaSingleEnumMin2 := []byte(`{
+		"type": "object",
+		"required": ["tags"],
+		"x-kvx-form": {"title": "Repeat Form", "commandPrefix": "demo"},
+		"properties": {
+			"tags": {
+				"type": "array",
+				"minItems": 2,
+				"items": {"type": "string", "enum": ["a"]}
+			}
+		}
+	}`)
+
+	cfg1 := DefaultConfig()
+	cfg1.Width = 96
+	cfg1.Height = 22
+	cfg1.NoColor = true
+	cfg1.StartKeys = []string{"<Enter>++<Enter><Ctrl+s>"}
+	res, err := RunForm(
+		nil,
+		schemaSingleEnumMin2,
+		cfg1,
+		tea.WithoutRenderer(),
+		tea.WithInput(bytes.NewReader(nil)),
+	)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.True(t, res.Submitted)
+	assert.Equal(t, []string{"a", "a"}, res.Values["tags"])
+
+	schemaPreservedDefault := []byte(`{
+		"type": "object",
+		"x-kvx-form": {"title": "Repeat Default", "commandPrefix": "demo"},
+		"properties": {
+			"tags": {
+				"type": "array",
+				"default": ["a", "a"],
+				"items": {"type": "string", "enum": ["a", "b"]}
+			}
+		}
+	}`)
+
+	cfg2 := DefaultConfig()
+	cfg2.Width = 96
+	cfg2.Height = 22
+	cfg2.NoColor = true
+	cfg2.StartKeys = []string{"<Enter><Down> <Enter><Ctrl+s>"}
+	res2, err := RunForm(
+		nil,
+		schemaPreservedDefault,
+		cfg2,
+		tea.WithoutRenderer(),
+		tea.WithInput(bytes.NewReader(nil)),
+	)
+	require.NoError(t, err)
+	require.NotNil(t, res2)
+	require.True(t, res2.Submitted)
+	assert.Equal(t, []string{"a", "a", "b"}, res2.Values["tags"])
 }

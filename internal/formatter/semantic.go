@@ -16,6 +16,7 @@ const (
 	SemanticFormatBar          = "bar"
 	SemanticFormatDuration     = "duration"
 	SemanticFormatRelativeTime = "relative-time"
+	SemanticFormatBytes        = "bytes"
 )
 
 const meterBarCells = 10
@@ -40,6 +41,8 @@ func formatSemanticValueAt(raw string, hint ColumnHint, noColor bool, now time.T
 		return formatDurationText(raw)
 	case SemanticFormatRelativeTime:
 		return formatRelativeTimeAt(raw, now)
+	case SemanticFormatBytes:
+		return formatBytesText(raw)
 	default:
 		return raw
 	}
@@ -378,4 +381,50 @@ func formatRelativeTimeAt(raw string, now time.Time) string {
 	default:
 		return fmt.Sprintf("%dy ago", int(diff/(365*24*time.Hour)))
 	}
+}
+
+var byteUnits = [...]struct {
+	suffix     string
+	tenthScale float64
+}{
+	{"B", 0.1},
+	{"KB", 1e2},
+	{"MB", 1e5},
+	{"GB", 1e8},
+	{"TB", 1e11},
+	{"PB", 1e14},
+	{"EB", 1e17},
+	{"ZB", 1e20},
+	{"YB", 1e23},
+}
+
+// formatBytesText formats non-negative numeric byte counts using SI base-1000
+// units (e.g. "0 B", "932 B", "1.5 KB", "2.5 MB"), returning raw unchanged on
+// negative, non-finite, overflowing, or non-numeric inputs.
+func formatBytesText(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "-") || strings.ContainsAny(trimmed, "xXpP_") {
+		return raw
+	}
+	val, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0 {
+		return raw
+	}
+	if roundedBytes := math.Round(val); roundedBytes < 1000 {
+		return fmt.Sprintf("%d B", int(roundedBytes))
+	}
+
+	idx := 1
+	for idx < len(byteUnits)-1 {
+		if math.Round(val/byteUnits[idx].tenthScale) < 10000 {
+			break
+		}
+		idx++
+	}
+	roundedTenths := math.Round(val / byteUnits[idx].tenthScale)
+	if roundedTenths >= 100000 {
+		return raw
+	}
+	tenths := int64(roundedTenths)
+	return fmt.Sprintf("%d.%d %s", tenths/10, tenths%10, byteUnits[idx].suffix)
 }
