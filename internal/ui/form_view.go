@@ -95,6 +95,7 @@ type FormViewModel struct {
 	EnumPopupFilterActive bool
 	EnumPopupNavigated    bool
 	EnumPopupMultiChecks  []bool
+	EnumPopupMultiCounts  []int
 	EnumPopupFieldIdx     int
 	EnumFilterInput       textinput.Model
 	EnumPopupSelected     int
@@ -1153,6 +1154,8 @@ func (fv *FormViewModel) openEnumPopup(idx int) {
 	fv.EnumPopupFilterActive = true
 	fv.EnumPopupNavigated = false
 	fv.EnumPopupMultiChecks = nil
+	fv.EnumPopupMultiCounts = nil
+	fv.EnumPopupMultiCounts = nil
 	fv.EnumPopupFieldIdx = idx
 	fv.EnumFilterInput.SetValue("")
 	fv.EnumFilterInput.SetCursor(0)
@@ -1178,14 +1181,23 @@ func (fv *FormViewModel) openMultiEnumPopup(idx int) tea.Cmd {
 		return nil
 	}
 	f := &fv.Fields[idx]
+	counts := make([]int, len(f.Schema.ItemsEnum))
+	for _, selIdx := range fv.multiEnumEffectiveIndices(f) {
+		if selIdx >= 0 && selIdx < len(counts) {
+			counts[selIdx]++
+		}
+	}
 	checks := make([]bool, len(f.Schema.ItemsEnum))
-	copy(checks, f.MultiSelected)
+	for i, c := range counts {
+		checks[i] = c > 0
+	}
 
 	fv.EnumPopupOpen = true
 	fv.EnumPopupMulti = true
 	fv.EnumPopupNavigated = false
 	fv.EnumPopupFieldIdx = idx
 	fv.EnumPopupMultiChecks = checks
+	fv.EnumPopupMultiCounts = counts
 	fv.EnumFilterInput.SetValue("")
 	fv.EnumFilterInput.SetCursor(0)
 
@@ -1354,6 +1366,19 @@ func (fv *FormViewModel) multiFilterContinuesWithSpace() bool {
 	return false
 }
 
+func (fv *FormViewModel) multiFilterContinuesWithText(ch string) bool {
+	if !fv.EnumPopupFilterActive || fv.EnumPopupFieldIdx < 0 || fv.EnumPopupFieldIdx >= len(fv.Fields) {
+		return false
+	}
+	candidate := strings.ToLower(fv.EnumFilterInput.Value() + ch)
+	for _, opt := range fv.Fields[fv.EnumPopupFieldIdx].Schema.ItemsEnum {
+		if strings.Contains(strings.ToLower(opt), candidate) {
+			return true
+		}
+	}
+	return false
+}
+
 func (fv *FormViewModel) togglePopupMultiSelected(filtered []int) {
 	if len(filtered) == 0 {
 		return
@@ -1366,7 +1391,44 @@ func (fv *FormViewModel) togglePopupMultiSelected(filtered []int) {
 	}
 	optIdx := filtered[fv.EnumPopupSelected]
 	if optIdx >= 0 && optIdx < len(fv.EnumPopupMultiChecks) {
-		fv.EnumPopupMultiChecks[optIdx] = !fv.EnumPopupMultiChecks[optIdx]
+		if fv.EnumPopupMultiChecks[optIdx] {
+			fv.EnumPopupMultiChecks[optIdx] = false
+			if optIdx < len(fv.EnumPopupMultiCounts) {
+				fv.EnumPopupMultiCounts[optIdx] = 0
+			}
+		} else {
+			fv.EnumPopupMultiChecks[optIdx] = true
+			if optIdx < len(fv.EnumPopupMultiCounts) {
+				fv.EnumPopupMultiCounts[optIdx] = 1
+			}
+		}
+	}
+}
+
+func (fv *FormViewModel) adjustPopupMultiCount(filtered []int, delta int) {
+	if len(filtered) == 0 || fv.EnumPopupFieldIdx < 0 || fv.EnumPopupFieldIdx >= len(fv.Fields) {
+		return
+	}
+	if fv.Fields[fv.EnumPopupFieldIdx].Schema.UniqueItems {
+		return
+	}
+	if fv.EnumPopupSelected < 0 {
+		fv.EnumPopupSelected = 0
+	}
+	if fv.EnumPopupSelected >= len(filtered) {
+		fv.EnumPopupSelected = len(filtered) - 1
+	}
+	optIdx := filtered[fv.EnumPopupSelected]
+	if optIdx < 0 || optIdx >= len(fv.EnumPopupMultiCounts) {
+		return
+	}
+	next := fv.EnumPopupMultiCounts[optIdx] + delta
+	if next < 0 {
+		next = 0
+	}
+	fv.EnumPopupMultiCounts[optIdx] = next
+	if optIdx < len(fv.EnumPopupMultiChecks) {
+		fv.EnumPopupMultiChecks[optIdx] = next > 0
 	}
 }
 
@@ -1426,6 +1488,14 @@ func (fv *FormViewModel) handleMultiEnumPopupKey(msg tea.KeyPressMsg, keyStr str
 		fv.togglePopupMultiSelected(filtered)
 		return fv, nil, true
 
+	case (keyStr == "+" || keyStr == "=") && fv.EnumPopupFieldIdx >= 0 && fv.EnumPopupFieldIdx < len(fv.Fields) && !fv.Fields[fv.EnumPopupFieldIdx].Schema.UniqueItems && !fv.multiFilterContinuesWithText(keyStr):
+		fv.adjustPopupMultiCount(filtered, 1)
+		return fv, nil, true
+
+	case keyStr == "-" && fv.EnumPopupFieldIdx >= 0 && fv.EnumPopupFieldIdx < len(fv.Fields) && !fv.Fields[fv.EnumPopupFieldIdx].Schema.UniqueItems && !fv.multiFilterContinuesWithText(keyStr):
+		fv.adjustPopupMultiCount(filtered, -1)
+		return fv, nil, true
+
 	case keyStr == "ctrl+u":
 		if fv.EnumPopupFilterActive {
 			fv.EnumFilterInput.SetValue("")
@@ -1444,11 +1514,44 @@ func (fv *FormViewModel) handleMultiEnumPopupKey(msg tea.KeyPressMsg, keyStr str
 			field := &fv.Fields[fv.EnumPopupFieldIdx]
 			updated := make([]bool, len(field.Schema.ItemsEnum))
 			copy(updated, fv.EnumPopupMultiChecks)
-			selectionChanged := !boolSlicesEqual(updated, field.MultiSelected)
+			priorCounts := make([]int, len(field.Schema.ItemsEnum))
+			for _, selIdx := range fv.multiEnumEffectiveIndices(field) {
+				if selIdx >= 0 && selIdx < len(priorCounts) {
+					priorCounts[selIdx]++
+				}
+			}
+			countsChanged := !slices.Equal(fv.EnumPopupMultiCounts, priorCounts)
 			hadInvalidOverride := len(field.MultiRawOverride) > 0 && validateMultiEnumRawItems(field.MultiRawOverride, field.Schema) != ""
-			if selectionChanged || hadInvalidOverride {
-				field.MultiOrder = nil
-				field.MultiHasOrder = false
+			if countsChanged || hadInvalidOverride {
+				hasMultiplicity := false
+				for _, c := range fv.EnumPopupMultiCounts {
+					if c > 1 {
+						hasMultiplicity = true
+						break
+					}
+				}
+				if hasMultiplicity {
+					rem := slices.Clone(fv.EnumPopupMultiCounts)
+					var nextOrder []int
+					if field.MultiHasOrder {
+						for _, prevIdx := range field.MultiOrder {
+							if prevIdx >= 0 && prevIdx < len(rem) && rem[prevIdx] > 0 {
+								nextOrder = append(nextOrder, prevIdx)
+								rem[prevIdx]--
+							}
+						}
+					}
+					for optIdx, cnt := range rem {
+						for range cnt {
+							nextOrder = append(nextOrder, optIdx)
+						}
+					}
+					field.MultiOrder = nextOrder
+					field.MultiHasOrder = true
+				} else {
+					field.MultiOrder = nil
+					field.MultiHasOrder = false
+				}
 				field.MultiRawOverride = nil
 				field.Touched = true
 			}
@@ -2701,7 +2804,14 @@ func (fv *FormViewModel) renderMultiEnumPopup(innerW, height int, th Theme, noCo
 		dimStyle = dimStyle.Foreground(th.GhostFG)
 	}
 
-	checkedCount := countTrueBools(fv.EnumPopupMultiChecks)
+	checkedCount := 0
+	if len(fv.EnumPopupMultiCounts) > 0 {
+		for _, c := range fv.EnumPopupMultiCounts {
+			checkedCount += c
+		}
+	} else {
+		checkedCount = countTrueBools(fv.EnumPopupMultiChecks)
+	}
 	filtered := fv.filteredMultiEnumIndices()
 
 	var lines []string
@@ -2753,7 +2863,9 @@ func (fv *FormViewModel) renderMultiEnumPopup(innerW, height int, th Theme, noCo
 		for pos := fv.EnumPopupScroll; pos < end; pos++ {
 			optIdx := filtered[pos]
 			box := "[ ]"
-			if optIdx >= 0 && optIdx < len(fv.EnumPopupMultiChecks) && fv.EnumPopupMultiChecks[optIdx] {
+			if optIdx >= 0 && optIdx < len(fv.EnumPopupMultiCounts) && fv.EnumPopupMultiCounts[optIdx] > 1 {
+				box = fmt.Sprintf("[x%d]", fv.EnumPopupMultiCounts[optIdx])
+			} else if optIdx >= 0 && optIdx < len(fv.EnumPopupMultiChecks) && fv.EnumPopupMultiChecks[optIdx] {
 				box = "[x]"
 			}
 			rawOpt := f.Schema.ItemsEnum[optIdx]
@@ -3933,7 +4045,11 @@ func parseMultiEnumInput(fs FormFieldSchema, raw any) (selected []bool, order []
 			continue
 		}
 		if selected[idx] {
-			hasDuplicate = true
+			if fs.UniqueItems {
+				hasDuplicate = true
+				continue
+			}
+			order = append(order, idx)
 			continue
 		}
 		selected[idx] = true

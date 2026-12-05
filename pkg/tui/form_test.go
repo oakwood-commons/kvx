@@ -1115,3 +1115,64 @@ func BenchmarkFormRenderSnapshot(b *testing.B) {
 		_ = RenderSnapshot(root, cfg)
 	}
 }
+
+func TestForm_MultiEnumNonUniqueRepeatedItemsAndPreservedMultiplicity(t *testing.T) {
+	schemaSingleEnumMin2 := []byte(`{
+		"type": "object",
+		"required": ["tags"],
+		"x-kvx-form": {"title": "Repeat Form", "commandPrefix": "demo"},
+		"properties": {
+			"tags": {
+				"type": "array",
+				"minItems": 2,
+				"items": {"type": "string", "enum": ["a"]}
+			}
+		}
+	}`)
+
+	cfg1 := DefaultConfig()
+	cfg1.Width = 96
+	cfg1.Height = 22
+	cfg1.NoColor = true
+	cfg1.StartKeys = []string{"<Enter>++<Enter><Ctrl+s>"}
+	res, err := RunForm(
+		nil,
+		schemaSingleEnumMin2,
+		cfg1,
+		tea.WithoutRenderer(),
+		tea.WithInput(bytes.NewReader(nil)),
+	)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.True(t, res.Submitted)
+	assert.Equal(t, []string{"a", "a"}, res.Values["tags"])
+
+	schemaPreservedDefault := []byte(`{
+		"type": "object",
+		"x-kvx-form": {"title": "Repeat Default", "commandPrefix": "demo"},
+		"properties": {
+			"tags": {
+				"type": "array",
+				"default": ["a", "a"],
+				"items": {"type": "string", "enum": ["a", "b"]}
+			}
+		}
+	}`)
+
+	cfg2 := DefaultConfig()
+	cfg2.Width = 96
+	cfg2.Height = 22
+	cfg2.NoColor = true
+	cfg2.StartKeys = []string{"<Enter><Down> <Enter><Ctrl+s>"}
+	res2, err := RunForm(
+		nil,
+		schemaPreservedDefault,
+		cfg2,
+		tea.WithoutRenderer(),
+		tea.WithInput(bytes.NewReader(nil)),
+	)
+	require.NoError(t, err)
+	require.NotNil(t, res2)
+	require.True(t, res2.Submitted)
+	assert.Equal(t, []string{"a", "a", "b"}, res2.Values["tags"])
+}
