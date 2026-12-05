@@ -22,6 +22,7 @@ type ListViewModel struct {
 	Width           int            // Available width
 	Height          int            // Available height (content rows)
 	CollectionTitle string         // Pre-computed border title (icon + collection name)
+	Grouped         bool           // Whether items are partitioned into sections by GroupBy
 	Schema          *DisplaySchema // Back-reference for rendering
 }
 
@@ -31,6 +32,7 @@ type ListViewItem struct {
 	ID              string   // Stable item identity (id, name, or titleField)
 	Title           string   // Title text (from TitleField)
 	Subtitle        string   // Subtitle text (from SubtitleField)
+	Group           string   // Group section label when Grouped is true
 	Badges          []string // Badge labels (from BadgeFields)
 	BadgeFields     []string // Source field name per badge
 	Secondary       []string // Secondary field values (from SecondaryFields)
@@ -45,6 +47,19 @@ func buildListViewModel(node interface{}, schema *DisplaySchema, width, height i
 		return nil
 	}
 
+	groupField := schema.EffectiveGroupBy()
+	hasGroupField := false
+	if groupField != "" {
+		for _, elem := range arr {
+			if obj, ok := elem.(map[string]interface{}); ok {
+				if _, exists := obj[groupField]; exists {
+					hasGroupField = true
+					break
+				}
+			}
+		}
+	}
+
 	items := make([]ListViewItem, 0, len(arr))
 	seenIDs := make(map[string]int, len(arr))
 	for i, elem := range arr {
@@ -53,6 +68,13 @@ func buildListViewModel(node interface{}, schema *DisplaySchema, width, height i
 			continue
 		}
 		item := ListViewItem{Index: i}
+		if hasGroupField {
+			grp := formatter.EscapeControlChars(strings.TrimSpace(formatter.Stringify(obj[groupField])))
+			if grp == "" {
+				grp = formatter.DefaultEmptyGroupLabel
+			}
+			item.Group = grp
+		}
 		item.Title = formatter.Stringify(obj[schema.List.TitleField])
 		if idVal := strings.TrimSpace(formatter.Stringify(obj["id"])); idVal != "" {
 			item.ID = idVal
@@ -121,11 +143,28 @@ func buildListViewModel(node interface{}, schema *DisplaySchema, width, height i
 		items = append(items, item)
 	}
 
+	if hasGroupField && len(items) > 1 {
+		var groupOrder []string
+		byGroup := make(map[string][]ListViewItem)
+		for _, it := range items {
+			if _, seen := byGroup[it.Group]; !seen {
+				groupOrder = append(groupOrder, it.Group)
+			}
+			byGroup[it.Group] = append(byGroup[it.Group], it)
+		}
+		ordered := make([]ListViewItem, 0, len(items))
+		for _, g := range groupOrder {
+			ordered = append(ordered, byGroup[g]...)
+		}
+		items = ordered
+	}
+
 	lv := &ListViewModel{
-		Items:  items,
-		Width:  width,
-		Height: height,
-		Schema: schema,
+		Items:   items,
+		Width:   width,
+		Height:  height,
+		Grouped: hasGroupField,
+		Schema:  schema,
 	}
 
 	// Pre-compute the border title from icon + collection title.
@@ -158,11 +197,13 @@ func filterListItems(lv *ListViewModel) []ListViewItem {
 				continue
 			}
 		}
-		// Filter: match against title + subtitle only.
+		// Filter: match against title + subtitle (+ group when grouped).
 		if lv.Filter != "" {
 			lower := strings.ToLower(lv.Filter)
-			if !strings.Contains(strings.ToLower(item.Title), lower) &&
-				!strings.Contains(strings.ToLower(item.Subtitle), lower) {
+			matchTitleOrSub := strings.Contains(strings.ToLower(item.Title), lower) ||
+				strings.Contains(strings.ToLower(item.Subtitle), lower)
+			matchGroup := lv.Grouped && strings.Contains(strings.ToLower(item.Group), lower)
+			if !matchTitleOrSub && !matchGroup {
 				continue
 			}
 		}
@@ -188,15 +229,22 @@ func itemLineCount(item ListViewItem, subtitleLines, maxSubWidth int, hasSeconda
 	return count
 }
 
-// countVisibleItems returns how many items fit within availableHeight starting
-// from startIdx, using actual per-item line counts rather than a fixed max.
-func countVisibleItems(items []ListViewItem, startIdx, availableHeight, subtitleLines, maxSubWidth int, hasSecondary bool) int {
+// countVisibleGroupedItems returns how many items fit within availableHeight starting
+// from startIdx, using actual per-item and group-divider line counts.
+func countVisibleGroupedItems(items []ListViewItem, startIdx, availableHeight, subtitleLines, maxSubWidth int, hasSecondary, grouped bool) int {
 	usedLines := 0
 	count := 0
 	for i := startIdx; i < len(items); i++ {
 		h := itemLineCount(items[i], subtitleLines, maxSubWidth, hasSecondary)
-		if count > 0 {
+		if count == 0 {
+			if grouped {
+				h++ // top visible group divider
+			}
+		} else {
 			h++ // blank separator between items
+			if grouped && items[i].Group != items[i-1].Group {
+				h++ // group divider for new group
+			}
 		}
 		if usedLines+h > availableHeight {
 			break
@@ -239,9 +287,11 @@ func renderListView(lv *ListViewModel, schema *DisplaySchema, noColor bool) stri
 	}
 
 	availableHeight := lv.Height
-	if availableHeight < 3 {
+	if availableHeight <= 0 {
 		availableHeight = 3
 	}
+
+	showGroupDividers := lv.Grouped && availableHeight >= 2
 
 	// Adjust scrollTop to keep selected visible using actual item heights.
 	if lv.Selected < lv.ScrollTop {
@@ -250,12 +300,12 @@ func renderListView(lv *ListViewModel, schema *DisplaySchema, noColor bool) stri
 	if lv.ScrollTop < 0 {
 		lv.ScrollTop = 0
 	}
-	visibleCount := countVisibleItems(items, lv.ScrollTop, availableHeight, subtitleLines, maxSubWidth, hasSecondary)
+	visibleCount := countVisibleGroupedItems(items, lv.ScrollTop, availableHeight, subtitleLines, maxSubWidth, hasSecondary, showGroupDividers)
 	if lv.Selected >= lv.ScrollTop+visibleCount {
 		// Scroll down until the selected item is visible.
 		for lv.ScrollTop < lv.Selected {
 			lv.ScrollTop++
-			visibleCount = countVisibleItems(items, lv.ScrollTop, availableHeight, subtitleLines, maxSubWidth, hasSecondary)
+			visibleCount = countVisibleGroupedItems(items, lv.ScrollTop, availableHeight, subtitleLines, maxSubWidth, hasSecondary, showGroupDividers)
 			if lv.Selected < lv.ScrollTop+visibleCount {
 				break
 			}
@@ -274,6 +324,14 @@ func renderListView(lv *ListViewModel, schema *DisplaySchema, noColor bool) stri
 		badgeStyle = badgeStyle.Foreground(th.HeaderFG).Background(th.HeaderBG)
 	}
 
+	var groupCounts map[string]int
+	if lv.Grouped {
+		groupCounts = make(map[string]int)
+		for _, it := range items {
+			groupCounts[it.Group]++
+		}
+	}
+
 	var lines []string
 
 	// Collection title + icon are rendered in the panel border by
@@ -286,6 +344,9 @@ func renderListView(lv *ListViewModel, schema *DisplaySchema, noColor bool) stri
 
 	for i := lv.ScrollTop; i < endIdx; i++ {
 		item := items[i]
+		if showGroupDividers && (i == lv.ScrollTop || item.Group != items[i-1].Group) {
+			lines = append(lines, renderListGroupDivider(item.Group, groupCounts[item.Group], contentWidth, noColor, th))
+		}
 		isSelected := i == lv.Selected
 
 		// Selection indicator
@@ -409,7 +470,72 @@ func renderListView(lv *ListViewModel, schema *DisplaySchema, noColor bool) stri
 		}
 	}
 
+	if len(lines) > availableHeight {
+		lines = lines[:availableHeight]
+	}
+
 	return strings.Join(lines, "\n")
+}
+
+func renderListGroupDivider(label string, count, width int, noColor bool, th Theme) string {
+	safeLabel := formatter.EscapeControlChars(strings.TrimSpace(label))
+	if safeLabel == "" {
+		safeLabel = formatter.DefaultEmptyGroupLabel
+	}
+	if width <= 4 {
+		t := runewidth.Truncate(safeLabel, max(width, 1), "")
+		if noColor {
+			return t
+		}
+		s := lipgloss.NewStyle().Bold(true)
+		if th.StatusColor != nil {
+			s = s.Foreground(th.StatusColor)
+		}
+		return s.Render(t)
+	}
+
+	countSuffix := fmt.Sprintf(" (%d)", count)
+	sepStyle := lipgloss.NewStyle()
+	grpStyle := lipgloss.NewStyle().Bold(true)
+	cntStyle := lipgloss.NewStyle()
+	if !noColor {
+		if th.SeparatorColor != nil {
+			sepStyle = sepStyle.Foreground(th.SeparatorColor)
+		}
+		if th.StatusColor != nil {
+			grpStyle = grpStyle.Foreground(th.StatusColor)
+		}
+		if th.FooterFG != nil {
+			cntStyle = cntStyle.Foreground(th.FooterFG)
+		}
+	}
+
+	prefixPlain := "── " + safeLabel + countSuffix
+	prefixW := runewidth.StringWidth(prefixPlain)
+	if prefixW >= width {
+		shortPlain := "── " + safeLabel
+		if runewidth.StringWidth(shortPlain) >= width {
+			truncLabel := runewidth.Truncate(safeLabel, max(width-3, 1), "")
+			if noColor {
+				return "── " + truncLabel
+			}
+			return sepStyle.Render("── ") + grpStyle.Render(truncLabel)
+		}
+		if noColor {
+			return shortPlain
+		}
+		return sepStyle.Render("── ") + grpStyle.Render(safeLabel)
+	}
+
+	dashes := width - prefixW - 1
+	tail := " "
+	if dashes > 0 {
+		tail += strings.Repeat("─", dashes)
+	}
+	if noColor {
+		return prefixPlain + tail
+	}
+	return sepStyle.Render("── ") + grpStyle.Render(safeLabel) + cntStyle.Render(countSuffix) + sepStyle.Render(tail)
 }
 
 // wrapAtWidth wraps text at the given width, breaking on word boundaries.

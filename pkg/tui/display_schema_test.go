@@ -802,3 +802,104 @@ func TestParseDisplaySchema_ListSplitPreviewAndRatio(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "list.splitRatio")
 }
+
+func TestParseDisplaySchema_GroupByAndSummaryFooter(t *testing.T) {
+	// JSON Schema with top-level x-kvx-groupBy + x-kvx-summaryFooter and no x-kvx-list.
+	groupOnlySchema := `{
+		"type": "array",
+		"x-kvx-groupBy": "category",
+		"x-kvx-summaryFooter": "12 passed, 1 warning, 0 failed (84ms)",
+		"items": {
+			"type": "object",
+			"properties": {
+				"category": {"type": "string"},
+				"check": {"type": "string"}
+			}
+		}
+	}`
+	hints, ds, err := ParseSchemaWithDisplay([]byte(groupOnlySchema))
+	require.NoError(t, err)
+	require.NotEmpty(t, hints)
+	require.NotNil(t, ds)
+	assert.Equal(t, "category", ds.GroupBy)
+	assert.Equal(t, "category", ds.EffectiveGroupBy())
+	assert.Equal(t, "12 passed, 1 warning, 0 failed (84ms)", ds.SummaryFooter)
+	assert.False(t, ds.HasCustomView(), "groupBy/summaryFooter alone should not mark custom interactive view")
+
+	// JSON Schema with x-kvx-list.groupBy.
+	listGroupSchema := `{
+		"type": "array",
+		"x-kvx-list": {
+			"titleField": "check",
+			"groupBy": "suite"
+		},
+		"items": {
+			"type": "object",
+			"properties": {
+				"suite": {"type": "string"},
+				"check": {"type": "string"}
+			}
+		}
+	}`
+	_, listDS, err := ParseSchemaWithDisplay([]byte(listGroupSchema))
+	require.NoError(t, err)
+	require.NotNil(t, listDS)
+	require.NotNil(t, listDS.List)
+	assert.Equal(t, "suite", listDS.List.GroupBy)
+	assert.Equal(t, "suite", listDS.EffectiveGroupBy())
+	assert.True(t, listDS.HasCustomView())
+
+	// Standalone displaySchema v1 with groupBy, list.groupBy inheritance, and summaryFooter.
+	standalone := `{
+		"displaySchema": "v1",
+		"groupBy": "category",
+		"summaryFooter": "All checks green",
+		"list": {
+			"titleField": "name"
+		}
+	}`
+	stdDS, err := ParseDisplaySchema([]byte(standalone))
+	require.NoError(t, err)
+	require.NotNil(t, stdDS)
+	assert.Equal(t, "category", stdDS.GroupBy)
+	assert.Equal(t, "category", stdDS.List.GroupBy)
+	assert.Equal(t, "All checks green", stdDS.SummaryFooter)
+
+	// Valid items.x-kvx-groupBy fallback and HardMaxWidth distinction (x-kvx-maxWidth vs maxLength).
+	itemsGroupSchema := `{
+		"type": "array",
+		"items": {
+			"type": "object",
+			"x-kvx-groupBy": "domain",
+			"properties": {
+				"domain": {"type": "string", "maxLength": 12},
+				"code": {"type": "string", "x-kvx-maxWidth": 8}
+			}
+		}
+	}`
+	itemHints, itemsDS, err := ParseSchemaWithDisplay([]byte(itemsGroupSchema))
+	require.NoError(t, err)
+	require.NotNil(t, itemsDS)
+	assert.Equal(t, "domain", itemsDS.GroupBy)
+	assert.False(t, itemHints["domain"].HardMaxWidth, "maxLength is a soft cap")
+	assert.True(t, itemHints["code"].HardMaxWidth, "x-kvx-maxWidth is an explicit hard cap")
+
+	// Reject non-string groupBy and summaryFooter values.
+	for _, bad := range []string{
+		`{"type":"array","x-kvx-groupBy":123}`,
+		`{"type":"array","x-kvx-summaryFooter":true}`,
+		`{"type":"array","x-kvx-list":{"titleField":"name","groupBy":["a"]}}`,
+		`{"type":"array","items":{"type":"object","x-kvx-groupBy":99}}`,
+	} {
+		_, _, err = ParseSchemaWithDisplay([]byte(bad))
+		require.Error(t, err, "expected validation error for %s", bad)
+	}
+	for _, bad := range []string{
+		`{"displaySchema":"v1","x-kvx-groupBy":123}`,
+		`{"displaySchema":"v1","x-kvx-summaryFooter":false}`,
+		`{"displaySchema":"v1","list":{"titleField":"name","x-kvx-groupBy":42}}`,
+	} {
+		_, err = ParseDisplaySchema([]byte(bad))
+		require.Error(t, err, "expected validation error for %s", bad)
+	}
+}

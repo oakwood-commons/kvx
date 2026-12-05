@@ -26,6 +26,7 @@ var (
 	defaultStatusError   = lipgloss.Color("203")
 	defaultStatusSuccess = lipgloss.Color("114")
 	defaultDebugColor    = lipgloss.Color("244")
+	defaultFooterFG      = lipgloss.Color("244")
 
 	// styleMu guards headerStyle/keyStyle/valueStyle/separatorStyle/status*/maxValueLines,
 	// which are process-global defaults mutated at runtime via SetTableTheme and
@@ -41,6 +42,7 @@ var (
 	statusErrorStyle   lipgloss.Style
 	statusSuccessStyle lipgloss.Style
 	debugColorStyle    lipgloss.Style
+	footerStyle        lipgloss.Style
 
 	// maxValueLines caps how many lines a multi-line value renders in
 	// the key-value table view. 0 disables multi-line (escapes newlines).
@@ -59,7 +61,7 @@ var (
 // snapshot of the package defaults) or StylesFromColors, and override fields
 // as needed (e.g. MaxValueLines) before passing to a *With render function.
 type RenderStyles struct {
-	Header, Key, Value, Separator                       lipgloss.Style
+	Header, Key, Value, Separator, Footer               lipgloss.Style
 	StatusColor, StatusError, StatusSuccess, DebugColor lipgloss.Style
 	MaxValueLines                                       int
 	ColumnHints                                         map[string]ColumnHint
@@ -81,6 +83,7 @@ func CurrentRenderStyles() RenderStyles {
 		StatusError:   statusErrorStyle,
 		StatusSuccess: statusSuccessStyle,
 		DebugColor:    debugColorStyle,
+		Footer:        footerStyle,
 		MaxValueLines: maxValueLines,
 	}
 }
@@ -106,6 +109,7 @@ func stylesFromColors(tc TableColors) RenderStyles {
 	se := tc.StatusError
 	ss := tc.StatusSuccess
 	dc := tc.DebugColor
+	ffg := tc.FooterFG
 	if hfg == nil {
 		hfg = defaultHeaderFG
 	}
@@ -133,11 +137,15 @@ func stylesFromColors(tc TableColors) RenderStyles {
 	if dc == nil {
 		dc = defaultDebugColor
 	}
+	if ffg == nil {
+		ffg = defaultFooterFG
+	}
 	return RenderStyles{
 		Header:        lipgloss.NewStyle().Bold(true).Foreground(hfg).Background(hbg),
 		Key:           lipgloss.NewStyle().Foreground(kc),
 		Value:         lipgloss.NewStyle().Foreground(vc),
 		Separator:     lipgloss.NewStyle().Foreground(sep),
+		Footer:        lipgloss.NewStyle().Foreground(ffg),
 		StatusColor:   lipgloss.NewStyle().Foreground(sc),
 		StatusError:   lipgloss.NewStyle().Foreground(se),
 		StatusSuccess: lipgloss.NewStyle().Foreground(ss),
@@ -157,6 +165,7 @@ type TableColors struct {
 	StatusError    color.Color
 	StatusSuccess  color.Color
 	DebugColor     color.Color
+	FooterFG       color.Color
 }
 
 func applyTableTheme(tc TableColors) {
@@ -171,6 +180,7 @@ func applyTableTheme(tc TableColors) {
 	statusErrorStyle = s.StatusError
 	statusSuccessStyle = s.StatusSuccess
 	debugColorStyle = s.DebugColor
+	footerStyle = s.Footer
 	styleMu.Unlock()
 }
 

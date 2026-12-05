@@ -270,6 +270,7 @@ type Model struct {
 	FormPreviewReturnState *formPreviewReturnState         // Saved form state when OnFormPreview pushes a preview node
 	DetailSourcePath       string                          // Path from which we drilled into detail view (to navigate back)
 	ListPanelMode          string                          // ListPanelModeSearch or ListPanelModeFilter — determines search panel behaviour in list view
+	SummaryFooter          string                          // Optional summary line shown in the TUI status/footer area
 	ShowRawView            bool                            // Sticky override: force default table view instead of schema list/detail
 	PreRawViewMode         string                          // ViewMode saved when entering raw view, used to restore list/detail on toggle-back
 
@@ -6485,7 +6486,7 @@ func (m Model) buildViewSnapshot() viewSnapshot {
 	snap.Debug = m.Debug.View()
 
 	// Footer
-	snap.Footer = renderFooterWithSplit(m.NoColor, m.AllowEditInput && (m.DisplaySchema == nil || m.ShowRawView), m.DisplaySchema != nil && !m.ShowRawView, m.schemaViewApplies(), m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth, m.InputFocused, m.WinWidth, m.KeyMode)
+	snap.Footer = renderFooterWithSplit(m.NoColor, m.AllowEditInput && (!m.DisplaySchema.HasCustomView() || m.ShowRawView), m.DisplaySchema.HasCustomView() && !m.ShowRawView, m.schemaViewApplies(), m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth, m.InputFocused, m.WinWidth, m.KeyMode)
 
 	return snap
 }
@@ -7014,6 +7015,19 @@ func (m *Model) detectFunctionHelp() string {
 	return ""
 }
 
+func (m *Model) effectiveSummaryFooter() string {
+	if m == nil {
+		return ""
+	}
+	if strings.TrimSpace(m.SummaryFooter) != "" {
+		return formatter.EscapeControlChars(strings.TrimSpace(m.SummaryFooter))
+	}
+	if m.DisplaySchema != nil && strings.TrimSpace(m.DisplaySchema.SummaryFooter) != "" {
+		return formatter.EscapeControlChars(strings.TrimSpace(m.DisplaySchema.SummaryFooter))
+	}
+	return ""
+}
+
 // syncFooter updates the footer component with current model state
 func (m *Model) syncFooter() {
 	m.Footer.NoColor = m.NoColor
@@ -7088,7 +7102,7 @@ func (m *Model) handleMenuKey(keyStr string) (bool, tea.Cmd) {
 	if item == nil || !item.Enabled {
 		return false, nil
 	}
-	if item.Action == "expr_toggle" && (!m.AllowEditInput || (m.DisplaySchema != nil && !m.ShowRawView)) {
+	if item.Action == "expr_toggle" && (!m.AllowEditInput || (m.DisplaySchema.HasCustomView() && !m.ShowRawView)) {
 		return true, nil
 	}
 	if item.Action == "view_toggle" && !m.schemaViewApplies() {
@@ -7421,7 +7435,7 @@ func menuActionExprToggle(m *Model) tea.Cmd {
 	// Disable expression mode when a display schema is driving the view;
 	// once the user has flipped to the raw table with `v`, expression
 	// editing works exactly as it does without a schema.
-	if m.DisplaySchema != nil && !m.ShowRawView {
+	if m.DisplaySchema.HasCustomView() && !m.ShowRawView {
 		return nil
 	}
 	// Sync expr bar to current selection when entering expression mode from table mode.

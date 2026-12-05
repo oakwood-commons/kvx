@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	rdebug "runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -678,6 +679,9 @@ func renderBorderedTableWithOptions(node interface{}, noColor bool, keyColWidth,
 	if !strings.HasSuffix(output, "\n") {
 		output += "\n"
 	}
+	if strings.TrimSpace(tableOpts.SummaryFooter) != "" {
+		output = formatter.AppendSummaryFooter(output, tableOpts.SummaryFooter, true, tableWidth, noColor, styles)
+	}
 	return output
 }
 
@@ -911,16 +915,22 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 
 	// When SelectColumns is set, hide any column not in the selected set.
 	tableOpts.ApplySelectColumns(columns)
+	if _, grouped := formatter.PartitionColumnarGroups(columns, rows, tableOpts.GroupByField); grouped {
+		groupField := strings.TrimSpace(tableOpts.GroupByField)
+		if formatter.ShouldAutoHideGroupColumn(columns, groupField, tableOpts.HiddenColumns, tableOpts.ColumnHints, tableOpts.KeepGroupColumn) && !slices.Contains(tableOpts.HiddenColumns, groupField) {
+			tableOpts.HiddenColumns = append(slices.Clone(tableOpts.HiddenColumns), groupField)
+		}
+	}
 
 	// Calculate natural content width accounting for hidden columns and display name overrides
 	showRowNum := tableOpts.ArrayStyle != "none"
-	naturalContentWidth := formatter.CalculateNaturalColumnarWidthWithHints(columns, rows, showRowNum, len(rows), tableOpts.ColumnHints, tableOpts.HiddenColumns)
+	naturalContentWidth := formatter.CalculateNaturalGroupedColumnarWidthWithHints(columns, rows, showRowNum, len(rows), tableOpts.ColumnHints, tableOpts.HiddenColumns, tableOpts.GroupByField, tableOpts.KeepGroupColumn)
 
 	// Table width: use natural width if it fits, otherwise use terminal width.
 	// When any column has Flex: true, always fill the terminal width so that
 	// flex columns can absorb the surplus space.
 	tableWidth := termWidth
-	if naturalContentWidth+2 < termWidth && !formatter.HasFlexColumn(tableOpts.ColumnHints) {
+	if naturalContentWidth+2 < termWidth && !formatter.HasVisibleFlexColumn(tableOpts.ColumnHints, tableOpts.HiddenColumns) {
 		// Content fits naturally - use fit-to-content width
 		tableWidth = naturalContentWidth + 2
 	}
@@ -944,12 +954,14 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 
 	// Render columnar table (content only, we add borders)
 	tableView := formatter.RenderColumnarTable(columns, rows, formatter.ColumnarOptions{
-		NoColor:        noColor,
-		TotalWidth:     tableWidth - 2, // Content width (accounting for borders)
-		RowNumberStyle: tableOpts.ArrayStyle,
-		ColumnOrder:    tableOpts.ColumnOrder,
-		HiddenColumns:  tableOpts.HiddenColumns,
-		ColumnHints:    tableOpts.ColumnHints,
+		NoColor:         noColor,
+		TotalWidth:      tableWidth - 2, // Content width (accounting for borders)
+		RowNumberStyle:  tableOpts.ArrayStyle,
+		ColumnOrder:     tableOpts.ColumnOrder,
+		HiddenColumns:   tableOpts.HiddenColumns,
+		ColumnHints:     tableOpts.ColumnHints,
+		GroupByField:    tableOpts.GroupByField,
+		KeepGroupColumn: tableOpts.KeepGroupColumn,
 	})
 
 	// Add borders
@@ -1029,6 +1041,10 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 	if !strings.HasSuffix(output, "\n") {
 		output += "\n"
 	}
+	if strings.TrimSpace(tableOpts.SummaryFooter) != "" {
+		footerStyles := formatter.StylesFromColors(ui.TableColorsFromTheme(theme))
+		output = formatter.AppendSummaryFooter(output, tableOpts.SummaryFooter, true, tableWidth, noColor, footerStyles)
+	}
 	return output
 }
 
@@ -1096,15 +1112,16 @@ func renderTableFromNode(node interface{}, noColor bool, keyColWidth, valueColWi
 		tuiHints = make(map[string]tui.ColumnHint, len(tableOpts.ColumnHints))
 		for k, h := range tableOpts.ColumnHints {
 			tuiHints[k] = tui.ColumnHint{
-				MaxWidth:    h.MaxWidth,
-				Priority:    h.Priority,
-				Align:       h.Align,
-				DisplayName: h.DisplayName,
-				Hidden:      h.Hidden,
-				Flex:        h.Flex,
-				Format:      h.Format,
-				Min:         h.Min,
-				Max:         h.Max,
+				MaxWidth:     h.MaxWidth,
+				HardMaxWidth: h.HardMaxWidth,
+				Priority:     h.Priority,
+				Align:        h.Align,
+				DisplayName:  h.DisplayName,
+				Hidden:       h.Hidden,
+				Flex:         h.Flex,
+				Format:       h.Format,
+				Min:          h.Min,
+				Max:          h.Max,
 			}
 		}
 	}
@@ -1208,7 +1225,8 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 	hasSchemaGuidance := displaySchema != nil ||
 		len(tableOpts.SelectColumns) > 0 ||
 		len(tableOpts.ColumnOrder) > 0 ||
-		len(tableOpts.ColumnHints) > 0
+		len(tableOpts.ColumnHints) > 0 ||
+		tableOpts.GroupByField != ""
 
 	switch output {
 	case "card":
@@ -1315,24 +1333,37 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 
 					columns, rows := navigator.ExtractColumnarDataWithOptions(node, allowDisjoint, tableOpts.EffectiveColumnOrder(), tableOpts.ColumnHints)
 					tableOpts.ApplySelectColumns(columns)
+					preGroupHidden := slices.Clone(tableOpts.HiddenColumns)
+					effHidden := tableOpts.HiddenColumns
+					if _, grouped := formatter.PartitionColumnarGroups(columns, rows, tableOpts.GroupByField); grouped {
+						groupField := strings.TrimSpace(tableOpts.GroupByField)
+						if formatter.ShouldAutoHideGroupColumn(columns, groupField, effHidden, tableOpts.ColumnHints, tableOpts.KeepGroupColumn) && !slices.Contains(effHidden, groupField) {
+							effHidden = append(slices.Clone(effHidden), groupField)
+						}
+					}
 					readableOpts := formatter.IsColumnarReadableOpts{
-						HiddenColumns:  tableOpts.HiddenColumns,
+						HiddenColumns:  effHidden,
 						RowNumberStyle: tableOpts.ArrayStyle,
 					}
 					if columns != nil && !formatter.IsColumnarReadable(columns, rows, termWidth-2, tableOpts.ColumnHints, readableOpts) {
 						// Try dropping low-priority columns to keep table view
 						toDrop := formatter.ColumnsToDropForReadability(columns, rows, termWidth-2, tableOpts.ColumnHints, readableOpts)
 						if toDrop != nil {
-							tableOpts.HiddenColumns = append(tableOpts.HiddenColumns, toDrop...)
+							tableOpts.HiddenColumns = slices.Concat(effHidden, toDrop)
 							fmt.Print(renderColumnarBorderedTable(node, noColor, termWidth, appName, path, tableOpts)) //nolint:forbidigo
 						} else {
 							// Table would be unreadable even after dropping columns — fall back to list view
 							listOpts := formatter.ListOptions{
-								NoColor:       noColor,
-								ArrayStyle:    arrayStyle,
-								ColumnOrder:   tableOpts.EffectiveColumnOrder(),
-								HiddenColumns: tableOpts.HiddenColumns,
-								ColumnHints:   tableOpts.ColumnHints,
+								NoColor:         noColor,
+								ArrayStyle:      arrayStyle,
+								ColumnOrder:     tableOpts.EffectiveColumnOrder(),
+								HiddenColumns:   preGroupHidden,
+								ColumnHints:     tableOpts.ColumnHints,
+								GroupByField:    tableOpts.GroupByField,
+								KeepGroupColumn: tableOpts.KeepGroupColumn,
+								ExplicitKeepSet: true,
+								SummaryFooter:   tableOpts.SummaryFooter,
+								Width:           termWidth,
 							}
 							listStyles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
 							fmt.Print(formatter.FormatAsListWith(node, listOpts, listStyles)) //nolint:forbidigo
@@ -1347,12 +1378,17 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 		}
 	case "list":
 		listOpts := formatter.ListOptions{
-			NoColor:       noColor,
-			ArrayStyle:    arrayStyle,
-			ColumnOrder:   tableOpts.ColumnOrder,
-			SelectColumns: tableOpts.SelectColumns,
-			HiddenColumns: tableOpts.HiddenColumns,
-			ColumnHints:   tableOpts.ColumnHints,
+			NoColor:         noColor,
+			ArrayStyle:      arrayStyle,
+			ColumnOrder:     tableOpts.ColumnOrder,
+			SelectColumns:   tableOpts.SelectColumns,
+			HiddenColumns:   tableOpts.HiddenColumns,
+			ColumnHints:     tableOpts.ColumnHints,
+			GroupByField:    tableOpts.GroupByField,
+			KeepGroupColumn: tableOpts.KeepGroupColumn,
+			ExplicitKeepSet: true,
+			SummaryFooter:   tableOpts.SummaryFooter,
+			Width:           width,
 		}
 		listStyles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
 		fmt.Print(formatter.FormatAsListWith(node, listOpts, listStyles)) //nolint:forbidigo
@@ -1401,12 +1437,32 @@ func renderGraphCLI(node any, width int, noColor bool, displaySchema *tui.Displa
 	if len(mergedHints) > 0 {
 		styles.ColumnHints = mergedHints
 	}
-	return formatter.FormatAsGraphWith(node, formatter.GraphOptions{
+	graphOut := formatter.FormatAsGraphWith(node, formatter.GraphOptions{
 		Width:       termWidth,
 		NoColor:     noColor,
 		Config:      graphCfg,
 		ColumnHints: mergedHints,
 	}, styles)
+	if strings.TrimSpace(tableOpts.SummaryFooter) != "" && formatter.ShouldAppendSummaryFooter(node) {
+		graphOut = formatter.AppendSummaryFooter(graphOut, tableOpts.SummaryFooter, false, termWidth, noColor, styles)
+	}
+	return graphOut
+}
+
+func appendPlainTextSummaryCLI(text, summaryFooter string, width int, noColor bool) string {
+	if strings.TrimSpace(summaryFooter) == "" {
+		return text
+	}
+	termWidth := width
+	if termWidth <= 0 {
+		if w, _ := detectTerminalSize(); w > 0 {
+			termWidth = w
+		} else {
+			termWidth = defaultFallbackTermWidth
+		}
+	}
+	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
+	return formatter.AppendSummaryFooter(text, summaryFooter, false, termWidth, noColor, styles)
 }
 
 func isStringKeyMapCLI(node any) bool {
@@ -1550,15 +1606,16 @@ func tableFormatOptionsFromConfig(cfg ui.ThemeConfigFile) formatter.TableFormatO
 		opts.ColumnHints = make(map[string]formatter.ColumnHint, len(schemaHints))
 		for k, h := range schemaHints {
 			opts.ColumnHints[k] = formatter.ColumnHint{
-				MaxWidth:    h.MaxWidth,
-				Priority:    h.Priority,
-				Align:       h.Align,
-				DisplayName: h.DisplayName,
-				Hidden:      h.Hidden,
-				Flex:        h.Flex,
-				Format:      h.Format,
-				Min:         h.Min,
-				Max:         h.Max,
+				MaxWidth:     h.MaxWidth,
+				HardMaxWidth: h.HardMaxWidth,
+				Priority:     h.Priority,
+				Align:        h.Align,
+				DisplayName:  h.DisplayName,
+				Hidden:       h.Hidden,
+				Flex:         h.Flex,
+				Format:       h.Format,
+				Min:          h.Min,
+				Max:          h.Max,
 			}
 			if h.Hidden {
 				opts.HiddenColumns = append(opts.HiddenColumns, k)
@@ -1571,6 +1628,13 @@ func tableFormatOptionsFromConfig(cfg ui.ThemeConfigFile) formatter.TableFormatO
 	// This uses the same logic as tui.DeriveTableOptionsFromSchema but
 	// applies to the formatter-level TableFormatOptions used by the CLI.
 	if parsedDisplaySchema != nil {
+		explicitCols := opts.ColumnOrder
+		opts.GroupByField = parsedDisplaySchema.EffectiveGroupBy()
+		if opts.GroupByField != "" && slices.Contains(explicitCols, opts.GroupByField) {
+			opts.KeepGroupColumn = true
+		}
+		opts.SummaryFooter = parsedDisplaySchema.SummaryFooter
+
 		order, hidden := tui.DeriveTableOptionsFromSchema(parsedDisplaySchema)
 		if len(order) > 0 && len(opts.ColumnOrder) == 0 && len(opts.SelectColumns) == 0 {
 			opts.SelectColumns = order
@@ -2875,14 +2939,14 @@ var rootCmd = &cobra.Command{
 				// Only apply status/form fallback for auto/table; explicit formats (json/yaml/csv) are honored
 				if output == "auto" || output == "table" {
 					if text, ok := renderPlainTextStatus(node, parsedDisplaySchema); ok {
-						fmt.Print(text) //nolint:forbidigo
+						fmt.Print(appendPlainTextSummaryCLI(text, tableOpts.SummaryFooter, outputWidth, noColor)) //nolint:forbidigo
 						if debugLog && len(dc.events) > 0 {
 							printDebugEvents(dc.events)
 						}
 						return
 					}
 					if text, ok := renderPlainTextForm(node, parsedDisplaySchema); ok {
-						fmt.Print(text) //nolint:forbidigo
+						fmt.Print(appendPlainTextSummaryCLI(text, tableOpts.SummaryFooter, outputWidth, noColor)) //nolint:forbidigo
 						if debugLog && len(dc.events) > 0 {
 							printDebugEvents(dc.events)
 						}
@@ -3264,14 +3328,14 @@ var rootCmd = &cobra.Command{
 		// status output. Explicit formats (json/yaml/csv) are honored for pipeline compatibility.
 		if output == "auto" || output == "table" {
 			if text, ok := renderPlainTextStatus(node, parsedDisplaySchema); ok {
-				fmt.Print(text) //nolint:forbidigo
+				fmt.Print(appendPlainTextSummaryCLI(text, tableOpts.SummaryFooter, outputWidth, noColor)) //nolint:forbidigo
 				if debugLog && len(dc.events) > 0 {
 					printDebugEvents(dc.events)
 				}
 				return
 			}
 			if text, ok := renderPlainTextForm(node, parsedDisplaySchema); ok {
-				fmt.Print(text) //nolint:forbidigo
+				fmt.Print(appendPlainTextSummaryCLI(text, tableOpts.SummaryFooter, outputWidth, noColor)) //nolint:forbidigo
 				if debugLog && len(dc.events) > 0 {
 					printDebugEvents(dc.events)
 				}

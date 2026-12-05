@@ -224,6 +224,18 @@ type TableOptions struct {
 	// ColumnHint.DisplayName are formatted: "raw" (default for RenderTable),
 	// "title" (default for FormatAuto), "upper", or "lower".
 	HeaderCase string
+
+	// GroupByField partitions rows into labeled sections by this field name,
+	// preserving first-seen group order and hiding the redundant column unless
+	// explicitly kept via SelectColumns or ColumnOrder. Overrides Schema.GroupBy
+	// and Schema.List.GroupBy when non-empty.
+	GroupByField string
+
+	// SummaryFooter is an optional one-line summary rendered below human output
+	// formats (auto, table, list, card) while leaving structured serialization
+	// (json, yaml, csv, toml) and scalar plain-text outputs unchanged. Overrides
+	// Schema.SummaryFooter when non-empty.
+	SummaryFooter string
 }
 
 // RenderTable renders a two-column key/value table for the given node.
@@ -283,16 +295,17 @@ func toFormatterHints(hints map[string]ColumnHint) map[string]formatter.ColumnHi
 	out := make(map[string]formatter.ColumnHint, len(hints))
 	for name, h := range hints {
 		out[name] = formatter.ColumnHint{
-			MaxWidth:    h.MaxWidth,
-			Priority:    h.Priority,
-			Align:       h.Align,
-			DisplayName: h.DisplayName,
-			Hidden:      h.Hidden,
-			Flex:        h.Flex,
-			Format:      h.Format,
-			Min:         h.Min,
-			Max:         h.Max,
-			Required:    h.Required,
+			MaxWidth:     h.MaxWidth,
+			HardMaxWidth: h.HardMaxWidth,
+			Priority:     h.Priority,
+			Align:        h.Align,
+			DisplayName:  h.DisplayName,
+			Hidden:       h.Hidden,
+			Flex:         h.Flex,
+			Format:       h.Format,
+			Min:          h.Min,
+			Max:          h.Max,
+			Required:     h.Required,
 		}
 	}
 	return out
@@ -351,8 +364,54 @@ func mergedFormatterHints(opts TableOptions) map[string]formatter.ColumnHint {
 	return merged
 }
 
+func effectiveGroupBy(opts TableOptions) string {
+	if g := strings.TrimSpace(opts.GroupByField); g != "" {
+		return g
+	}
+	if opts.Schema != nil {
+		return opts.Schema.EffectiveGroupBy()
+	}
+	return ""
+}
+
+func effectiveSummaryFooter(opts TableOptions) string {
+	if strings.TrimSpace(opts.SummaryFooter) != "" {
+		return opts.SummaryFooter
+	}
+	if opts.Schema != nil && strings.TrimSpace(opts.Schema.SummaryFooter) != "" {
+		return opts.Schema.SummaryFooter
+	}
+	return ""
+}
+
+func hasRenderedBottomBorder(s string) bool {
+	plain := strings.TrimRight(ansi.Strip(s), "\n")
+	return strings.HasSuffix(plain, "╯") || strings.HasSuffix(plain, "┘")
+}
+
+func appendTableSummaryFooter(rendered string, node any, summary string, termWidth int, noColor bool, styles formatter.RenderStyles) string {
+	if strings.TrimSpace(summary) == "" || !formatter.ShouldAppendSummaryFooter(node) {
+		return rendered
+	}
+	return formatter.AppendSummaryFooter(rendered, summary, hasRenderedBottomBorder(rendered), termWidth, noColor, styles)
+}
+
 func RenderTable(node any, opts TableOptions) string {
-	hadExplicitGuidance := len(opts.SelectColumns) > 0 || len(opts.ColumnOrder) > 0 || len(opts.RequiredColumns) > 0 || len(opts.ColumnHints) > 0 || opts.Schema != nil
+	summary := effectiveSummaryFooter(opts)
+	opts.SummaryFooter = ""
+	if opts.Schema != nil && opts.Schema.SummaryFooter != "" {
+		sc := *opts.Schema
+		sc.SummaryFooter = ""
+		opts.Schema = &sc
+	}
+
+	explicitOrder := opts.ColumnOrder
+	explicitSelect := opts.SelectColumns
+	groupBy := effectiveGroupBy(opts)
+	keepGroupCol := groupBy != "" && (slices.Contains(explicitSelect, groupBy) || slices.Contains(explicitOrder, groupBy))
+	opts.GroupByField = groupBy
+
+	hadExplicitGuidance := len(opts.SelectColumns) > 0 || len(opts.ColumnOrder) > 0 || len(opts.RequiredColumns) > 0 || len(opts.ColumnHints) > 0 || opts.Schema != nil || groupBy != ""
 
 	// Auto-apply schema-derived column options when Schema is set and the
 	// caller has not provided explicit overrides.
@@ -393,7 +452,8 @@ func RenderTable(node any, opts TableOptions) string {
 
 	allowDisjoint := columnarMode == ColumnarModeAlways || hadExplicitGuidance
 	if shouldUseColumnarRenderingWith(node, columnarMode, allowDisjoint) {
-		return renderColumnarTable(node, opts, termWidth, styles, fmtHints, allowDisjoint, columnarMode)
+		out := renderColumnarTable(node, opts, keepGroupCol, termWidth, styles, fmtHints, allowDisjoint, columnarMode)
+		return appendTableSummaryFooter(out, node, summary, termWidth, opts.NoColor, styles)
 	}
 
 	node = formatter.ProjectObjectMap(node, opts.HiddenColumns, opts.SelectColumns, fmtHints)
@@ -507,7 +567,7 @@ func RenderTable(node any, opts TableOptions) string {
 
 	// If not bordered, return just the table content
 	if !opts.Bordered {
-		return tableView
+		return appendTableSummaryFooter(tableView, node, summary, termWidth, opts.NoColor, styles)
 	}
 
 	// Add borders for bordered mode
@@ -611,7 +671,8 @@ func RenderTable(node any, opts TableOptions) string {
 		paddedLines = append(paddedLines, paddedLine)
 	}
 
-	return topBorderLine + "\n" + strings.Join(paddedLines, "\n") + "\n" + bottomBorderLine + "\n"
+	out := topBorderLine + "\n" + strings.Join(paddedLines, "\n") + "\n" + bottomBorderLine + "\n"
+	return appendTableSummaryFooter(out, node, summary, termWidth, opts.NoColor, styles)
 }
 
 // shouldUseColumnarRenderingWith determines if columnar rendering should be used.
@@ -642,6 +703,7 @@ func computeColumnarTableWidths(
 	fmtHints map[string]formatter.ColumnHint,
 	hiddenCols []string,
 	opts TableOptions,
+	keepGroupCol bool,
 	termWidth int,
 ) (tableWidth, contentWidth int) {
 	tableWidth = termWidth
@@ -650,7 +712,7 @@ func computeColumnarTableWidths(
 	}
 
 	showRowNum := rowNumStyle != ArrayStyleNone
-	naturalContentWidth := formatter.CalculateNaturalColumnarWidthWithHints(columns, rows, showRowNum, len(rows), fmtHints, hiddenCols)
+	naturalContentWidth := formatter.CalculateNaturalGroupedColumnarWidthWithHints(columns, rows, showRowNum, len(rows), fmtHints, hiddenCols, opts.GroupByField, keepGroupCol)
 	naturalTableWidth := naturalContentWidth + 2 // +2 for side borders
 	if naturalTableWidth < termWidth && !formatter.HasVisibleFlexColumn(fmtHints, hiddenCols) {
 		tableWidth = naturalTableWidth
@@ -680,7 +742,7 @@ func computeColumnarTableWidths(
 }
 
 // renderColumnarTable renders an object array as a multi-column table.
-func renderColumnarTable(node any, opts TableOptions, termWidth int, styles formatter.RenderStyles, fmtHints map[string]formatter.ColumnHint, allowDisjoint bool, columnarMode string) string {
+func renderColumnarTable(node any, opts TableOptions, keepGroupCol bool, termWidth int, styles formatter.RenderStyles, fmtHints map[string]formatter.ColumnHint, allowDisjoint bool, columnarMode string) string {
 	effectiveOrder := opts.ColumnOrder
 	if len(opts.SelectColumns) > 0 {
 		effectiveOrder = opts.SelectColumns
@@ -735,8 +797,17 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 		}
 	}
 
+	preGroupHiddenCols := slices.Clone(baseHiddenCols)
+	if _, grouped := formatter.PartitionColumnarGroups(columns, rows, opts.GroupByField); grouped {
+		groupField := strings.TrimSpace(opts.GroupByField)
+		if formatter.ShouldAutoHideGroupColumn(columns, groupField, baseHiddenCols, fmtHints, keepGroupCol) && !hiddenSet[groupField] {
+			baseHiddenCols = append(baseHiddenCols, groupField)
+			hiddenSet[groupField] = true
+		}
+	}
+
 	hiddenCols := slices.Clone(baseHiddenCols)
-	tableWidth, contentWidth := computeColumnarTableWidths(columns, rows, rowNumStyle, fmtHints, hiddenCols, opts, termWidth)
+	tableWidth, contentWidth := computeColumnarTableWidths(columns, rows, rowNumStyle, fmtHints, hiddenCols, opts, keepGroupCol, termWidth)
 
 	readabilityWidth := contentWidth
 	if opts.Bordered && termWidth-2 < readabilityWidth {
@@ -767,12 +838,12 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 		if columnarMode == ColumnarModeAuto && len(opts.SelectColumns) == 0 && formatter.HasPriorityHints(fmtHints, hiddenCols) {
 			if toDrop := formatter.ColumnsToDropForReadability(columns, rows, readabilityWidth, fmtHints, readableOpts); len(toDrop) > 0 {
 				hiddenCols = append(hiddenCols, toDrop...)
-				tableWidth, contentWidth = computeColumnarTableWidths(columns, rows, rowNumStyle, fmtHints, hiddenCols, opts, termWidth)
+				tableWidth, contentWidth = computeColumnarTableWidths(columns, rows, rowNumStyle, fmtHints, hiddenCols, opts, keepGroupCol, termWidth)
 				elided = true
 			}
 		}
 		if !elided {
-			return renderNarrowColumnarFallback(node, columns, baseHiddenCols, rowNumStyle, termWidth, opts, fmtHints, styles)
+			return renderNarrowColumnarFallback(node, columns, preGroupHiddenCols, rowNumStyle, keepGroupCol, termWidth, opts, fmtHints, styles)
 		}
 	}
 
@@ -780,13 +851,15 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 	// filterColumns matches HiddenColumns correctly and the formatter
 	// applies DisplayName overrides in a single place.
 	tableView := formatter.RenderColumnarTableWith(columns, rows, formatter.ColumnarOptions{
-		NoColor:        opts.NoColor,
-		TotalWidth:     contentWidth,
-		RowNumberStyle: rowNumStyle,
-		ColumnOrder:    effectiveOrder,
-		HiddenColumns:  hiddenCols,
-		ColumnHints:    fmtHints,
-		HeaderCase:     opts.HeaderCase,
+		NoColor:         opts.NoColor,
+		TotalWidth:      contentWidth,
+		RowNumberStyle:  rowNumStyle,
+		ColumnOrder:     effectiveOrder,
+		HiddenColumns:   hiddenCols,
+		ColumnHints:     fmtHints,
+		HeaderCase:      opts.HeaderCase,
+		GroupByField:    opts.GroupByField,
+		KeepGroupColumn: keepGroupCol,
 	}, styles)
 
 	if !opts.Bordered {
@@ -880,6 +953,7 @@ func renderNarrowColumnarFallback(
 	orderedColumns []string,
 	hiddenCols []string,
 	rowNumStyle string,
+	keepGroupCol bool,
 	availWidth int,
 	opts TableOptions,
 	fmtHints map[string]formatter.ColumnHint,
@@ -899,6 +973,10 @@ func renderNarrowColumnarFallback(
 		RequiredColumns: opts.RequiredColumns,
 		ColumnHints:     fmtHints,
 		OmitEmpty:       true,
+		GroupByField:    opts.GroupByField,
+		KeepGroupColumn: keepGroupCol,
+		ExplicitKeepSet: true,
+		Width:           availWidth,
 	}, styles)
 }
 
@@ -959,13 +1037,16 @@ func renderCompactSchemaList(
 		subWidth = 1
 	}
 
-	items := make([]string, 0, len(objs))
-	for i, obj := range objs {
+	renderItem := func(origIdx, displayIdx int, obj map[string]any) string {
 		var itemLines []string
 
 		prefix := ""
 		if effArrayStyle != "" && effArrayStyle != ArrayStyleNone {
-			if idx := formatter.FormatArrayIndex(i, effArrayStyle); idx != "" {
+			idxForPrefix := displayIdx
+			if effArrayStyle == ArrayStyleIndex {
+				idxForPrefix = origIdx
+			}
+			if idx := formatter.FormatArrayIndex(idxForPrefix, effArrayStyle); idx != "" {
 				plainPrefix := idx + " "
 				switch {
 				case availWidth > 0 && lipgloss.Width(plainPrefix) >= availWidth:
@@ -986,7 +1067,7 @@ func renderCompactSchemaList(
 			rawTitle = formatter.EscapeControlChars(strings.TrimSpace(formatter.Stringify(obj[listCfg.TitleField])))
 		}
 		if rawTitle == "" {
-			rawTitle = fmt.Sprintf("[%d]", i)
+			rawTitle = fmt.Sprintf("[%d]", origIdx)
 		}
 		titleText := rawTitle
 		if h, ok := fmtHints[listCfg.TitleField]; ok && h.Format != "" {
@@ -1114,9 +1195,45 @@ func renderCompactSchemaList(
 			}
 		}
 
-		items = append(items, strings.Join(itemLines, "\n"))
+		return strings.Join(itemLines, "\n")
 	}
 
+	groupField := strings.TrimSpace(opts.GroupByField)
+	if groupField == "" && listCfg != nil {
+		groupField = strings.TrimSpace(listCfg.GroupBy)
+	}
+	if groupField != "" {
+		anyObjs := make([]any, len(objs))
+		for i, obj := range objs {
+			anyObjs[i] = obj
+		}
+		if groups, grouped := formatter.PartitionObjectGroups(anyObjs, groupField); grouped {
+			sections := make([]string, 0, len(groups))
+			displayIdx := 0
+			for _, grp := range groups {
+				groupItems := make([]string, 0, len(grp.Indices))
+				for _, origIdx := range grp.Indices {
+					if origIdx >= 0 && origIdx < len(objs) {
+						groupItems = append(groupItems, renderItem(origIdx, displayIdx, objs[origIdx]))
+						displayIdx++
+					}
+				}
+				if len(groupItems) == 0 {
+					continue
+				}
+				hdr := formatter.RenderGroupHeader(grp.Label, availWidth, opts.NoColor, styles)
+				sections = append(sections, hdr+"\n"+strings.Join(groupItems, "\n\n"))
+			}
+			if len(sections) > 0 {
+				return strings.Join(sections, "\n\n") + "\n"
+			}
+		}
+	}
+
+	items := make([]string, 0, len(objs))
+	for i, obj := range objs {
+		items = append(items, renderItem(i, i, obj))
+	}
 	return strings.Join(items, "\n\n") + "\n"
 }
 
@@ -1341,6 +1458,7 @@ func renderStandardTable(node any, opts TableOptions, termWidth int, styles form
 func RenderList(node any, opts ListOptions) string {
 	th := ui.CurrentTheme()
 	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
+	keepGroupCol := opts.GroupByField != "" && (slices.Contains(opts.SelectColumns, strings.TrimSpace(opts.GroupByField)) || slices.Contains(opts.ColumnOrder, strings.TrimSpace(opts.GroupByField)))
 	return formatter.FormatAsListWith(node, formatter.ListOptions{
 		NoColor:         opts.NoColor,
 		ArrayStyle:      opts.ArrayStyle,
@@ -1350,6 +1468,11 @@ func RenderList(node any, opts ListOptions) string {
 		RequiredColumns: opts.RequiredColumns,
 		ColumnHints:     stampInferredRequiredHints(toFormatterHints(opts.ColumnHints)),
 		OmitEmpty:       opts.OmitEmpty,
+		GroupByField:    opts.GroupByField,
+		KeepGroupColumn: keepGroupCol,
+		ExplicitKeepSet: true,
+		SummaryFooter:   opts.SummaryFooter,
+		Width:           opts.Width,
 	}, styles)
 }
 
@@ -1363,6 +1486,9 @@ type ListOptions struct {
 	RequiredColumns []string              // explicit required fields preserved under OmitEmpty even without ColumnHints
 	ColumnHints     map[string]ColumnHint // optional per-field display/semantic formatting hints
 	OmitEmpty       bool                  // omit nil, "", empty map, and empty slice/array fields
+	GroupByField    string                // optional field name to partition homogeneous object arrays into sections
+	SummaryFooter   string                // optional summary line appended beneath map or object-list output
+	Width           int                   // optional width constraint for group headers and summary footer
 }
 
 // TreeOptions controls ASCII tree output formatting.
@@ -1463,11 +1589,13 @@ func RenderCard(node any, opts TableOptions) string {
 	}
 
 	th := ui.CurrentTheme()
+	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
 	fmtHints := mergedFormatterHints(opts)
 	bordered := !opts.Borderless
+	summary := effectiveSummaryFooter(opts)
 
 	if isStringKeyMapNode(node) {
-		return ui.RenderDetailCard(node, opts.Schema, ui.StaticCardOptions{
+		card := ui.RenderDetailCard(node, opts.Schema, ui.StaticCardOptions{
 			Width:       termWidth,
 			NoColor:     opts.NoColor,
 			Bordered:    bordered,
@@ -1476,12 +1604,13 @@ func RenderCard(node any, opts TableOptions) string {
 			Theme:       &th,
 			ColumnHints: fmtHints,
 		})
+		return appendTableSummaryFooter(card, node, summary, termWidth, opts.NoColor, styles)
 	}
 
 	rv := reflect.ValueOf(node)
 	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
 		if rv.Len() == 0 {
-			return ""
+			return appendTableSummaryFooter("", node, summary, termWidth, opts.NoColor, styles)
 		}
 		cards := make([]string, 0, rv.Len())
 		for i := range rv.Len() {
@@ -1507,9 +1636,10 @@ func RenderCard(node any, opts TableOptions) string {
 			}
 		}
 		if len(cards) == 0 {
-			return ""
+			return appendTableSummaryFooter("", node, summary, termWidth, opts.NoColor, styles)
 		}
-		return strings.Join(cards, "\n\n") + "\n"
+		out := strings.Join(cards, "\n\n") + "\n"
+		return appendTableSummaryFooter(out, node, summary, termWidth, opts.NoColor, styles)
 	}
 
 	return RenderTable(node, opts)
@@ -1535,6 +1665,10 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 	case FormatCard:
 		return RenderCard(node, opts)
 	case FormatList:
+		explicitOrder := opts.ColumnOrder
+		explicitSelect := opts.SelectColumns
+		groupBy := effectiveGroupBy(opts)
+		keepGroupCol := groupBy != "" && (slices.Contains(explicitSelect, groupBy) || slices.Contains(explicitOrder, groupBy))
 		if opts.Schema != nil {
 			order, hidden := DeriveTableOptionsFromSchema(opts.Schema)
 			if len(opts.ColumnOrder) == 0 && len(opts.SelectColumns) == 0 && len(order) > 0 {
@@ -1555,6 +1689,11 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 			RequiredColumns: opts.RequiredColumns,
 			ColumnHints:     mergedFormatterHints(opts),
 			OmitEmpty:       opts.OmitEmpty,
+			GroupByField:    groupBy,
+			KeepGroupColumn: keepGroupCol,
+			ExplicitKeepSet: true,
+			SummaryFooter:   effectiveSummaryFooter(opts),
+			Width:           opts.Width,
 		}, styles)
 	case FormatYAML:
 		return renderYAML(node)
@@ -1587,12 +1726,13 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 		if len(fmtHints) > 0 {
 			styles.ColumnHints = fmtHints
 		}
-		return formatter.FormatAsGraphWith(node, formatter.GraphOptions{
+		graphOut := formatter.FormatAsGraphWith(node, formatter.GraphOptions{
 			Width:       width,
 			NoColor:     opts.NoColor,
 			Config:      graphCfg,
 			ColumnHints: fmtHints,
 		}, styles)
+		return appendTableSummaryFooter(graphOut, node, effectiveSummaryFooter(opts), width, opts.NoColor, styles)
 	case FormatAuto:
 		if unwrapped, _, isNil, isStringer := unwrapAutoValue(node); !isNil && !isStringer {
 			node = unwrapped
@@ -1604,7 +1744,16 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 			return RenderCard(node, opts)
 		}
 		if plain, ok := renderAutoPlainText(node); ok {
-			return plain
+			summary := effectiveSummaryFooter(opts)
+			if strings.TrimSpace(summary) == "" {
+				return plain
+			}
+			width := opts.Width
+			if width <= 0 {
+				width, _ = DetectTerminalSize()
+			}
+			styles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
+			return appendTableSummaryFooter(plain, node, summary, width, opts.NoColor, styles)
 		}
 		if isStringKeyMapNode(node) && (opts.Schema == nil || (opts.Schema.Detail == nil && opts.Schema.Graph == nil)) {
 			effectiveOrder := opts.ColumnOrder
@@ -1628,11 +1777,13 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 				if origID, ok := formatter.ActiveContainerIdentity(node); ok {
 					rootIDs = append(rootIDs, origID)
 				}
-				return formatter.FormatAsTreeWithRootIdentities(projected, TreeOptions{
+				treeOut := formatter.FormatAsTreeWithRootIdentities(projected, TreeOptions{
 					OmitEmpty:   opts.OmitEmpty,
 					ArrayStyle:  opts.ArrayStyle,
 					ColumnOrder: effectiveOrder,
 				}, rootIDs...)
+				styles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
+				return appendTableSummaryFooter(treeOut, node, effectiveSummaryFooter(opts), opts.Width, opts.NoColor, styles)
 			}
 		}
 		if opts.HeaderCase == "" {

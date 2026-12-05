@@ -17,6 +17,11 @@ type ListOptions struct {
 	RequiredColumns []string              // explicit required fields preserved under OmitEmpty even without ColumnHints
 	ColumnHints     map[string]ColumnHint // optional per-field display/semantic formatting hints
 	OmitEmpty       bool                  // omit nil, "", empty map, and empty slice/array fields
+	GroupByField    string                // optional field name to partition homogeneous object arrays into sections
+	KeepGroupColumn bool                  // preserve GroupByField inside each grouped item
+	ExplicitKeepSet bool                  // true when caller explicitly resolved KeepGroupColumn (ignoring derived ColumnOrder/SelectColumns)
+	SummaryFooter   string                // optional summary line appended beneath map or object-list output
+	Width           int                   // optional width constraint for group headers and summary footer
 }
 
 // FormatAsList renders data in a vertical list format.
@@ -41,31 +46,47 @@ func FormatAsListWith(node interface{}, opts ListOptions, styles RenderStyles) s
 		opts.ColumnOrder = opts.SelectColumns
 	}
 	var b strings.Builder
+	appendFooter := false
 
 	switch v := node.(type) {
 	case []interface{}:
-		b.WriteString(formatArrayAsList(v, opts, styles))
+		out, isObjList := formatArrayAsListDetailed(v, opts, styles)
+		b.WriteString(out)
+		appendFooter = isObjList
 	case map[string]interface{}:
 		b.WriteString(formatMapAsListWithOptions(v, "", opts, styles))
+		appendFooter = true
 	default:
 		if node != nil {
 			rv := reflect.ValueOf(node)
 			switch rv.Kind() { //nolint:exhaustive // only slice/array and string-keyed map have list representations
 			case reflect.Slice, reflect.Array:
+				if rv.Len() == 0 {
+					if IsObjectContainerElementType(rv.Type().Elem()) && strings.TrimSpace(opts.SummaryFooter) != "" {
+						return AppendSummaryFooter("", opts.SummaryFooter, false, opts.Width, opts.NoColor, styles)
+					}
+					return ""
+				}
 				arr := make([]any, rv.Len())
 				for i := range rv.Len() {
 					arr[i] = rv.Index(i).Interface()
 				}
-				b.WriteString(formatArrayAsList(arr, opts, styles))
-				return b.String()
+				out, isObjList := formatArrayAsListDetailed(arr, opts, styles)
+				if isObjList && strings.TrimSpace(opts.SummaryFooter) != "" {
+					return AppendSummaryFooter(out, opts.SummaryFooter, false, opts.Width, opts.NoColor, styles)
+				}
+				return out
 			case reflect.Map:
 				if rv.Type().Key().Kind() == reflect.String {
 					m := make(map[string]any, rv.Len())
 					for _, k := range rv.MapKeys() {
 						m[k.String()] = rv.MapIndex(k).Interface()
 					}
-					b.WriteString(formatMapAsListWithOptions(m, "", opts, styles))
-					return b.String()
+					out := formatMapAsListWithOptions(m, "", opts, styles)
+					if strings.TrimSpace(opts.SummaryFooter) != "" {
+						return AppendSummaryFooter(out, opts.SummaryFooter, false, opts.Width, opts.NoColor, styles)
+					}
+					return out
 				}
 			}
 		}
@@ -84,12 +105,16 @@ func FormatAsListWith(node interface{}, opts ListOptions, styles RenderStyles) s
 		b.WriteString("\n")
 	}
 
-	return b.String()
+	out := b.String()
+	if appendFooter && strings.TrimSpace(opts.SummaryFooter) != "" {
+		out = AppendSummaryFooter(out, opts.SummaryFooter, false, opts.Width, opts.NoColor, styles)
+	}
+	return out
 }
 
-func formatArrayAsList(arr []interface{}, opts ListOptions, styles RenderStyles) string {
+func formatArrayAsListDetailed(arr []interface{}, opts ListOptions, styles RenderStyles) (string, bool) {
 	if len(arr) == 0 {
-		return ""
+		return "", true
 	}
 
 	var b strings.Builder
@@ -110,6 +135,73 @@ func formatArrayAsList(arr []interface{}, opts ListOptions, styles RenderStyles)
 	}
 
 	if isHomogeneousObjects {
+		if groups, grouped := PartitionObjectGroups(arr, opts.GroupByField); grouped {
+			groupField := strings.TrimSpace(opts.GroupByField)
+			keepGroupCol := opts.KeepGroupColumn
+			if !opts.ExplicitKeepSet {
+				keepGroupCol = keepGroupCol ||
+					slices.Contains(opts.SelectColumns, groupField) ||
+					slices.Contains(opts.ColumnOrder, groupField)
+			}
+			itemOpts := opts
+			if !keepGroupCol && !slices.Contains(itemOpts.HiddenColumns, groupField) {
+				itemOpts.HiddenColumns = append(slices.Clone(itemOpts.HiddenColumns), groupField)
+			}
+
+			emittedGroups := 0
+			displayIdx := 0
+			for _, grp := range groups {
+				var groupBuf strings.Builder
+				emittedInGroup := 0
+				for _, origIdx := range grp.Indices {
+					elem := arr[origIdx]
+					idxForHeader := displayIdx
+					if opts.ArrayStyle == "index" {
+						idxForHeader = origIdx
+					}
+					headerStr := FormatArrayIndex(idxForHeader, opts.ArrayStyle)
+					indent := "  "
+					if headerStr == "" {
+						indent = ""
+					}
+					var props string
+					if m, ok := toObjectMap(elem); ok {
+						props = formatMapAsListWithOptions(m, indent, itemOpts, styles)
+						if props == "" && !keepGroupCol {
+							props = formatMapAsListWithOptions(m, indent, opts, styles)
+						}
+					}
+					if opts.OmitEmpty && props == "" {
+						continue
+					}
+					displayIdx++
+					if emittedInGroup > 0 {
+						groupBuf.WriteString("\n")
+					}
+					emittedInGroup++
+					if headerStr != "" {
+						if !opts.NoColor {
+							headerStr = styles.Header.Render(headerStr)
+						}
+						groupBuf.WriteString(headerStr)
+						groupBuf.WriteString("\n")
+					}
+					groupBuf.WriteString(props)
+				}
+				if emittedInGroup == 0 {
+					continue
+				}
+				if emittedGroups > 0 {
+					b.WriteString("\n")
+				}
+				emittedGroups++
+				b.WriteString(RenderGroupHeader(grp.Label, opts.Width, opts.NoColor, styles))
+				b.WriteString("\n")
+				b.WriteString(groupBuf.String())
+			}
+			return b.String(), true
+		}
+
 		// Array of objects: show each with index header and indented properties
 		emitted := 0
 		for i, elem := range arr {
@@ -140,15 +232,16 @@ func formatArrayAsList(arr []interface{}, opts ListOptions, styles RenderStyles)
 			}
 			b.WriteString(props)
 		}
-	} else {
-		// Array of scalars or mixed types: print each on its own line (same as table)
-		for _, elem := range arr {
-			b.WriteString(StringifyPreserveNewlines(elem))
-			b.WriteString("\n")
-		}
+		return b.String(), true
 	}
 
-	return b.String()
+	// Array of scalars or mixed types: print each on its own line (same as table)
+	for _, elem := range arr {
+		b.WriteString(StringifyPreserveNewlines(elem))
+		b.WriteString("\n")
+	}
+
+	return b.String(), false
 }
 
 func formatMapAsListWithOptions(m map[string]interface{}, indent string, opts ListOptions, styles RenderStyles) string {

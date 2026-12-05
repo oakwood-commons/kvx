@@ -342,6 +342,9 @@ func configureModelFromConfig(m *ui.Model, cfg Config) {
 	if cfg.SplitRatio > 0 {
 		m.SplitLeftRatio = cfg.SplitRatio
 	}
+	if strings.TrimSpace(cfg.SummaryFooter) != "" {
+		m.SummaryFooter = cfg.SummaryFooter
+	}
 }
 
 func applyColumnHintsToModel(m *ui.Model, cfg Config) {

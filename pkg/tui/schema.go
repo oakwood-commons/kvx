@@ -23,6 +23,11 @@ type ColumnHint struct {
 	// 0 means no cap (use natural width).
 	MaxWidth int
 
+	// HardMaxWidth prevents surplus-width reclamation from expanding this column
+	// beyond MaxWidth when Flex columns leave unused horizontal space. Set
+	// automatically when x-kvx-maxWidth is explicitly specified in JSON Schema.
+	HardMaxWidth bool
+
 	// Priority controls column importance during width allocation and default ordering.
 	// Higher values = more important; columns with higher priority resist
 	// shrinking when the table exceeds available width.
@@ -109,8 +114,8 @@ func ParseSchema(schemaJSON []byte) (map[string]ColumnHint, error) {
 // ParseSchemaWithDisplay extracts both [ColumnHint] values and an optional
 // [DisplaySchema] from a JSON Schema document. The display schema is derived
 // from x-kvx-* vendor extension keys (e.g., x-kvx-list, x-kvx-detail,
-// x-kvx-graph, x-kvx-status, x-kvx-diff, x-kvx-form, x-kvx-icon,
-// x-kvx-collectionTitle).
+// x-kvx-graph, x-kvx-status, x-kvx-diff, x-kvx-form, x-kvx-groupBy,
+// x-kvx-summaryFooter, x-kvx-icon, x-kvx-collectionTitle).
 //
 // When no x-kvx-* extensions are present, the returned *DisplaySchema is nil.
 // This function is a superset of [ParseSchema].
@@ -399,6 +404,7 @@ func parseSchemaObject(raw map[string]any) (map[string]ColumnHint, error) { //no
 		}
 		if mw, ok := toInt(propMap["x-kvx-maxWidth"]); ok && mw > 0 {
 			hint.MaxWidth = mw
+			hint.HardMaxWidth = true
 		}
 		if vis, ok := propMap["x-kvx-visible"].(bool); ok {
 			hint.Hidden = !vis

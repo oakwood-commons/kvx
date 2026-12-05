@@ -226,6 +226,7 @@ func (m *Model) copySplitConfigTo(dst *Model) {
 		return
 	}
 	dst.DisplaySchema = m.DisplaySchema
+	dst.SummaryFooter = m.SummaryFooter
 	dst.ShowRawView = m.ShowRawView
 	dst.PreRawViewMode = m.PreRawViewMode
 	dst.AllowDecode = m.AllowDecode
@@ -303,6 +304,9 @@ func (m *Model) splitPreviewViewportHeight() int {
 		infoMsg = "✓ decoded"
 	} else if hint := m.decodeHintForSelectedRow(); hint != "" {
 		infoMsg = hint
+	}
+	if infoMsg == "" {
+		infoMsg = m.effectiveSummaryFooter()
 	}
 	metrics := computePanelLayoutMetrics(PanelLayoutState{
 		WinWidth:       m.WinWidth,

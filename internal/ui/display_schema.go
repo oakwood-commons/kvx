@@ -1,6 +1,10 @@
 package ui
 
-import "github.com/oakwood-commons/kvx/internal/formatter"
+import (
+	"strings"
+
+	"github.com/oakwood-commons/kvx/internal/formatter"
+)
 
 // DisplaySchema controls how the interactive TUI renders arrays of objects.
 // When present, arrays matching the schema render as a scrollable card list
@@ -16,6 +20,14 @@ type DisplaySchema struct {
 	// CollectionTitle is an optional heading shown above the list view
 	// (e.g., "Providers", "Services").
 	CollectionTitle string `json:"collectionTitle,omitempty"`
+
+	// GroupBy names the item property used to partition rows into labeled sections
+	// in table, list, auto, and interactive card-list views.
+	GroupBy string `json:"groupBy,omitempty" yaml:"groupBy,omitempty"`
+
+	// SummaryFooter is an optional one-line summary rendered below human output
+	// formats (auto, table, list, card) and in the TUI status/footer area.
+	SummaryFooter string `json:"summaryFooter,omitempty" yaml:"summaryFooter,omitempty"`
 
 	// List configures how an array of objects is rendered as a card list.
 	// When nil, the default KEY/VALUE table is used.
@@ -65,6 +77,9 @@ type ListDisplayConfig struct {
 
 	// SecondaryFields lists object keys shown as small metadata below the subtitle.
 	SecondaryFields []string `json:"secondaryFields,omitempty"`
+
+	// GroupBy names the item property used to group cards or rows under section headers.
+	GroupBy string `json:"groupBy,omitempty" yaml:"groupBy,omitempty"`
 
 	// ArrayStyle overrides the global --array-style for this list.
 	// Valid values: "index", "numbered", "bullet", "none".
@@ -449,6 +464,31 @@ func RedactFormSecrets(fc *FormDisplayConfig, values map[string]any) map[string]
 		}
 	}
 	return out
+}
+
+// EffectiveGroupBy returns the trimmed group-by field name configured on ds
+// (preferring top-level GroupBy, falling back to List.GroupBy).
+func (ds *DisplaySchema) EffectiveGroupBy() string {
+	if ds == nil {
+		return ""
+	}
+	if g := strings.TrimSpace(ds.GroupBy); g != "" {
+		return g
+	}
+	if ds.List != nil {
+		return strings.TrimSpace(ds.List.GroupBy)
+	}
+	return ""
+}
+
+// HasCustomView reports whether ds defines an interactive schema view (list,
+// detail, status, diff, graph, or form) rather than only non-view metadata
+// such as GroupBy or SummaryFooter.
+func (ds *DisplaySchema) HasCustomView() bool {
+	if ds == nil {
+		return false
+	}
+	return ds.List != nil || ds.Detail != nil || ds.Status != nil || ds.Diff != nil || ds.Graph != nil || ds.Form != nil
 }
 
 // MergeDisplaySchemaColumnHints returns a shallow copy of ds with explicit

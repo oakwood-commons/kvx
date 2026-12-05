@@ -38,11 +38,12 @@ func renderCardCLI(node any, ds *tui.DisplaySchema, tableOpts formatter.TableFor
 	}
 	dsMerged := ui.MergeDisplaySchemaColumnHints(ds, tableOpts.ColumnHints)
 	out := tui.RenderCard(node, tui.TableOptions{
-		Width:      width,
-		NoColor:    noColor,
-		Borderless: false,
-		AppName:    appName,
-		Schema:     dsMerged,
+		Width:         width,
+		NoColor:       noColor,
+		Borderless:    false,
+		AppName:       appName,
+		Schema:        dsMerged,
+		SummaryFooter: tableOpts.SummaryFooter,
 	})
 	if out != "" && !strings.HasSuffix(out, "\n") {
 		out += "\n"

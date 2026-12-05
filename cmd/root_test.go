@@ -2681,3 +2681,141 @@ func TestCLI_CardOutputAutoAndSparseSemanticTable(t *testing.T) {
 		assert.Equal(t, "", emptyAutoOut)
 	})
 }
+
+func TestCLI_GroupedTableListCardAutoAndStructuredIsolation(t *testing.T) {
+	dir := t.TempDir()
+	schemaPath := filepath.Join(dir, "checks_schema.json")
+	dataPath := filepath.Join(dir, "checks.json")
+
+	schemaDoc := `{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "x-kvx-collectionTitle": "Doctor Checks",
+  "x-kvx-groupBy": "category",
+  "x-kvx-summaryFooter": "2 passed, 1 warning, 0 failed (31ms)",
+  "x-kvx-list": {
+    "titleField": "check",
+    "subtitleField": "message",
+    "badgeFields": ["status"]
+  },
+  "x-kvx-detail": {
+    "titleField": "check",
+    "sections": [
+      {"fields": ["category", "status"], "layout": "inline"},
+      {"title": "Details", "fields": ["message"], "layout": "paragraph"}
+    ]
+  },
+  "items": {
+    "type": "object",
+    "required": ["check", "status"],
+    "properties": {
+      "category": {"type": "string"},
+      "check": {"type": "string", "maxLength": 12},
+      "status": {"type": "string", "x-kvx-format": "status"},
+      "message": {"type": "string"}
+    }
+  }
+}`
+	dataDoc := `[
+  {"category": "CLI", "check": "binary-on-path", "status": "pass", "message": "installed"},
+  {"category": "Auth", "check": "session-token", "status": "warning", "message": "expires soon"},
+  {"category": "CLI", "check": "version-check", "status": "pass", "message": "up to date"}
+]`
+	require.NoError(t, os.WriteFile(schemaPath, []byte(schemaDoc), 0o600))
+	require.NoError(t, os.WriteFile(dataPath, []byte(dataDoc), 0o600))
+
+	for _, mode := range []string{"table", "auto", "list", "card"} {
+		out := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "96", "-o", mode})
+		assert.Contains(t, out, "2 passed, 1 warning, 0 failed (31ms)", "mode=%s should render SummaryFooter", mode)
+		if mode != "card" {
+			assert.Contains(t, out, "── CLI ", "mode=%s should render CLI group header", mode)
+			assert.Contains(t, out, "── Auth ", "mode=%s should render Auth group header", mode)
+		}
+	}
+
+	// Explicit --column-order including category preserves the category column in grouped tables,
+	// whereas default -o list hides category even if referenced in schema list fields.
+	defaultListOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "96", "-o", "list"})
+	assert.NotContains(t, defaultListOut, "category: ")
+	keptOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "96", "-o", "table", "--column-order", "category,check,status"})
+	assert.Contains(t, keptOut, "category")
+	assert.Contains(t, keptOut, "── CLI ")
+
+	// Structured serialization formats must never be polluted by SummaryFooter or group headers.
+	jsonOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "-o", "json"})
+	var parsedJSON []map[string]any
+	require.NoError(t, json.Unmarshal([]byte(jsonOut), &parsedJSON))
+	assert.Len(t, parsedJSON, 3)
+	assert.NotContains(t, jsonOut, "2 passed, 1 warning")
+
+	yamlOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "-o", "yaml"})
+	var parsedYAML []map[string]any
+	require.NoError(t, yaml.Unmarshal([]byte(yamlOut), &parsedYAML))
+	assert.Len(t, parsedYAML, 3)
+	assert.NotContains(t, yamlOut, "2 passed, 1 warning")
+
+	for _, fmtName := range []string{"csv", "toml"} {
+		rawOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "-o", fmtName})
+		assert.NotContains(t, rawOut, "2 passed, 1 warning", "format %s must not contain SummaryFooter", fmtName)
+		assert.NotContains(t, rawOut, "── CLI", "format %s must not contain group headers", fmtName)
+	}
+
+	// Scalar plain-text extraction via -e must never append SummaryFooter (including -o graph fallback).
+	scalarOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "-e", "_[0].check"})
+	assert.Equal(t, "binary-on-path\n", scalarOut)
+	scalarGraphOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "-e", "_[0].check", "-o", "graph"})
+	assert.Equal(t, "binary-on-path\n", scalarGraphOut)
+	scalarArrGraphOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "-e", "_.map(x, x.check)", "-o", "graph"})
+	assert.NotContains(t, scalarArrGraphOut, "2 passed, 1 warning")
+
+	// Schemas with x-kvx-status or x-kvx-form retain SummaryFooter in non-interactive auto and table modes.
+	statusSchemaPath := filepath.Join(dir, "status-schema.json")
+	statusDataPath := filepath.Join(dir, "status-data.json")
+	require.NoError(t, os.WriteFile(statusSchemaPath, []byte(`{
+		"type": "object",
+		"x-kvx-summaryFooter": "Session verified across all regions",
+		"x-kvx-status": {
+			"titleField": "title",
+			"messageField": "msg"
+		}
+	}`), 0o600))
+	require.NoError(t, os.WriteFile(statusDataPath, []byte(`{"title": "Authenticated", "msg": "Ready"}`), 0o600))
+	for _, mode := range []string{"auto", "table"} {
+		stOut := runCLI(t, []string{"kvx", statusDataPath, "--schema", statusSchemaPath, "--no-color", "--width", "24", "-o", mode})
+		assert.Contains(t, stOut, "Authenticated")
+		assert.Contains(t, stOut, "Session verified across\nall regions")
+	}
+
+	formSchemaPath := filepath.Join(dir, "form-schema.json")
+	formDataPath := filepath.Join(dir, "form-data.json")
+	require.NoError(t, os.WriteFile(formSchemaPath, []byte(`{
+		"type": "object",
+		"x-kvx-summaryFooter": "Defaults preloaded from profile",
+		"x-kvx-form": {
+			"title": "Deploy",
+			"target": "app deploy"
+		},
+		"properties": {
+			"env": {"type": "string", "title": "Environment"}
+		}
+	}`), 0o600))
+	require.NoError(t, os.WriteFile(formDataPath, []byte(`{"env": "prod"}`), 0o600))
+	for _, mode := range []string{"auto", "table"} {
+		fmOut := runCLI(t, []string{"kvx", formDataPath, "--schema", formSchemaPath, "--no-color", "--width", "24", "-o", mode})
+		assert.Contains(t, fmOut, "Deploy")
+		assert.Contains(t, fmOut, "Defaults preloaded from\nprofile")
+	}
+
+	// Interactive snapshot with -w CEL filter and key simulation preserves grouped list dividers and SummaryFooter.
+	snapOut := runCLI(t, []string{
+		"kvx", dataPath,
+		"--schema", schemaPath,
+		"--no-color", "--width", "90", "--height", "22",
+		"-w", `_.status == "pass"`,
+		"--snapshot", "--press", "<Down>",
+	})
+	assert.Contains(t, snapOut, "── CLI (2)")
+	assert.NotContains(t, snapOut, "── Auth")
+	assert.Contains(t, snapOut, "list: 2/2")
+	assert.Contains(t, snapOut, "2 passed, 1 warning, 0 failed (31ms)")
+}

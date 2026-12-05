@@ -33,7 +33,20 @@ type TableFormatOptions struct {
 	// ColumnHints provides per-column display hints derived from a JSON Schema.
 	// Keys are the original JSON field names.
 	ColumnHints map[string]ColumnHint
+
+	// GroupByField partitions rows into sections by this field name, preserving
+	// first-seen group order and hiding the redundant column unless KeepGroupColumn is true.
+	GroupByField string
+
+	// KeepGroupColumn preserves GroupByField as a visible column inside grouped tables.
+	KeepGroupColumn bool
+
+	// SummaryFooter is an optional summary line rendered beneath human output modes.
+	SummaryFooter string
 }
+
+// TableOptions aliases TableFormatOptions for callers referencing formatter.TableOptions.
+type TableOptions = TableFormatOptions
 
 // DefaultTableFormatOptions returns sensible defaults for table formatting.
 func DefaultTableFormatOptions() TableFormatOptions {
@@ -287,6 +300,35 @@ func CalculateNaturalColumnarWidthWithHints(columns []string, rows [][]string, s
 	return totalWidth
 }
 
+// CalculateNaturalGroupedColumnarWidthWithHints calculates the natural width of a
+// columnar table while accounting for auto-hidden GroupByField and group header widths.
+func CalculateNaturalGroupedColumnarWidthWithHints(
+	columns []string,
+	rows [][]string,
+	showRowNum bool,
+	numRows int,
+	hints map[string]ColumnHint,
+	hiddenColumns []string,
+	groupByField string,
+	keepGroupColumn bool,
+) int {
+	groups, grouped := PartitionColumnarGroups(columns, rows, groupByField)
+	effHidden := hiddenColumns
+	if grouped && ShouldAutoHideGroupColumn(columns, groupByField, hiddenColumns, hints, keepGroupColumn) {
+		effHidden = append(slices.Clone(hiddenColumns), strings.TrimSpace(groupByField))
+	}
+	baseWidth := CalculateNaturalColumnarWidthWithHints(columns, rows, showRowNum, numRows, hints, effHidden)
+	if !grouped {
+		return baseWidth
+	}
+	for _, g := range groups {
+		if gw := lipgloss.Width(g.Label) + 4; gw > baseWidth {
+			baseWidth = gw
+		}
+	}
+	return baseWidth
+}
+
 // ColumnarOptions configures columnar table rendering.
 type ColumnarOptions struct {
 	// NoColor disables color output
@@ -315,6 +357,17 @@ type ColumnarOptions struct {
 	// HeaderCase controls how column headers without an explicit DisplayName are
 	// formatted: "raw" (default), "title", "upper", or "lower".
 	HeaderCase string
+
+	// GroupByField partitions rows into labeled sections by this field name,
+	// preserving first-seen group order and sharing column widths across all groups.
+	GroupByField string
+
+	// KeepGroupColumn keeps GroupByField visible inside grouped tables even when
+	// not listed in ColumnOrder.
+	KeepGroupColumn bool
+
+	// SummaryFooter is an optional summary line appended beneath the rendered table.
+	SummaryFooter string
 }
 
 // RenderColumnarTable renders data as a multi-column table with field names as headers.
@@ -339,8 +392,17 @@ func RenderColumnarTableWith(columns []string, rows [][]string, opts ColumnarOpt
 		columns, rows = reorderColumnarData(columns, rows, opts.ColumnOrder)
 	}
 
+	groups, grouped := PartitionColumnarGroups(columns, rows, opts.GroupByField)
+	effectiveHidden := opts.HiddenColumns
+	if grouped {
+		keepGroupCol := opts.KeepGroupColumn || slices.Contains(opts.ColumnOrder, strings.TrimSpace(opts.GroupByField))
+		if ShouldAutoHideGroupColumn(columns, opts.GroupByField, effectiveHidden, opts.ColumnHints, keepGroupCol) {
+			effectiveHidden = append(slices.Clone(effectiveHidden), strings.TrimSpace(opts.GroupByField))
+		}
+	}
+
 	// Filter hidden columns
-	visibleCols, rawVisibleRows := filterColumns(columns, rows, opts.HiddenColumns)
+	visibleCols, rawVisibleRows := filterColumns(columns, rows, effectiveHidden)
 	if len(visibleCols) == 0 {
 		return ""
 	}
@@ -421,16 +483,55 @@ func RenderColumnarTableWith(columns []string, rows [][]string, opts ColumnarOpt
 	b.WriteString(separator + "\n")
 
 	// Render data rows
-	for i, row := range visibleRows {
-		var rawRow []string
-		if i < len(rawVisibleRows) {
-			rawRow = rawVisibleRows[i]
+	if grouped {
+		headerBound := totalHeaderWidth
+		for _, grp := range groups {
+			if gw := lipgloss.Width(grp.Label) + 4; gw > headerBound {
+				headerBound = gw
+			}
 		}
-		rowStr := renderDataRow(i, row, rawRow, colWidths, sepWidth, rowNumWidth, opts.RowNumberStyle, opts.NoColor, colAligns, resolvedHints, styles)
-		b.WriteString(rowStr + "\n")
+		if totalWidth > 0 && headerBound > totalWidth {
+			headerBound = totalWidth
+		}
+		displayNum := 0
+		for gIdx, grp := range groups {
+			if gIdx > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(RenderGroupHeader(grp.Label, headerBound, opts.NoColor, styles) + "\n")
+			for _, origIdx := range grp.Indices {
+				if origIdx < 0 || origIdx >= len(visibleRows) {
+					continue
+				}
+				var rawRow []string
+				if origIdx < len(rawVisibleRows) {
+					rawRow = rawVisibleRows[origIdx]
+				}
+				rowNumIdx := displayNum
+				if opts.RowNumberStyle == "index" {
+					rowNumIdx = origIdx
+				}
+				displayNum++
+				rowStr := renderDataRow(rowNumIdx, visibleRows[origIdx], rawRow, colWidths, sepWidth, rowNumWidth, opts.RowNumberStyle, opts.NoColor, colAligns, resolvedHints, styles)
+				b.WriteString(rowStr + "\n")
+			}
+		}
+	} else {
+		for i, row := range visibleRows {
+			var rawRow []string
+			if i < len(rawVisibleRows) {
+				rawRow = rawVisibleRows[i]
+			}
+			rowStr := renderDataRow(i, row, rawRow, colWidths, sepWidth, rowNumWidth, opts.RowNumberStyle, opts.NoColor, colAligns, resolvedHints, styles)
+			b.WriteString(rowStr + "\n")
+		}
 	}
 
-	return b.String()
+	out := b.String()
+	if strings.TrimSpace(opts.SummaryFooter) != "" {
+		out = AppendSummaryFooter(out, opts.SummaryFooter, false, totalWidth, opts.NoColor, styles)
+	}
+	return out
 }
 
 func filterColumns(columns []string, rows [][]string, hidden []string) ([]string, [][]string) {
@@ -475,9 +576,9 @@ func calculateColumnWidths(columns []string, rows [][]string, availableWidth int
 	}
 
 	const sepWidth = 2
-	widths := make([]int, numCols)
+	naturalWidths := make([]int, numCols)
 	for i, col := range columns {
-		widths[i] = lipgloss.Width(col)
+		naturalWidths[i] = lipgloss.Width(col)
 	}
 
 	// Expand to fit data
@@ -485,12 +586,14 @@ func calculateColumnWidths(columns []string, rows [][]string, availableWidth int
 		for i, val := range row {
 			if i < numCols {
 				w := lipgloss.Width(val)
-				if w > widths[i] {
-					widths[i] = w
+				if w > naturalWidths[i] {
+					naturalWidths[i] = w
 				}
 			}
 		}
 	}
+
+	widths := slices.Clone(naturalWidths)
 
 	// Apply MaxWidth caps from hints before any shrinking
 	for i := range columns {
@@ -538,9 +641,12 @@ func calculateColumnWidths(columns []string, rows [][]string, availableWidth int
 		}
 	}
 
-	// Distribute surplus space to flex columns.
+	// Distribute surplus space: expand flex columns to their natural content
+	// width first, then reclaim leftover unused width for MaxWidth-clipped
+	// columns in descending Priority order before padding trailing blank space
+	// onto flex columns.
 	if surplus := usableWidth - totalUsed(widths); surplus > 0 && len(flexIdxs) > 0 {
-		distributeSurplus(widths, flexIdxs, surplus)
+		distributeSurplusWithReclaim(widths, naturalWidths, flexIdxs, hints, surplus)
 	}
 
 	return widths
@@ -553,6 +659,98 @@ func totalUsed(widths []int) int {
 		t += w
 	}
 	return t
+}
+
+// distributeSurplusWithReclaim allocates surplus horizontal width in three stages:
+//  1. Expand flex columns up to their natural content width so flex text fits.
+//  2. Reclaim remaining unused width for non-flex columns clipped below their
+//     natural width (such as MaxWidth-capped columns) in descending Priority order.
+//  3. Pad any remaining blank space evenly across flex columns.
+func distributeSurplusWithReclaim(widths, naturalWidths []int, flexIdxs []int, hints []ColumnHint, surplus int) {
+	if len(flexIdxs) == 0 || surplus <= 0 {
+		return
+	}
+	remaining := surplus
+
+	// Stage 1: satisfy flex columns up to their natural content width.
+	for remaining > 0 {
+		needCount := 0
+		for _, idx := range flexIdxs {
+			if idx < len(naturalWidths) && widths[idx] < naturalWidths[idx] {
+				needCount++
+			}
+		}
+		if needCount == 0 {
+			break
+		}
+		share := max(remaining/needCount, 1)
+		for _, idx := range flexIdxs {
+			if remaining <= 0 {
+				break
+			}
+			if idx >= len(naturalWidths) || widths[idx] >= naturalWidths[idx] {
+				continue
+			}
+			need := naturalWidths[idx] - widths[idx]
+			add := min(share, need, remaining)
+			widths[idx] += add
+			remaining -= add
+		}
+	}
+
+	// Stage 2: reclaim leftover width for clipped columns in descending Priority order.
+	if remaining > 0 {
+		flexSet := make(map[int]bool, len(flexIdxs))
+		for _, idx := range flexIdxs {
+			flexSet[idx] = true
+		}
+		type reclaimCandidate struct {
+			idx      int
+			priority int
+			deficit  int
+		}
+		var clipped []reclaimCandidate
+		for i := range widths {
+			if flexSet[i] || i >= len(naturalWidths) {
+				continue
+			}
+			targetWidth := naturalWidths[i]
+			if i < len(hints) && hints[i].HardMaxWidth && hints[i].MaxWidth > 0 && hints[i].MaxWidth < targetWidth {
+				targetWidth = hints[i].MaxWidth
+			}
+			if widths[i] >= targetWidth {
+				continue
+			}
+			pri := 0
+			if i < len(hints) {
+				pri = hints[i].Priority
+			}
+			clipped = append(clipped, reclaimCandidate{
+				idx:      i,
+				priority: pri,
+				deficit:  targetWidth - widths[i],
+			})
+		}
+		sort.SliceStable(clipped, func(a, b int) bool {
+			if clipped[a].priority != clipped[b].priority {
+				return clipped[a].priority > clipped[b].priority
+			}
+			return clipped[a].idx < clipped[b].idx
+		})
+		for _, rc := range clipped {
+			if remaining <= 0 {
+				break
+			}
+			add := min(rc.deficit, remaining)
+			widths[rc.idx] += add
+			remaining -= add
+		}
+	}
+
+	// Stage 3: pad remaining trailing blank space onto flex columns.
+	if remaining > 0 {
+		distributeSurplus(widths, flexIdxs, remaining)
+	}
 }
 
 // distributeSurplus distributes extra space evenly among flex columns.

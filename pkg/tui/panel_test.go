@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/oakwood-commons/kvx/internal/ui"
 	"github.com/oakwood-commons/kvx/pkg/core"
@@ -2131,4 +2132,308 @@ func TestRenderTable_AllRequiredSchemaProtectsEveryColumn(t *testing.T) {
 	assert.Contains(t, out, "alpha")
 	assert.Contains(t, out, "beta")
 	assert.Contains(t, out, "gamma")
+}
+
+func TestGroupedTableAndSummaryFooter_OutputModesAndSnapshots(t *testing.T) {
+	schemaJSON := []byte(`{
+		"$schema": "https://json-schema.org/draft/2020-12/schema",
+		"type": "array",
+		"x-kvx-collectionTitle": "Diagnostics",
+		"x-kvx-groupBy": "category",
+		"x-kvx-summaryFooter": "3 passed, 1 warning, 0 failed (84ms)",
+		"x-kvx-list": {
+			"titleField": "check",
+			"subtitleField": "message",
+			"badgeFields": ["status"]
+		},
+		"x-kvx-detail": {
+			"titleField": "check",
+			"sections": [
+				{"fields": ["category", "status"], "layout": "inline"},
+				{"title": "Result", "fields": ["message"], "layout": "paragraph"}
+			]
+		},
+		"items": {
+			"type": "object",
+			"required": ["check", "status"],
+			"properties": {
+				"category": {"type": "string"},
+				"check": {"type": "string", "maxLength": 14},
+				"status": {"type": "string", "x-kvx-format": "status"},
+				"message": {"type": "string"}
+			}
+		}
+	}`)
+
+	hints, ds, err := ParseSchemaWithDisplay(schemaJSON)
+	require.NoError(t, err)
+	require.NotNil(t, ds)
+
+	checks := []any{
+		map[string]any{"category": "CLI", "check": "binary-path-verification", "status": "pass", "message": "found on PATH"},
+		map[string]any{"category": "Auth", "check": "oidc-token", "status": "warning", "message": "expires in 15m"},
+		map[string]any{"category": "CLI", "check": "config-file", "status": "pass", "message": "loaded v1 config"},
+		map[string]any{"category": "Config", "check": "schema-lint", "status": "pass", "message": "0 schema warnings"},
+	}
+
+	t.Run("bordered and unbordered table align columns, reclaim MaxWidth, and append SummaryFooter", func(t *testing.T) {
+		bordered := Render(checks, FormatTable, TableOptions{
+			Bordered:    true,
+			NoColor:     true,
+			Width:       96,
+			Schema:      ds,
+			ColumnHints: hints,
+		})
+		assert.NotContains(t, bordered, "\x1b")
+		assert.Contains(t, bordered, "── CLI ")
+		assert.Contains(t, bordered, "── Auth ")
+		assert.Contains(t, bordered, "── Config ")
+		assert.Less(t, strings.Index(bordered, "── CLI "), strings.Index(bordered, "── Auth "))
+		assert.Less(t, strings.Index(bordered, "── Auth "), strings.Index(bordered, "── Config "))
+		// High-priority check column (maxLength: 14) reclaims unused flex width so "binary-path-verification" is unclipped.
+		assert.Contains(t, bordered, "binary-path-verification")
+		assert.True(t, strings.HasSuffix(bordered, "╯\n3 passed, 1 warning, 0 failed (84ms)\n"))
+
+		unbordered := RenderTable(checks, TableOptions{
+			Bordered:      false,
+			NoColor:       true,
+			Width:         96,
+			GroupByField:  "category",
+			SummaryFooter: "Custom override footer",
+			ColumnHints:   hints,
+		})
+		assert.Contains(t, unbordered, "── CLI ")
+		assert.True(t, strings.HasSuffix(unbordered, "\n\nCustom override footer\n"))
+		assert.NotContains(t, strings.Split(unbordered, "\n")[0], "category")
+	})
+
+	t.Run("list, card, and narrow auto fallback render groups and SummaryFooter", func(t *testing.T) {
+		listOut := Render(checks, FormatList, TableOptions{
+			NoColor:     true,
+			Width:       70,
+			Schema:      ds,
+			ColumnHints: hints,
+		})
+		assert.Contains(t, listOut, "── CLI ")
+		assert.Contains(t, listOut, "── Auth ")
+		assert.True(t, strings.HasSuffix(listOut, "\n\n3 passed, 1 warning, 0 failed (84ms)\n"))
+
+		narrowAuto := Render(checks, FormatAuto, TableOptions{
+			NoColor:     true,
+			Width:       22,
+			Schema:      ds,
+			ColumnHints: hints,
+		})
+		assert.Contains(t, narrowAuto, "── CLI ")
+		assert.Contains(t, narrowAuto, "3 passed, 1 warning")
+		assert.Contains(t, narrowAuto, "failed (84ms)")
+
+		cardOut := Render(checks[0], FormatCard, TableOptions{
+			NoColor:     true,
+			Width:       72,
+			Schema:      ds,
+			ColumnHints: hints,
+			FooterHint:  "Press -i to explore",
+		})
+		assert.Contains(t, cardOut, "Press -i to explore")
+		assert.True(t, strings.HasSuffix(cardOut, "╯\n3 passed, 1 warning, 0 failed (84ms)\n"))
+
+		// Direct RenderList with ListOptions (auto-hiding groupBy vs explicit SelectColumns keep).
+		directList := RenderList(checks, ListOptions{
+			NoColor:       true,
+			GroupByField:  "category",
+			SummaryFooter: "Direct list footer",
+			Width:         70,
+		})
+		assert.Contains(t, directList, "── CLI ")
+		assert.NotContains(t, directList, "category: ")
+		assert.True(t, strings.HasSuffix(directList, "\n\nDirect list footer\n"))
+
+		directListKept := RenderList(checks, ListOptions{
+			NoColor:       true,
+			GroupByField:  "category",
+			SelectColumns: []string{"category", "check"},
+			Width:         70,
+		})
+		assert.Contains(t, directListKept, "category: CLI")
+
+		// Schema with groupBy also listed in x-kvx-list.secondaryFields still auto-hides category in FormatList,
+		// and narrow fallback preserves sparse items where only category is non-empty.
+		secSchema := &DisplaySchema{
+			Version: "v1",
+			GroupBy: "category",
+			List: &ListDisplayConfig{
+				TitleField:      "check",
+				SecondaryFields: []string{"category", "status"},
+			},
+		}
+		secListOut := Render(checks, FormatList, TableOptions{
+			NoColor: true,
+			Width:   70,
+			Schema:  secSchema,
+		})
+		assert.NotContains(t, secListOut, "category: ")
+
+		sparseNarrow := Render([]any{
+			map[string]any{"category": "CLI", "detail": ""},
+			map[string]any{"category": "Auth", "detail": "extremely-long-unreadable-detail-forcing-narrow-list-fallback"},
+		}, FormatTable, TableOptions{
+			NoColor:      true,
+			Width:        16,
+			GroupByField: "category",
+		})
+		assert.Contains(t, sparseNarrow, "── CLI")
+		assert.Contains(t, sparseNarrow, "── Auth")
+
+		// SummaryFooter also renders on 2-column map tables, nested-map FormatAuto trees, and FormatGraph.
+		mapTbl := RenderTable(map[string]any{"status": "healthy"}, TableOptions{
+			Bordered:      true,
+			NoColor:       true,
+			Width:         60,
+			SummaryFooter: "Map summary",
+		})
+		assert.True(t, strings.HasSuffix(mapTbl, "╯\nMap summary\n"))
+
+		nestedAuto := Render(map[string]any{"svc": map[string]any{"port": 8080}}, FormatAuto, TableOptions{
+			NoColor:       true,
+			Width:         60,
+			SummaryFooter: "Tree summary",
+		})
+		assert.Contains(t, nestedAuto, "Tree summary")
+
+		graphOut := Render([]any{
+			map[string]any{"id": "lint"},
+			map[string]any{"id": "test", "dependsOn": []any{"lint"}},
+		}, FormatGraph, TableOptions{
+			NoColor:       true,
+			Width:         80,
+			SummaryFooter: "DAG summary",
+		})
+		assert.Contains(t, graphOut, "DAG summary")
+	})
+
+	t.Run("structured formats and scalar plain-text outputs are never altered", func(t *testing.T) {
+		opts := TableOptions{
+			NoColor:       true,
+			Schema:        ds,
+			ColumnHints:   hints,
+			GroupByField:  "category",
+			SummaryFooter: "3 passed, 1 warning, 0 failed (84ms)",
+		}
+		for _, fmtMode := range []OutputFormat{FormatJSON, FormatYAML, FormatCSV, FormatTOML} {
+			serialized := Render(checks, fmtMode, opts)
+			assert.NotContains(t, serialized, "3 passed, 1 warning", "format %s must not include SummaryFooter", fmtMode)
+			assert.NotContains(t, serialized, "── CLI", "format %s must not include group headers", fmtMode)
+		}
+
+		assert.Equal(t, "pass\n", Render("pass", FormatAuto, opts))
+		assert.Equal(t, "a\nb\n", Render([]string{"a", "b"}, FormatAuto, opts))
+		assert.Equal(t, "", Render([]string{}, FormatAuto, opts))
+		assert.Equal(t, "", Render([]string{}, FormatList, opts))
+		assert.Equal(t, "", RenderList([]string{}, ListOptions{NoColor: true, SummaryFooter: "done"}))
+		assert.Equal(t, "3 passed, 1 warning, 0 failed (84ms)\n", Render([]map[string]any{}, FormatAuto, opts))
+	})
+
+	t.Run("Compact schema-list fallback numbers sequentially in grouped order and keeps original index style", func(t *testing.T) {
+		narrowNumbered := renderCompactSchemaList(checks, ds.List, nil, 40, TableOptions{
+			NoColor:      true,
+			ArrayStyle:   ArrayStyleNumbered,
+			GroupByField: "category",
+			Schema:       ds,
+		}, nil, formatter.CurrentRenderStyles())
+		assert.Contains(t, narrowNumbered, "1 binary-path-verification")
+		assert.Contains(t, narrowNumbered, "2 config-file")
+		assert.Contains(t, narrowNumbered, "3 oidc-token")
+		assert.Contains(t, narrowNumbered, "4 schema-lint")
+
+		narrowIndexed := renderCompactSchemaList(checks, ds.List, nil, 40, TableOptions{
+			NoColor:      true,
+			ArrayStyle:   ArrayStyleIndex,
+			GroupByField: "category",
+			Schema:       ds,
+		}, nil, formatter.CurrentRenderStyles())
+		assert.Contains(t, narrowIndexed, "[0] binary-path-verification")
+		assert.Contains(t, narrowIndexed, "[2] config-file")
+		assert.Contains(t, narrowIndexed, "[1] oidc-token")
+		assert.Contains(t, narrowIndexed, "[3] schema-lint")
+	})
+
+	t.Run("RenderSnapshot renders grouped card-list dividers and SummaryFooter in status area", func(t *testing.T) {
+		snapCfg := DefaultConfig()
+		snapCfg.Width = 90
+		snapCfg.Height = 24
+		snapCfg.NoColor = true
+		snapCfg.DisplaySchema = ds
+		snapCfg.ColumnHints = hints
+		snapCfg.SplitPreview = SplitPreviewOff
+
+		snap := RenderSnapshot(checks, snapCfg)
+		plainSnap := ansi.Strip(snap)
+		assert.Contains(t, plainSnap, "── CLI (2)")
+		assert.Contains(t, plainSnap, "── Auth (1)")
+		assert.Contains(t, plainSnap, "── Config (1)")
+		assert.Contains(t, plainSnap, "3 passed, 1 warning, 0 failed (84ms)")
+
+		// Filtering via "/" commits deep search and updates group counts cleanly.
+		snapCfg.StartKeys = []string{"/", "expires", "<Enter>"}
+		filteredSnap := ansi.Strip(RenderSnapshot(checks, snapCfg))
+		assert.Contains(t, filteredSnap, "── Auth (1)")
+		assert.NotContains(t, filteredSnap, "── CLI")
+		assert.Contains(t, filteredSnap, "list: 1/1 /expires")
+
+		// Schema with only groupBy/summaryFooter (no custom view) preserves ":" expr mode.
+		_, groupOnlyDS, err := ParseSchemaWithDisplay([]byte(`{
+			"type": "array",
+			"x-kvx-groupBy": "category",
+			"x-kvx-summaryFooter": "4 checks",
+			"items": {"type": "object", "properties": {"category": {"type": "string"}, "check": {"type": "string"}}}
+		}`))
+		require.NoError(t, err)
+		rawSnapCfg := DefaultConfig()
+		rawSnapCfg.Width = 90
+		rawSnapCfg.Height = 20
+		rawSnapCfg.NoColor = true
+		rawSnapCfg.DisplaySchema = groupOnlyDS
+		rawSnap := ansi.Strip(RenderSnapshot(checks, rawSnapCfg))
+		assert.Contains(t, rawSnap, "4 checks")
+		assert.Contains(t, rawSnap, ": expr")
+
+		// Programmatic Config.SummaryFooter overrides DisplaySchema.SummaryFooter and survives ":" + "<Enter>".
+		overrideCfg := DefaultConfig()
+		overrideCfg.Width = 90
+		overrideCfg.Height = 20
+		overrideCfg.NoColor = true
+		overrideCfg.DisplaySchema = groupOnlyDS
+		overrideCfg.SummaryFooter = "Programmatic footer override"
+		overrideCfg.StartKeys = []string{":", "<Enter>"}
+		overrideSnap := ansi.Strip(RenderSnapshot(checks, overrideCfg))
+		assert.Contains(t, overrideSnap, "Programmatic footer override")
+		assert.NotContains(t, overrideSnap, "4 checks")
+
+		// Narrow unsplit window with a multi-line wrapped summary keeps bottom selection visible.
+		narrowWrapCfg := DefaultConfig()
+		narrowWrapCfg.Width = 34
+		narrowWrapCfg.Height = 13
+		narrowWrapCfg.NoColor = true
+		narrowWrapCfg.DisplaySchema = ds
+		narrowWrapCfg.ColumnHints = hints
+		narrowWrapCfg.SplitPreview = SplitPreviewOff
+		narrowWrapCfg.SummaryFooter = "Summary line wraps across multiple narrow rows cleanly without clipping selection"
+		narrowWrapCfg.StartKeys = []string{"<Down>", "<Down>", "<Down>"}
+		narrowWrapSnap := ansi.Strip(RenderSnapshot(checks, narrowWrapCfg))
+		assert.Contains(t, narrowWrapSnap, "│ schema")
+		assert.Contains(t, narrowWrapSnap, "list: 4/4")
+
+		// Overflow boundary (34x10 with 5-row wrapped summary + visible search input panel)
+		// bounds summary rows so the selected item, search input, and footer remain visible.
+		overflowCfg := narrowWrapCfg
+		overflowCfg.Height = 10
+		overflowCfg.SummaryFooter = "Long summary message that wraps onto five narrow terminal lines so the status bar must be bounded cleanly"
+		overflowCfg.StartKeys = []string{"<Down>", "<Down>", "/"}
+		overflowSnap := ansi.Strip(RenderSnapshot(checks, overflowCfg))
+		assert.Len(t, strings.Split(strings.TrimRight(overflowSnap, "\n"), "\n"), 10)
+		assert.Contains(t, overflowSnap, "│ oidc-token")
+		assert.Contains(t, overflowSnap, "Search")
+		assert.Contains(t, overflowSnap, "...")
+	})
 }

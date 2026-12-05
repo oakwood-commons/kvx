@@ -134,6 +134,7 @@ func TableColorsFromTheme(t Theme) formatter.TableColors {
 		StatusError:    t.StatusError,
 		StatusSuccess:  t.StatusSuccess,
 		DebugColor:     t.DebugColor,
+		FooterFG:       t.FooterFG,
 	}
 }
 
