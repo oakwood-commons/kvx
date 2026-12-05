@@ -21,7 +21,7 @@ Requires Go 1.27 or later.
 |---------|--------|-------------------|
 | `pkg/core` | `github.com/oakwood-commons/kvx/pkg/core` | Load structured data, evaluate CEL expressions, filter typed slices (`FilterWhere`), and extract rows with zero terminal UI dependency |
 | `pkg/diff` | `github.com/oakwood-commons/kvx/pkg/diff` | Compare structured documents or typed Go structs semantically (`diff.Compare`), construct custom `diff.Report` payloads (`diff.New` + `Report.Add`), and render Lipgloss v2 themed `+`/`~`/`-` summaries (`diff.Render`) |
-| `pkg/tui` | `github.com/oakwood-commons/kvx/pkg/tui` | Render bordered tables, cards, phased DAGs, trees, lists, or Mermaid diagrams, run deterministic TUI snapshots, or launch the interactive TUI |
+| `pkg/tui` | `github.com/oakwood-commons/kvx/pkg/tui` | Render bordered tables, cards, phased DAGs, trees, lists, or Mermaid diagrams, run lightweight inline prompts, capture deterministic TUI snapshots, or launch the interactive TUI |
 
 ### Render a Bordered Table (Headless)
 
@@ -323,6 +323,73 @@ if result.Submitted {
 }
 ```
 
+### Lightweight Inline Prompts (Non-Alt-Screen)
+
+When a full-screen `tui.RunForm` would be overkill, use `tui.Confirm`, `tui.PromptText`, `tui.PromptSecret`, and `tui.SelectOne` to prompt inline without entering the alternate screen buffer or clearing terminal scrollback. All four helpers fail fast with `tui.ErrNonInteractive` when terminal I/O is unavailable (automatically falling back to `stderr` when `stdout` is piped in subshells like `val=$(mycli)`, unless custom I/O is injected via `tui.WithPromptIO`), honor `ctx` cancellation plus `Esc` / `Ctrl+C` (`tui.ErrCancelled`), and disable ANSI color/style SGR formatting when `tui.WithPromptNoColor(true)` is set (emitting zero ANSI escape sequences in model views and non-TTY `WithPromptIO` writers):
+
+```go
+env, err := tui.SelectOne(ctx, "Target environment", []tui.SelectOption{
+	{Label: "Staging", Value: "staging", Description: "Pre-production cluster"},
+	{Label: "Production (US)", Value: "prod-us", Description: "Primary workload"},
+	{Label: "Production (EU)", Value: "prod-eu", Description: "Secondary workload"},
+}, tui.WithPromptDefault("staging"))
+if errors.Is(err, tui.ErrCancelled) {
+	return nil
+}
+if err != nil {
+	return err
+}
+
+namespace, err := tui.PromptText(ctx, "Namespace",
+	tui.WithPromptDefault("default"),
+	tui.WithPromptPlaceholder("kubernetes namespace"),
+)
+if err != nil {
+	return err
+}
+
+token, err := tui.PromptSecret(ctx, "Registry token",
+	tui.WithPromptMask('*'),
+	tui.WithPromptRequireConfirm(true),
+	tui.WithPromptConfirmLabel("Confirm registry token"),
+	tui.WithPromptValidate(func(v string) error {
+		if len(v) < 8 {
+			return errors.New("token must be at least 8 characters")
+		}
+		return nil
+	}),
+)
+if err != nil {
+	return err
+}
+
+ok, err := tui.Confirm(ctx, "Proceed with rollout?", tui.WithPromptDefaultConfirm(false))
+if err != nil || !ok {
+	return err
+}
+deploy(env, namespace, token)
+```
+
+For deterministic unit tests in CI without allocating an OS PTY, inject scripted input and a capture buffer with `tui.WithPromptIO`:
+
+```go
+var out bytes.Buffer
+choice, err := tui.SelectOne(
+	ctx,
+	"Environment",
+	options,
+	tui.WithPromptFilter(true),
+	tui.WithPromptMaxVisible(6),
+	tui.WithPromptKeyMode("vim"),
+	tui.WithPromptWidth(80),
+	tui.WithPromptHeight(24),
+	tui.WithPromptNoColor(true),
+	tui.WithPromptIO(strings.NewReader("prod-\x1b[B\r"), &out),
+)
+```
+
+Additional `PromptOption` helpers include `tui.WithPromptTheme(theme)` / `tui.WithPromptThemeName(name)` (per-call `tui.Theme` overrides without mutating global theme state), `tui.WithPromptMaxVisible(n)`, `tui.WithPromptKeyMode(mode)`, `tui.WithPromptWidth(cols)`, `tui.WithPromptHeight(rows)`, `tui.WithPromptMask(rune)`, and `tui.WithPromptConfirmLabel(label)`. On every prompt exit (submission, `Esc`/`Ctrl+C`, or `ctx` cancellation), `tui.WithPromptIO` interrupts and drains active blocking reads before returning — non-destructively via Unix `epoll`/`kqueue` (`*os.File` pipes/sockets), `Cancel() bool`, or `SetReadDeadline(time.Now())`, and by closing single-prompt `*io.PipeReader` inputs (`Close()` on completion or `CloseWithError(tui.ErrCancelled)` on cancellation). Calling `tui.SelectOne` with zero options returns `tui.ErrEmptyOptions`.
+
 ### Live Streaming Snapshots (`Config.Updates`) & Phased DAGs (`x-kvx-graph`)
 
 Stream updated root payloads (maps, slices, or typed Go structs) over `cfg.Updates` (`<-chan any`) while `tui.Run` is active to refresh node statuses and durations in place without losing the user's cursor focus or scroll offset. When the sender closes `cfg.Updates`, `kvx` stops listening cleanly and leaves the final state interactive on screen:
@@ -375,7 +442,7 @@ _ = tui.Run(root, cfg)
 
 ## Concurrency Guarantees
 
-- `tui.RenderTable`, `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, and `core.Engine` methods (`Evaluate`, `Rows`, `RenderTable`, `FilterWhere`, `EvaluateWhere`) are safe to call concurrently across goroutines with distinct per-call options (`TableOptions.MaxValueLines`, `ColumnHints`, `ColumnOrder`).
+- `tui.RenderTable`, `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, inline prompts (`tui.Confirm`, `tui.PromptText`, `tui.PromptSecret`, `tui.SelectOne` with per-call `WithPromptTheme` / `WithPromptThemeName` / `WithPromptNoColor`), and `core.Engine` methods (`Evaluate`, `Rows`, `RenderTable`, `FilterWhere`, `EvaluateWhere`) are safe to call concurrently across goroutines with distinct per-call options (`TableOptions.MaxValueLines`, `ColumnHints`, `ColumnOrder`).
 - Package-level setters (`tui.SetMaxValueLines`, `navigator.SetSortOrder`, `tui.SetExpressionProvider`) mutate process-wide defaults; prefer per-call `TableOptions` or per-run `tui.Config` fields when rendering concurrently.
 
 ## Runnable Examples in This Repository
@@ -414,6 +481,7 @@ _ = tui.Run(root, cfg)
 |--------|-------------|
 | `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI (supports live root streaming via `cfg.Updates`) |
 | `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Launch an interactive `x-kvx-form` and return `*FormResult` (`Submitted`, `Target`, `Values`, `Command`) after alt-screen exit |
+| `tui.Confirm` / `PromptText` / `PromptSecret` / `SelectOne` | Lightweight inline non-alt-screen prompts (`[y/N]`, validated text, masked secret with char counter & confirm pass, bounded single-select picker with optional filter, `WithPromptIO` test support, `ErrCancelled`, `ErrNonInteractive`, `ErrEmptyOptions`) |
 | `tui.RenderSnapshot(root, cfg)` | Render a single TUI frame (supports `cfg.StartKeys`, `cfg.DisplaySchema`, `cfg.AutoDecode`; never blocks on `cfg.Updates`) |
 | `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatCard`, `FormatGraph`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |
 | `tui.RenderCard(node, opts)` | Render an unclipped, width-wrapped `x-kvx-detail` card with a rounded border by default (set `opts.Borderless = true` to omit the border; supports `inline`, `paragraph`, `tags`, `code`, and `table` sections plus optional `FooterHint`) |
