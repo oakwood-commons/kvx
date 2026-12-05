@@ -429,6 +429,13 @@ func TestIsColumnarReadable(t *testing.T) {
 		assert.True(t, IsColumnarReadable(nil, nil, 80, nil, IsColumnarReadableOpts{}))
 	})
 
+	t.Run("many columns exceeding separator budget at narrow width are unreadable", func(t *testing.T) {
+		cols := []string{"c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"}
+		rows := [][]string{{"long-value-1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"}}
+		// At width 20 with numbered rows, effectiveWidth (15) - totalSeps (16) = -1 <= 0.
+		assert.False(t, IsColumnarReadable(cols, rows, 20, nil, IsColumnarReadableOpts{RowNumberStyle: "numbered"}))
+	})
+
 	t.Run("hidden columns make table fit", func(t *testing.T) {
 		columns := []string{"name", "email", "address", "phone", "company", "department"}
 		rows := [][]string{
@@ -951,6 +958,190 @@ func TestColumnsToDropForReadability_SingleColumn(t *testing.T) {
 	}
 	result := ColumnsToDropForReadability(columns, rows, 3, nil, IsColumnarReadableOpts{})
 	assert.Nil(t, result, "should not drop the only column")
+}
+
+func TestColumnsToDropForReadability_MinKeepTwoAndProtectedColumns(t *testing.T) {
+	t.Run("never drops below two visible columns by default", func(t *testing.T) {
+		columns := []string{"name", "version", "description"}
+		rows := [][]string{
+			{"service-authentication-gateway", "1.24.0-rc.1", "handles token validation"},
+		}
+		hints := map[string]ColumnHint{
+			"name":        {Priority: 20},
+			"version":     {Priority: 15},
+			"description": {Priority: 1},
+		}
+		// At width 14, two columns require at least 18 columns (8 + 2 + 8), so elision returns nil rather than dropping to 1 column.
+		result := ColumnsToDropForReadability(columns, rows, 14, hints, IsColumnarReadableOpts{RowNumberStyle: "none"})
+		assert.Nil(t, result, "should return nil rather than dropping below 2 visible columns")
+	})
+
+	t.Run("never drops ProtectedColumns", func(t *testing.T) {
+		columns := []string{"name", "category", "expiresIn"}
+		rows := [][]string{
+			{"auth-provider", "security-identity", "2026-12-31T00:00:00Z"},
+		}
+		hints := map[string]ColumnHint{
+			"name":      {Priority: 20},
+			"category":  {Priority: 2},
+			"expiresIn": {Priority: 1},
+		}
+		// Protect "expiresIn" (lowest priority); elision must drop "category" instead.
+		toDrop := ColumnsToDropForReadability(columns, rows, 38, hints, IsColumnarReadableOpts{
+			RowNumberStyle:   "none",
+			ProtectedColumns: []string{"expiresIn"},
+		})
+		require.Equal(t, []string{"category"}, toDrop)
+
+		// If all columns are protected, elision returns nil.
+		allProtected := ColumnsToDropForReadability(columns, rows, 25, hints, IsColumnarReadableOpts{
+			RowNumberStyle:   "none",
+			ProtectedColumns: columns,
+		})
+		assert.Nil(t, allProtected)
+
+		// ColumnHint.Required also protects required columns from being dropped.
+		reqHints := map[string]ColumnHint{
+			"name":      {Priority: 20, Required: true},
+			"category":  {Priority: 15, Required: true},
+			"expiresIn": {Priority: 12, Required: true},
+		}
+		assert.Nil(t, ColumnsToDropForReadability(columns, rows, 38, reqHints, IsColumnarReadableOpts{RowNumberStyle: "none"}))
+	})
+}
+
+func TestHeaderCasingAndVisibleFlexHelpers(t *testing.T) {
+	t.Run("HumanizeHeader splits camelCase, snake_case, kebab-case, and acronyms", func(t *testing.T) {
+		cases := map[string]string{
+			"name":        "Name",
+			"createdAt":   "Created At",
+			"expiresIn":   "Expires In",
+			"user_id":     "User ID",
+			"api-url":     "API URL",
+			"apiServer":   "API Server",
+			"azureOIDC":   "Azure OIDC",
+			"HTTPClient":  "HTTP Client",
+			"ipv4Address": "IPv4 Address",
+			"oauth2Token": "OAuth2 Token",
+			"":            "",
+			"---":         "---",
+		}
+		for in, want := range cases {
+			assert.Equal(t, want, HumanizeHeader(in), "input %q", in)
+		}
+	})
+
+	t.Run("FormatColumnHeader and ApplyHeaderCaseHints preserve explicit DisplayName and MaxWidth floor", func(t *testing.T) {
+		explicit := ColumnHint{DisplayName: "SIZE"}
+		assert.Equal(t, "SIZE", FormatColumnHeader("byteSize", explicit, HeaderCaseTitle))
+		assert.Equal(t, "Created At", FormatColumnHeader("createdAt", ColumnHint{}, HeaderCaseTitle))
+		assert.Equal(t, "CREATED AT", FormatColumnHeader("createdAt", ColumnHint{}, HeaderCaseUpper))
+		assert.Equal(t, "created at", FormatColumnHeader("createdAt", ColumnHint{}, HeaderCaseLower))
+		assert.Equal(t, "createdAt", FormatColumnHeader("createdAt", ColumnHint{}, HeaderCaseRaw))
+
+		orig := map[string]ColumnHint{
+			"apiKey": {MaxWidth: 6},
+			"size":   {DisplayName: "SIZE"},
+		}
+		derived := ApplyHeaderCaseHints([]string{"apiKey", "size", "createdAt"}, orig, HeaderCaseTitle)
+		assert.Equal(t, "", orig["apiKey"].DisplayName, "must not mutate input map")
+		assert.Equal(t, "API Key", derived["apiKey"].DisplayName)
+		assert.Equal(t, 7, derived["apiKey"].MaxWidth, "MaxWidth expands to fit humanized header")
+		assert.Equal(t, "SIZE", derived["size"].DisplayName)
+		assert.Equal(t, "Created At", derived["createdAt"].DisplayName)
+
+		rendered := RenderColumnarTableWith(
+			[]string{"name", "createdAt", "size"},
+			[][]string{{"alpha", "2026-01-01", "10MB"}},
+			ColumnarOptions{
+				NoColor:        true,
+				TotalWidth:     80,
+				RowNumberStyle: "none",
+				ColumnHints:    orig,
+				HeaderCase:     HeaderCaseTitle,
+			},
+			CurrentRenderStyles(),
+		)
+		firstLine := strings.Split(rendered, "\n")[0]
+		assert.Contains(t, firstLine, "Name")
+		assert.Contains(t, firstLine, "Created At")
+		assert.Contains(t, firstLine, "SIZE")
+	})
+
+	t.Run("HasVisibleFlexColumn excludes hidden columns", func(t *testing.T) {
+		hints := map[string]ColumnHint{
+			"name":  {Priority: 10},
+			"notes": {Flex: true, Priority: 1},
+		}
+		assert.True(t, HasVisibleFlexColumn(hints, nil))
+		assert.False(t, HasVisibleFlexColumn(hints, []string{"notes"}))
+	})
+
+	t.Run("HasPriorityHints ignores hidden columns", func(t *testing.T) {
+		assert.False(t, HasPriorityHints(nil, nil))
+		hints := map[string]ColumnHint{
+			"secret":   {Priority: 20, Hidden: true},
+			"internal": {Priority: 10},
+			"name":     {Priority: 0},
+		}
+		assert.True(t, HasPriorityHints(hints, nil))
+		assert.False(t, HasPriorityHints(hints, []string{"internal"}))
+	})
+
+	t.Run("ProjectObjectMap handles SelectColumns, Hidden hints, typed maps, and non-maps", func(t *testing.T) {
+		assert.Nil(t, ProjectObjectMap(nil, []string{"a"}, nil, nil))
+		assert.Equal(t, "scalar", ProjectObjectMap("scalar", []string{"a"}, nil, nil))
+
+		src := map[string]string{"name": "svc", "token": "secret", "region": "us-east-1"}
+		projected := ProjectObjectMap(src, nil, []string{"name", "token"}, map[string]ColumnHint{
+			"token": {Hidden: true},
+		})
+		assert.Equal(t, map[string]any{"name": "svc"}, projected)
+		assert.Equal(t, "secret", src["token"], "must not mutate original map")
+	})
+
+	t.Run("InferSchemaRequiredColumns detects ParseSchema required fields without misclassifying arbitrary priorities", func(t *testing.T) {
+		parseSchemaLike := map[string]ColumnHint{
+			"description": {Priority: 4, Flex: true},
+			"kind":        {Priority: 13, MaxWidth: 10},
+			"name":        {Priority: 12, Flex: true},
+			"version":     {Priority: 1, MaxWidth: 12},
+		}
+		assert.Equal(t, []string{"kind", "name"}, InferSchemaRequiredColumns(parseSchemaLike))
+
+		// Boolean property subschemas (e.g. "z": true) increment ParseSchema's property count without emitting hints.
+		withSkippedBooleanProp := map[string]ColumnHint{
+			"a": {Priority: 15, Flex: true},
+			"b": {Priority: 14, Flex: true},
+			"c": {Priority: 13, Flex: true},
+			"d": {Priority: 2, Flex: true},
+		}
+		assert.Equal(t, []string{"a", "b", "c"}, InferSchemaRequiredColumns(withSkippedBooleanProp))
+
+		// Contiguous manual priorities >= 11 with positive MaxWidth and no optional bimodal split are not inferred as required.
+		manualBoundedDescending := map[string]ColumnHint{
+			"name":    {Priority: 13, MaxWidth: 20},
+			"status":  {Priority: 12, MaxWidth: 10},
+			"version": {Priority: 11, MaxWidth: 10},
+		}
+		assert.Nil(t, InferSchemaRequiredColumns(manualBoundedDescending))
+
+		manualHints := map[string]ColumnHint{
+			"name":        {Priority: 20},
+			"kind":        {Priority: 18},
+			"displayName": {Priority: 3},
+		}
+		assert.Nil(t, InferSchemaRequiredColumns(manualHints))
+
+		// Sorted descending manual Priority-only literals do not falsely trigger ParseSchema inference.
+		descendingManualHints := map[string]ColumnHint{
+			"id":     {Priority: 20},
+			"name":   {Priority: 18},
+			"status": {Priority: 15},
+			"url":    {Priority: 4},
+		}
+		assert.Nil(t, InferSchemaRequiredColumns(descendingManualHints))
+	})
 }
 
 func TestExtractColumns_SparseAndOrdering(t *testing.T) {

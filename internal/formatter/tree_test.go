@@ -1,6 +1,8 @@
 package formatter
 
 import (
+	"net"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -398,4 +400,184 @@ func TestFormatArrayIndex_AllStyles(t *testing.T) {
 	assert.Equal(t, "•", FormatArrayIndex(0, "bullet"))
 	assert.Equal(t, "", FormatArrayIndex(0, "none"))
 	assert.Equal(t, "[0]", FormatArrayIndex(0, ""))
+}
+
+func TestFormatAsTree_OmitEmptyAndTypedContainers(t *testing.T) {
+	t.Run("OmitEmpty suppresses empty maps, arrays, nil, and blank strings while preserving false and zero", func(t *testing.T) {
+		node := map[string]any{
+			"apiServer": map[string]any{
+				"audit": map[string]any{},
+				"auth": map[string]any{
+					"oidc":   map[string]any{},
+					"issuer": "https://auth.example.com",
+				},
+			},
+			"blank":   "",
+			"nothing": nil,
+			"empty":   []any{},
+			"enabled": false,
+			"retries": 0,
+			"tags":    []string{"alpha", "", "beta"},
+		}
+
+		out := FormatAsTree(node, TreeOptions{OmitEmpty: true})
+		assert.Contains(t, out, "apiServer")
+		assert.Contains(t, out, "issuer: https://auth.example.com")
+		assert.Contains(t, out, "enabled: false")
+		assert.Contains(t, out, "retries: 0")
+		assert.Contains(t, out, "tags: [alpha, beta]")
+		assert.NotContains(t, out, "audit")
+		assert.NotContains(t, out, "oidc")
+		assert.NotContains(t, out, "blank")
+		assert.NotContains(t, out, "nothing")
+		assert.NotContains(t, out, "empty")
+	})
+
+	t.Run("typed Go maps and typed object slices render as tree branches", func(t *testing.T) {
+		node := map[string]any{
+			"endpoints": []map[string]string{
+				{"host": "api.example.com", "protocol": "https"},
+			},
+			"labels": map[string]string{
+				"env": "prod",
+			},
+		}
+
+		out := FormatAsTree(node, TreeOptions{
+			ArrayStyle:  "index",
+			ColumnOrder: []string{"labels", "endpoints"},
+		})
+		assert.Contains(t, out, "[0]")
+		assert.Contains(t, out, "host: api.example.com")
+		assert.Contains(t, out, "env: prod")
+		assert.NotContains(t, out, "map[")
+
+		labelsIdx := strings.Index(out, "labels")
+		endpointsIdx := strings.Index(out, "endpoints")
+		assert.Greater(t, endpointsIdx, labelsIdx, "ColumnOrder places labels before endpoints")
+	})
+
+	t.Run("root short scalar slice renders indexed entries rather than empty tree", func(t *testing.T) {
+		rootTyped := FormatAsTree([]string{"alpha", "beta"}, TreeOptions{})
+		assert.Contains(t, rootTyped, "[0]: alpha")
+		assert.Contains(t, rootTyped, "[1]: beta")
+
+		rootUntyped := FormatAsTree([]any{"one", "two"}, TreeOptions{ArrayStyle: "numbered"})
+		assert.Contains(t, rootUntyped, "1: one")
+		assert.Contains(t, rootUntyped, "2: two")
+	})
+
+	t.Run("OmitEmpty preserves original array indices for complex and expanded arrays", func(t *testing.T) {
+		node := map[string]any{
+			"items": []any{
+				nil,
+				map[string]any{"name": "second"},
+			},
+			"expanded": []any{"", "kept"},
+		}
+		out := FormatAsTree(node, TreeOptions{
+			OmitEmpty:    true,
+			ArrayStyle:   "index",
+			ExpandArrays: true,
+		})
+		assert.Contains(t, out, "[1]")
+		assert.NotContains(t, out, "[0]")
+		assert.Contains(t, out, "name: second")
+		assert.Contains(t, out, "[1]: kept")
+	})
+
+	t.Run("OmitEmpty handles cyclic maps and slices without stack overflow and preserves shared DAG nodes", func(t *testing.T) {
+		cyclicMap := map[string]any{}
+		cyclicMap["self"] = cyclicMap
+		assert.NotPanics(t, func() {
+			out := FormatAsTree(cyclicMap, TreeOptions{MaxDepth: 1})
+			assert.Contains(t, out, "self: [cycle]")
+
+			emptyOut := FormatAsTree(cyclicMap, TreeOptions{MaxDepth: 1, OmitEmpty: true})
+			assert.Equal(t, ".\n", emptyOut)
+		})
+
+		pureEmptyCycle := map[string]any{}
+		pureEmptyCycle["self"] = pureEmptyCycle
+		assert.NotPanics(t, func() {
+			out := FormatAsTree(map[string]any{"cycle": pureEmptyCycle, "ok": "yes"}, TreeOptions{OmitEmpty: true})
+			assert.Contains(t, out, "ok: yes")
+			assert.NotContains(t, out, "cycle")
+		})
+
+		cyclicSlice := make([]any, 1)
+		cyclicSlice[0] = cyclicSlice
+		assert.NotPanics(t, func() {
+			out := FormatAsTree(map[string]any{"arr": cyclicSlice, "ok": "yes"}, TreeOptions{OmitEmpty: true})
+			assert.Contains(t, out, "ok: yes")
+			assert.NotContains(t, out, "arr")
+		})
+
+		shared := map[string]any{"k": "v"}
+		dagOut := FormatAsTree(map[string]any{"first": shared, "second": shared}, TreeOptions{OmitEmpty: true})
+		assert.Equal(t, 2, strings.Count(dagOut, "k: v"))
+	})
+
+	t.Run("escapes terminal control sequences in keys, leaves, and inline arrays while preserving newlines", func(t *testing.T) {
+		untrusted := map[string]any{
+			"bad\x1b[2Jkey": "safe\x1b[31mred\x1b[0m\nsecond line\rcarriage",
+			"inline":        []string{"ok", "inject\x07\x1b]0;pwn\x07"},
+		}
+		out := FormatAsTree(untrusted, TreeOptions{})
+		assert.NotContains(t, out, "\x1b")
+		assert.NotContains(t, out, "\x07")
+		assert.NotContains(t, out, "\r")
+		assert.Contains(t, out, `\x1b[2Jkey`)
+		assert.Contains(t, out, `\x1b[31mred\x1b[0m`)
+		assert.Contains(t, out, "second line\\rcarriage")
+		assert.Contains(t, out, `\a\x1b]0;pwn\a`)
+	})
+
+	t.Run("container-backed Stringers such as net.IP render as scalar strings in trees", func(t *testing.T) {
+		out := FormatAsTree(map[string]any{"ip": net.ParseIP("192.0.2.1")}, TreeOptions{})
+		assert.Contains(t, out, "ip: 192.0.2.1")
+		assert.NotContains(t, out, "[16 items]")
+	})
+
+	t.Run("active-cycle identity includes slice length and type and renders non-empty cycles safely", func(t *testing.T) {
+		b := make([]any, 2)
+		b[0] = b
+		b[1] = "kept"
+
+		out := FormatAsTree(map[string]any{"sliceView": b[:1]}, TreeOptions{
+			OmitEmpty:  true,
+			MaxDepth:   3,
+			ArrayStyle: "index",
+		})
+		assert.Contains(t, out, "sliceView")
+		assert.Contains(t, out, "[1]: kept")
+
+		// Unbounded non-empty cycles render [cycle] markers instead of overflowing the stack.
+		nonEmptyCycle := FormatAsTree(map[string]any{"arr": b}, TreeOptions{ArrayStyle: "index"})
+		assert.Contains(t, nonEmptyCycle, "[0]: [cycle]")
+		assert.Contains(t, nonEmptyCycle, "[1]: kept")
+	})
+
+	t.Run("scalar pointers and pointer-receiver Stringers dereference cleanly in nested maps and inline arrays", func(t *testing.T) {
+		host := "db.internal"
+		var nilStr *string
+		parsedURL, _ := url.Parse("https://example.com/health")
+		var nilURL *url.URL
+
+		out := FormatAsTree(map[string]any{
+			"nested": map[string]*string{
+				"host":  &host,
+				"empty": nilStr,
+			},
+			"inline":  []*string{&host, nilStr},
+			"service": parsedURL,
+			"nilURL":  nilURL,
+		}, TreeOptions{})
+		assert.Contains(t, out, "host: db.internal")
+		assert.Contains(t, out, "empty: null")
+		assert.Contains(t, out, "inline: [db.internal, null]")
+		assert.Contains(t, out, "service: https://example.com/health")
+		assert.Contains(t, out, "nilURL: null")
+		assert.NotContains(t, out, "0x")
+	})
 }

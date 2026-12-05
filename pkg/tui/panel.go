@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/oakwood-commons/kvx/internal/navigator"
 	"github.com/oakwood-commons/kvx/internal/ui"
@@ -27,6 +29,15 @@ const (
 	ColumnarModeAuto   = "auto"   // detect homogeneous arrays (default)
 	ColumnarModeAlways = "always" // always attempt columnar
 	ColumnarModeNever  = "never"  // always use KEY/VALUE format
+)
+
+// HeaderCase constants control how column headers without an explicit
+// ColumnHint.DisplayName are formatted in columnar tables.
+const (
+	HeaderCaseRaw   = formatter.HeaderCaseRaw   // preserve raw property name (default for RenderTable)
+	HeaderCaseTitle = formatter.HeaderCaseTitle // humanize to Title Case (default for FormatAuto)
+	HeaderCaseUpper = formatter.HeaderCaseUpper // humanize to UPPER CASE
+	HeaderCaseLower = formatter.HeaderCaseLower // humanize to lower case
 )
 
 // OutputFormat controls the top-level rendering style.
@@ -55,7 +66,8 @@ const (
 	FormatCard OutputFormat = "card"
 	// FormatAuto renders a phased DAG for collections when Schema.Graph is set,
 	// an x-kvx-detail card for single objects when Schema.Detail is set,
-	// or a table when readable, falling back to list view.
+	// plain text for scalars and scalar slices, a tree for nested maps,
+	// or a table with priority column elision and narrow-terminal list fallback.
 	FormatAuto OutputFormat = "auto"
 )
 
@@ -179,6 +191,11 @@ type TableOptions struct {
 	// and hides all other columns during columnar rendering.
 	SelectColumns []string
 
+	// RequiredColumns lists field names that must not be elided during narrow
+	// columnar width adaptation and remain visible when empty under OmitEmpty
+	// in list fallback (including boolean-schema properties that emit no ColumnHint).
+	RequiredColumns []string
+
 	// ColumnHints provides per-column display hints (max width, priority, alignment, etc.).
 	// Keys are the original field names in the data. Use [ParseSchema] to derive hints
 	// from a JSON Schema, or construct directly for programmatic control.
@@ -198,6 +215,15 @@ type TableOptions struct {
 	// FooterHint is an optional static footer hint rendered beneath static
 	// card output (FormatCard / RenderCard). Ignored when empty.
 	FooterHint string
+
+	// OmitEmpty suppresses nil, empty string, and empty container fields when
+	// rendering trees, lists, or narrow-terminal list fallbacks.
+	OmitEmpty bool
+
+	// HeaderCase controls how columnar headers without an explicit
+	// ColumnHint.DisplayName are formatted: "raw" (default for RenderTable),
+	// "title" (default for FormatAuto), "upper", or "lower".
+	HeaderCase string
 }
 
 // RenderTable renders a two-column key/value table for the given node.
@@ -271,26 +297,61 @@ func toFormatterHints(hints map[string]ColumnHint) map[string]formatter.ColumnHi
 	return out
 }
 
+func stampInferredRequiredHints(hints map[string]formatter.ColumnHint) map[string]formatter.ColumnHint {
+	reqCols := formatter.InferSchemaRequiredColumns(hints)
+	if len(reqCols) == 0 {
+		return hints
+	}
+	cloned := make(map[string]formatter.ColumnHint, len(hints))
+	maps.Copy(cloned, hints)
+	for _, col := range reqCols {
+		h := cloned[col]
+		h.Required = true
+		cloned[col] = h
+	}
+	return cloned
+}
+
 func mergedFormatterHints(opts TableOptions) map[string]formatter.ColumnHint {
 	var schemaHints map[string]formatter.ColumnHint
 	if opts.Schema != nil {
-		schemaHints = opts.Schema.ColumnHints
+		schemaHints = stampInferredRequiredHints(opts.Schema.ColumnHints)
 	}
-	optHints := toFormatterHints(opts.ColumnHints)
-	if len(schemaHints) == 0 {
-		return optHints
+	optHints := stampInferredRequiredHints(toFormatterHints(opts.ColumnHints))
+	var merged map[string]formatter.ColumnHint
+	switch {
+	case len(schemaHints) == 0 && len(optHints) == 0:
+		// No hints yet; RequiredColumns may still stamp entries below.
+	case len(schemaHints) == 0:
+		merged = optHints
+	case len(optHints) == 0:
+		merged = schemaHints
+	default:
+		merged = make(map[string]formatter.ColumnHint, len(schemaHints)+len(optHints))
+		maps.Copy(merged, schemaHints)
+		for k, v := range optHints {
+			if prev, exists := merged[k]; exists && prev.Required {
+				v.Required = true
+			}
+			merged[k] = v
+		}
 	}
-	if len(optHints) == 0 {
-		return schemaHints
+	if len(opts.RequiredColumns) > 0 && len(merged) > 0 {
+		cloned := make(map[string]formatter.ColumnHint, len(merged))
+		maps.Copy(cloned, merged)
+		for _, reqCol := range opts.RequiredColumns {
+			if h, exists := cloned[reqCol]; exists {
+				h.Required = true
+				cloned[reqCol] = h
+			}
+		}
+		merged = cloned
 	}
-	merged := make(map[string]formatter.ColumnHint, len(schemaHints))
-	maps.Copy(merged, schemaHints)
-	maps.Copy(merged, optHints)
 	return merged
 }
 
 func RenderTable(node any, opts TableOptions) string {
-	hadExplicitGuidance := len(opts.SelectColumns) > 0 || len(opts.ColumnOrder) > 0 || len(opts.ColumnHints) > 0 || opts.Schema != nil
+	hadExplicitGuidance := len(opts.SelectColumns) > 0 || len(opts.ColumnOrder) > 0 || len(opts.RequiredColumns) > 0 || len(opts.ColumnHints) > 0 || opts.Schema != nil
 
 	// Auto-apply schema-derived column options when Schema is set and the
 	// caller has not provided explicit overrides.
@@ -331,7 +392,7 @@ func RenderTable(node any, opts TableOptions) string {
 
 	allowDisjoint := columnarMode == ColumnarModeAlways || hadExplicitGuidance
 	if shouldUseColumnarRenderingWith(node, columnarMode, allowDisjoint) {
-		return renderColumnarTable(node, opts, termWidth, styles, fmtHints, allowDisjoint)
+		return renderColumnarTable(node, opts, termWidth, styles, fmtHints, allowDisjoint, columnarMode)
 	}
 
 	node = formatter.ProjectObjectMap(node, opts.HiddenColumns, opts.SelectColumns, fmtHints)
@@ -573,12 +634,52 @@ func shouldUseColumnarRenderingWith(node any, mode string, allowDisjoint bool) b
 	}
 }
 
-func hasVisibleFlexHint(hints map[string]formatter.ColumnHint) bool {
-	return formatter.HasFlexColumn(hints)
+func computeColumnarTableWidths(
+	columns []string,
+	rows [][]string,
+	rowNumStyle string,
+	fmtHints map[string]formatter.ColumnHint,
+	hiddenCols []string,
+	opts TableOptions,
+	termWidth int,
+) (tableWidth, contentWidth int) {
+	tableWidth = termWidth
+	if !opts.Bordered {
+		return tableWidth, tableWidth
+	}
+
+	showRowNum := rowNumStyle != ArrayStyleNone
+	naturalContentWidth := formatter.CalculateNaturalColumnarWidthWithHints(columns, rows, showRowNum, len(rows), fmtHints, hiddenCols)
+	naturalTableWidth := naturalContentWidth + 2 // +2 for side borders
+	if naturalTableWidth < termWidth && !formatter.HasVisibleFlexColumn(fmtHints, hiddenCols) {
+		tableWidth = naturalTableWidth
+	}
+
+	// Ensure minimum width for title/footer visibility
+	appName := opts.AppName
+	if appName == "" {
+		appName = "kvx"
+	}
+	path := opts.Path
+	if path == "" {
+		path = "_"
+	}
+	pathWithSpace := fmt.Sprintf(" %s ", path)
+	countWithSpace := fmt.Sprintf(" list: 1/%d ", len(rows))
+	minFooterWidth := lipgloss.Width(pathWithSpace) + lipgloss.Width(countWithSpace) + 3
+	minTableWidth := lipgloss.Width(appName) + 6
+	if minFooterWidth > minTableWidth {
+		minTableWidth = minFooterWidth
+	}
+	if tableWidth < minTableWidth {
+		tableWidth = minTableWidth
+	}
+
+	return tableWidth, tableWidth - 2
 }
 
 // renderColumnarTable renders an object array as a multi-column table.
-func renderColumnarTable(node any, opts TableOptions, termWidth int, styles formatter.RenderStyles, fmtHints map[string]formatter.ColumnHint, allowDisjoint bool) string {
+func renderColumnarTable(node any, opts TableOptions, termWidth int, styles formatter.RenderStyles, fmtHints map[string]formatter.ColumnHint, allowDisjoint bool, columnarMode string) string {
 	effectiveOrder := opts.ColumnOrder
 	if len(opts.SelectColumns) > 0 {
 		effectiveOrder = opts.SelectColumns
@@ -590,6 +691,13 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 		return renderStandardTable(node, opts, termWidth, styles)
 	}
 
+	if opts.HeaderCase != "" {
+		fmtHints = formatter.ApplyHeaderCaseHints(columns, fmtHints, opts.HeaderCase)
+		if len(fmtHints) > 0 {
+			styles.ColumnHints = fmtHints
+		}
+	}
+
 	th := ui.CurrentTheme()
 
 	// Determine row number style
@@ -599,17 +707,17 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 	}
 
 	// Merge hidden columns from options, SelectColumns, and ColumnHints.
-	hiddenCols := make([]string, 0, len(opts.HiddenColumns))
+	baseHiddenCols := make([]string, 0, len(opts.HiddenColumns))
 	hiddenSet := make(map[string]bool, len(opts.HiddenColumns))
 	for _, col := range opts.HiddenColumns {
 		if !hiddenSet[col] {
-			hiddenCols = append(hiddenCols, col)
+			baseHiddenCols = append(baseHiddenCols, col)
 			hiddenSet[col] = true
 		}
 	}
 	for name, hint := range fmtHints {
 		if hint.Hidden && !hiddenSet[name] {
-			hiddenCols = append(hiddenCols, name)
+			baseHiddenCols = append(baseHiddenCols, name)
 			hiddenSet[name] = true
 		}
 	}
@@ -620,64 +728,51 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 		}
 		for _, col := range columns {
 			if !selectedSet[col] && !hiddenSet[col] {
-				hiddenCols = append(hiddenCols, col)
+				baseHiddenCols = append(baseHiddenCols, col)
 				hiddenSet[col] = true
 			}
 		}
 	}
 
-	// When bordered, shrink to fit content width if it's narrower than the terminal.
-	tableWidth := termWidth
-	if opts.Bordered {
-		showRowNum := rowNumStyle != ArrayStyleNone
-		naturalContentWidth := formatter.CalculateNaturalColumnarWidthWithHints(columns, rows, showRowNum, len(rows), fmtHints, hiddenCols)
-		naturalTableWidth := naturalContentWidth + 2 // +2 for side borders
-		if naturalTableWidth < termWidth && !hasVisibleFlexHint(fmtHints) {
-			tableWidth = naturalTableWidth
-		}
+	hiddenCols := slices.Clone(baseHiddenCols)
+	tableWidth, contentWidth := computeColumnarTableWidths(columns, rows, rowNumStyle, fmtHints, hiddenCols, opts, termWidth)
 
-		// Ensure minimum width for title/footer visibility
-		appName := opts.AppName
-		if appName == "" {
-			appName = "kvx"
-		}
-		path := opts.Path
-		if path == "" {
-			path = "_"
-		}
-		typeLabel := "list: "
-		pathWithSpace := fmt.Sprintf(" %s ", path)
-		countWithSpace := fmt.Sprintf(" %s1/%d ", typeLabel, len(rows))
-		minFooterWidth := lipgloss.Width(pathWithSpace) + lipgloss.Width(countWithSpace) + 3
-		minTableWidth := lipgloss.Width(appName) + 6
-		if minFooterWidth > minTableWidth {
-			minTableWidth = minFooterWidth
-		}
-		if tableWidth < minTableWidth {
-			tableWidth = minTableWidth
-		}
+	readabilityWidth := contentWidth
+	if opts.Bordered && termWidth-2 < readabilityWidth {
+		readabilityWidth = max(termWidth-2, 0)
 	}
 
-	// Calculate content width (accounting for borders if needed)
-	contentWidth := tableWidth
-	if opts.Bordered {
-		contentWidth = tableWidth - 2
+	// Progressively drop low-priority optional columns in ColumnarModeAuto before
+	// falling back to vertical list view when columns would be truncated to
+	// unreadable widths. Required schema fields and SelectColumns are protected.
+	protectedCols := slices.Clone(opts.SelectColumns)
+	for _, reqCol := range opts.RequiredColumns {
+		if !slices.Contains(protectedCols, reqCol) {
+			protectedCols = append(protectedCols, reqCol)
+		}
 	}
-
-	// Fall back to list rendering when columns would be truncated to unreadable widths.
-	// This intentionally returns plain list output even when Bordered is true,
-	// because an unreadable truncated table inside a border is worse than a
-	// readable list without one.
-	if !formatter.IsColumnarReadable(columns, rows, contentWidth, fmtHints, formatter.IsColumnarReadableOpts{
-		HiddenColumns:  hiddenCols,
-		RowNumberStyle: rowNumStyle,
-	}) {
-		return formatter.FormatAsListWith(node, formatter.ListOptions{
-			NoColor:       opts.NoColor,
-			ArrayStyle:    rowNumStyle,
-			HiddenColumns: hiddenCols,
-			ColumnOrder:   effectiveOrder,
-		}, styles)
+	for _, reqCol := range formatter.InferSchemaRequiredColumns(fmtHints) {
+		if !slices.Contains(protectedCols, reqCol) {
+			protectedCols = append(protectedCols, reqCol)
+		}
+	}
+	readableOpts := formatter.IsColumnarReadableOpts{
+		HiddenColumns:    hiddenCols,
+		RowNumberStyle:   rowNumStyle,
+		ProtectedColumns: protectedCols,
+	}
+	if !formatter.IsColumnarReadable(columns, rows, readabilityWidth, fmtHints, readableOpts) {
+		elided := false
+		if columnarMode == ColumnarModeAuto && len(opts.SelectColumns) == 0 && formatter.HasPriorityHints(fmtHints, hiddenCols) {
+			if toDrop := formatter.ColumnsToDropForReadability(columns, rows, readabilityWidth, fmtHints, readableOpts); len(toDrop) > 0 {
+				hiddenCols = append(hiddenCols, toDrop...)
+				tableWidth, contentWidth = computeColumnarTableWidths(columns, rows, rowNumStyle, fmtHints, hiddenCols, opts, termWidth)
+				elided = true
+			}
+		}
+		if !elided {
+			return renderNarrowColumnarFallback(node, columns, baseHiddenCols, rowNumStyle, termWidth, opts, fmtHints, styles)
+		}
 	}
 
 	// Render columnar content — pass original column names so that
@@ -690,6 +785,7 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 		ColumnOrder:    effectiveOrder,
 		HiddenColumns:  hiddenCols,
 		ColumnHints:    fmtHints,
+		HeaderCase:     opts.HeaderCase,
 	}, styles)
 
 	if !opts.Bordered {
@@ -778,6 +874,415 @@ func renderColumnarTable(node any, opts TableOptions, termWidth int, styles form
 	return topBorderLine + "\n" + strings.Join(paddedLines, "\n") + "\n" + bottomBorderLine + "\n"
 }
 
+func renderNarrowColumnarFallback(
+	node any,
+	orderedColumns []string,
+	hiddenCols []string,
+	rowNumStyle string,
+	availWidth int,
+	opts TableOptions,
+	fmtHints map[string]formatter.ColumnHint,
+	styles formatter.RenderStyles,
+) string {
+	if len(opts.SelectColumns) == 0 && opts.Schema != nil && opts.Schema.List != nil && opts.Schema.List.TitleField != "" {
+		if compact := renderCompactSchemaList(node, opts.Schema.List, hiddenCols, availWidth, opts, fmtHints, styles); compact != "" {
+			return compact
+		}
+	}
+	return formatter.FormatAsListWith(node, formatter.ListOptions{
+		NoColor:         opts.NoColor,
+		ArrayStyle:      rowNumStyle,
+		HiddenColumns:   hiddenCols,
+		ColumnOrder:     orderedColumns,
+		SelectColumns:   opts.SelectColumns,
+		RequiredColumns: opts.RequiredColumns,
+		ColumnHints:     fmtHints,
+		OmitEmpty:       true,
+	}, styles)
+}
+
+func renderCompactSchemaList(
+	node any,
+	listCfg *ListDisplayConfig,
+	hiddenCols []string,
+	availWidth int,
+	opts TableOptions,
+	fmtHints map[string]formatter.ColumnHint,
+	styles formatter.RenderStyles,
+) string {
+	objs := extractStringKeyMaps(node)
+	if len(objs) == 0 {
+		return ""
+	}
+
+	hiddenSet := make(map[string]bool, len(hiddenCols))
+	for _, col := range hiddenCols {
+		hiddenSet[col] = true
+	}
+
+	effArrayStyle := opts.ArrayStyle
+	if effArrayStyle == "" {
+		effArrayStyle = listCfg.ArrayStyle
+	}
+
+	th := ui.CurrentTheme()
+	titleStyle := lipgloss.NewStyle().Bold(true)
+	badgeStyle := lipgloss.NewStyle()
+	if !opts.NoColor {
+		titleStyle = titleStyle.Foreground(th.KeyColor)
+		badgeStyle = badgeStyle.Foreground(th.HeaderFG).Background(th.HeaderBG)
+	}
+	badgeStyles := styles
+	badgeStyles.Value = badgeStyle
+	if !opts.NoColor {
+		badgeStyles.StatusSuccess = badgeStyles.StatusSuccess.Background(th.HeaderBG)
+		badgeStyles.StatusColor = badgeStyles.StatusColor.Background(th.HeaderBG)
+		badgeStyles.StatusError = badgeStyles.StatusError.Background(th.HeaderBG)
+		badgeStyles.DebugColor = badgeStyles.DebugColor.Background(th.HeaderBG)
+		badgeStyles.Separator = badgeStyles.Separator.Background(th.HeaderBG)
+	}
+
+	maxSubLines := listCfg.SubtitleMaxLines
+	if maxSubLines <= 0 {
+		maxSubLines = 1
+	}
+	contIndent := "  "
+	if availWidth > 0 && availWidth <= 4 {
+		contIndent = ""
+	}
+	indentWidth := lipgloss.Width(contIndent)
+	subWidth := availWidth - indentWidth
+	if availWidth <= 0 {
+		subWidth = 78
+	} else if subWidth < 1 {
+		subWidth = 1
+	}
+
+	items := make([]string, 0, len(objs))
+	for i, obj := range objs {
+		var itemLines []string
+
+		prefix := ""
+		if effArrayStyle != "" && effArrayStyle != ArrayStyleNone {
+			if idx := formatter.FormatArrayIndex(i, effArrayStyle); idx != "" {
+				plainPrefix := idx + " "
+				switch {
+				case availWidth > 0 && lipgloss.Width(plainPrefix) >= availWidth:
+					prefix = truncateDisplayWidth(idx, availWidth)
+					if !opts.NoColor {
+						prefix = styles.Key.Render(prefix)
+					}
+				case opts.NoColor:
+					prefix = plainPrefix
+				default:
+					prefix = styles.Key.Render(idx) + " "
+				}
+			}
+		}
+
+		rawTitle := ""
+		if !hiddenSet[listCfg.TitleField] {
+			rawTitle = formatter.EscapeControlChars(strings.TrimSpace(formatter.Stringify(obj[listCfg.TitleField])))
+		}
+		if rawTitle == "" {
+			rawTitle = fmt.Sprintf("[%d]", i)
+		}
+		titleText := rawTitle
+		if h, ok := fmtHints[listCfg.TitleField]; ok && h.Format != "" {
+			titleText = formatter.FormatSemanticValue(rawTitle, h, opts.NoColor)
+		}
+		prefixWidth := lipgloss.Width(prefix)
+		if availWidth > 0 {
+			titleBudget := availWidth - prefixWidth
+			if titleBudget <= 0 {
+				titleText = ""
+			} else if lipgloss.Width(titleText) > titleBudget {
+				titleText = truncateDisplayWidth(titleText, titleBudget)
+			}
+		}
+		if titleText != "" && !opts.NoColor {
+			titleText = titleStyle.Render(titleText)
+		}
+
+		var badges []string
+		for _, bf := range listCfg.BadgeFields {
+			if hiddenSet[bf] {
+				continue
+			}
+			rawBadges := extractBadgeStrings(obj[bf])
+			hint := fmtHints[bf]
+			for _, raw := range rawBadges {
+				formatted := raw
+				if hint.Format != "" {
+					formatted = formatter.FormatSemanticValue(raw, hint, opts.NoColor)
+				}
+				if opts.NoColor {
+					plainBadge := "[" + formatted + "]"
+					if availWidth > 0 && lipgloss.Width(plainBadge) > subWidth {
+						if subWidth >= 3 {
+							plainBadge = "[" + truncateDisplayWidth(formatted, subWidth-2) + "]"
+						} else {
+							plainBadge = truncateDisplayWidth(plainBadge, subWidth)
+						}
+					}
+					badges = append(badges, plainBadge)
+				} else {
+					cellText := " " + formatted + " "
+					if availWidth > 0 && lipgloss.Width(cellText) > subWidth {
+						if subWidth >= 3 {
+							cellText = " " + truncateDisplayWidth(formatted, subWidth-2) + " "
+						} else {
+							cellText = truncateDisplayWidth(formatted, subWidth)
+						}
+					}
+					badges = append(badges, formatter.StyleSemanticCell(cellText, raw, hint, false, badgeStyles))
+				}
+			}
+		}
+
+		headerLine := prefix + titleText
+		for _, badge := range badges {
+			cand := headerLine + " " + badge
+			if headerLine == "" {
+				cand = badge
+			}
+			if availWidth > 0 && lipgloss.Width(cand) > availWidth {
+				if headerLine != "" {
+					itemLines = append(itemLines, headerLine)
+				}
+				headerLine = contIndent + badge
+			} else {
+				headerLine = cand
+			}
+		}
+		if headerLine != "" {
+			itemLines = append(itemLines, headerLine)
+		}
+
+		if listCfg.SubtitleField != "" && !hiddenSet[listCfg.SubtitleField] {
+			if rawSub := strings.Join(strings.Fields(formatter.Stringify(obj[listCfg.SubtitleField])), " "); rawSub != "" {
+				escapedSub := formatter.EscapeControlChars(rawSub)
+				for _, sl := range wrapAndCapLines(escapedSub, subWidth, maxSubLines) {
+					if !opts.NoColor {
+						sl = styles.Value.Render(sl)
+					}
+					itemLines = append(itemLines, contIndent+sl)
+				}
+			}
+		}
+
+		if len(listCfg.SecondaryFields) > 0 {
+			var secParts []string
+			for _, sf := range listCfg.SecondaryFields {
+				if hiddenSet[sf] {
+					continue
+				}
+				raw := formatter.EscapeControlChars(strings.TrimSpace(formatter.Stringify(obj[sf])))
+				if raw == "" {
+					continue
+				}
+				hint := fmtHints[sf]
+				formatted := raw
+				if hint.Format != "" {
+					formatted = formatter.FormatSemanticValue(raw, hint, opts.NoColor)
+				}
+				if availWidth > 0 && lipgloss.Width(formatted) > subWidth {
+					formatted = truncateDisplayWidth(formatted, subWidth)
+				}
+				if !opts.NoColor {
+					formatted = formatter.StyleSemanticCell(formatted, raw, hint, false, styles)
+				}
+				secParts = append(secParts, formatted)
+			}
+			if len(secParts) > 0 {
+				sep := " · "
+				if !opts.NoColor {
+					sep = styles.Separator.Render(sep)
+				}
+				curSec := contIndent + secParts[0]
+				for _, part := range secParts[1:] {
+					cand := curSec + sep + part
+					if availWidth > 0 && lipgloss.Width(cand) > availWidth {
+						itemLines = append(itemLines, curSec)
+						curSec = contIndent + part
+					} else {
+						curSec = cand
+					}
+				}
+				itemLines = append(itemLines, curSec)
+			}
+		}
+
+		items = append(items, strings.Join(itemLines, "\n"))
+	}
+
+	return strings.Join(items, "\n\n") + "\n"
+}
+
+func extractStringKeyMaps(node any) []map[string]any {
+	if node == nil {
+		return nil
+	}
+	rv := reflect.ValueOf(node)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return nil
+	}
+	out := make([]map[string]any, 0, rv.Len())
+	for i := range rv.Len() {
+		if m, ok := toStringKeyMapPanel(rv.Index(i).Interface()); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func toStringKeyMapPanel(v any) (map[string]any, bool) {
+	if v == nil {
+		return nil, false
+	}
+	if m, ok := v.(map[string]any); ok {
+		return m, true
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil, false
+		}
+		if rv.Kind() == reflect.Pointer {
+			if _, ok := rv.Interface().(fmt.Stringer); ok {
+				return nil, false
+			}
+		}
+		rv = rv.Elem()
+	}
+	if _, ok := rv.Interface().(fmt.Stringer); ok {
+		return nil, false
+	}
+	if rv.Kind() != reflect.Map || rv.Type().Key().Kind() != reflect.String {
+		return nil, false
+	}
+	if m, ok := rv.Interface().(map[string]any); ok {
+		return m, true
+	}
+	out := make(map[string]any, rv.Len())
+	for _, k := range rv.MapKeys() {
+		out[k.String()] = rv.MapIndex(k).Interface()
+	}
+	return out, true
+}
+
+func extractBadgeStrings(v any) []string {
+	return extractBadgeStringsVisited(v, nil)
+}
+
+func extractBadgeStringsVisited(v any, visited map[formatter.ContainerIdentity]bool) []string {
+	if v == nil {
+		return nil
+	}
+	val, rv, isNil, isStringer := unwrapAutoValue(v)
+	if isNil {
+		return nil
+	}
+	if isStringer {
+		s := formatter.EscapeControlChars(strings.TrimSpace(formatter.Stringify(fmt.Sprint(val))))
+		if s == "" {
+			return nil
+		}
+		return []string{s}
+	}
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		if id, hasID := formatter.ActiveContainerIdentity(v); hasID {
+			if visited[id] {
+				return nil
+			}
+			if visited == nil {
+				visited = make(map[formatter.ContainerIdentity]bool, 4)
+			}
+			visited[id] = true
+			defer delete(visited, id)
+		}
+		out := make([]string, 0, rv.Len())
+		for i := range rv.Len() {
+			out = append(out, extractBadgeStringsVisited(rv.Index(i).Interface(), visited)...)
+		}
+		return out
+	}
+	s := formatter.EscapeControlChars(strings.TrimSpace(formatter.Stringify(val)))
+	if s == "" {
+		return nil
+	}
+	return []string{s}
+}
+
+func wrapAndCapLines(text string, width, maxLines int) []string {
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return nil
+	}
+	var lines []string
+	cur := truncateDisplayWidth(words[0], width)
+	for _, w := range words[1:] {
+		cand := cur + " " + w
+		if lipgloss.Width(cand) > width {
+			lines = append(lines, cur)
+			cur = truncateDisplayWidth(w, width)
+		} else {
+			cur = cand
+		}
+	}
+	lines = append(lines, cur)
+
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[:maxLines]
+		last := lines[maxLines-1]
+		if !strings.HasSuffix(last, "...") {
+			if lipgloss.Width(last)+3 <= width {
+				lines[maxLines-1] = last + "..."
+			} else {
+				lines[maxLines-1] = truncateDisplayWidth(last+"...", width)
+			}
+		}
+	}
+	return lines
+}
+
+func truncateDisplayWidth(s string, maxWidth int) string {
+	if maxWidth <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxWidth {
+		return s
+	}
+	tail := "..."
+	target := maxWidth - 3
+	if maxWidth <= 3 {
+		tail = ""
+		target = maxWidth
+	}
+	// Segment grapheme clusters explicitly via FirstGraphemeCluster because
+	// ASCII-leading emoji sequences (such as keycaps "1️⃣") bypass Utf8State
+	// cluster measurement in ansi.Truncate while measuring width 2 in lipgloss.Width.
+	var b strings.Builder
+	cur := 0
+	for rem := s; rem != ""; {
+		cluster, cw := ansi.FirstGraphemeCluster(rem, ansi.GraphemeWidth)
+		if cluster == "" || cur+cw > target {
+			break
+		}
+		b.WriteString(cluster)
+		cur += cw
+		rem = rem[len(cluster):]
+	}
+	b.WriteString(tail)
+	return b.String()
+}
+
 // renderStandardTable renders a standard KEY/VALUE table.
 func renderStandardTable(node any, opts TableOptions, termWidth int, styles formatter.RenderStyles) string {
 	node = formatter.ProjectObjectMap(node, opts.HiddenColumns, opts.SelectColumns, styles.ColumnHints)
@@ -836,23 +1341,27 @@ func RenderList(node any, opts ListOptions) string {
 	th := ui.CurrentTheme()
 	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
 	return formatter.FormatAsListWith(node, formatter.ListOptions{
-		NoColor:       opts.NoColor,
-		ArrayStyle:    opts.ArrayStyle,
-		HiddenColumns: opts.HiddenColumns,
-		ColumnOrder:   opts.ColumnOrder,
-		SelectColumns: opts.SelectColumns,
-		ColumnHints:   toFormatterHints(opts.ColumnHints),
+		NoColor:         opts.NoColor,
+		ArrayStyle:      opts.ArrayStyle,
+		HiddenColumns:   opts.HiddenColumns,
+		ColumnOrder:     opts.ColumnOrder,
+		SelectColumns:   opts.SelectColumns,
+		RequiredColumns: opts.RequiredColumns,
+		ColumnHints:     stampInferredRequiredHints(toFormatterHints(opts.ColumnHints)),
+		OmitEmpty:       opts.OmitEmpty,
 	}, styles)
 }
 
 // ListOptions controls list output formatting.
 type ListOptions struct {
-	NoColor       bool                  // disable color output
-	ArrayStyle    string                // array index style: index, numbered, bullet, none
-	HiddenColumns []string              // columns to exclude from output
-	ColumnOrder   []string              // preferred key display order; unlisted keys appended alphabetically
-	SelectColumns []string              // when non-empty, project only these keys in order
-	ColumnHints   map[string]ColumnHint // optional per-field display/semantic formatting hints
+	NoColor         bool                  // disable color output
+	ArrayStyle      string                // array index style: index, numbered, bullet, none
+	HiddenColumns   []string              // columns to exclude from output
+	ColumnOrder     []string              // preferred key display order; unlisted keys appended alphabetically
+	SelectColumns   []string              // when non-empty, project only these keys in order
+	RequiredColumns []string              // explicit required fields preserved under OmitEmpty even without ColumnHints
+	ColumnHints     map[string]ColumnHint // optional per-field display/semantic formatting hints
+	OmitEmpty       bool                  // omit nil, "", empty map, and empty slice/array fields
 }
 
 // TreeOptions controls ASCII tree output formatting.
@@ -1037,12 +1546,14 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 		th := ui.CurrentTheme()
 		styles := formatter.StylesFromColors(ui.TableColorsFromTheme(th))
 		return formatter.FormatAsListWith(node, formatter.ListOptions{
-			NoColor:       opts.NoColor,
-			ArrayStyle:    opts.ArrayStyle,
-			HiddenColumns: opts.HiddenColumns,
-			ColumnOrder:   opts.ColumnOrder,
-			SelectColumns: opts.SelectColumns,
-			ColumnHints:   mergedFormatterHints(opts),
+			NoColor:         opts.NoColor,
+			ArrayStyle:      opts.ArrayStyle,
+			HiddenColumns:   opts.HiddenColumns,
+			ColumnOrder:     opts.ColumnOrder,
+			SelectColumns:   opts.SelectColumns,
+			RequiredColumns: opts.RequiredColumns,
+			ColumnHints:     mergedFormatterHints(opts),
+			OmitEmpty:       opts.OmitEmpty,
 		}, styles)
 	case FormatYAML:
 		return renderYAML(node)
@@ -1053,7 +1564,11 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 	case FormatTOML:
 		return renderTOML(node)
 	case FormatTree:
-		return RenderTree(node, TreeOptions{})
+		return RenderTree(node, TreeOptions{
+			OmitEmpty:   opts.OmitEmpty,
+			ArrayStyle:  opts.ArrayStyle,
+			ColumnOrder: opts.ColumnOrder,
+		})
 	case FormatMermaid:
 		return RenderMermaid(node, MermaidOptions{})
 	case FormatGraph:
@@ -1078,16 +1593,190 @@ func Render(node any, format OutputFormat, opts TableOptions) string {
 			ColumnHints: fmtHints,
 		}, styles)
 	case FormatAuto:
+		if unwrapped, _, isNil, isStringer := unwrapAutoValue(node); !isNil && !isStringer {
+			node = unwrapped
+		}
 		if opts.Schema != nil && opts.Schema.Graph != nil && formatter.IsGraphCollection(node, opts.Schema.Graph, true) {
 			return Render(node, FormatGraph, opts)
 		}
 		if opts.Schema != nil && opts.Schema.Detail != nil && isStringKeyMapNode(node) {
 			return RenderCard(node, opts)
 		}
+		if plain, ok := renderAutoPlainText(node); ok {
+			return plain
+		}
+		if isStringKeyMapNode(node) && (opts.Schema == nil || (opts.Schema.Detail == nil && opts.Schema.Graph == nil)) {
+			effectiveOrder := opts.ColumnOrder
+			effectiveHidden := opts.HiddenColumns
+			if opts.Schema != nil {
+				order, hidden := DeriveTableOptionsFromSchema(opts.Schema)
+				if len(effectiveOrder) == 0 && len(opts.SelectColumns) == 0 && len(order) > 0 {
+					effectiveOrder = order
+				}
+				if len(effectiveHidden) == 0 && len(hidden) > 0 {
+					effectiveHidden = hidden
+				}
+			}
+			if len(opts.SelectColumns) > 0 {
+				effectiveOrder = opts.SelectColumns
+			}
+			fmtHints := mergedFormatterHints(opts)
+			projected := formatter.ProjectObjectMap(node, effectiveHidden, opts.SelectColumns, fmtHints)
+			if hasNestedMapOrObjectSlice(projected) {
+				var rootIDs []formatter.ContainerIdentity
+				if origID, ok := formatter.ActiveContainerIdentity(node); ok {
+					rootIDs = append(rootIDs, origID)
+				}
+				return formatter.FormatAsTreeWithRootIdentities(projected, TreeOptions{
+					OmitEmpty:   opts.OmitEmpty,
+					ArrayStyle:  opts.ArrayStyle,
+					ColumnOrder: effectiveOrder,
+				}, rootIDs...)
+			}
+		}
+		if opts.HeaderCase == "" {
+			opts.HeaderCase = HeaderCaseTitle
+		}
 		return RenderTable(node, opts)
 	}
 
 	return RenderTable(node, opts)
+}
+
+func unwrapAutoValue(v any) (val any, rv reflect.Value, isNil bool, isStringer bool) {
+	if v == nil {
+		return nil, reflect.Value{}, true, false
+	}
+	rv = reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil, reflect.Value{}, true, false
+		}
+		if rv.Kind() == reflect.Pointer {
+			if _, ok := rv.Interface().(fmt.Stringer); ok {
+				return rv.Interface(), rv, false, true
+			}
+		}
+		rv = rv.Elem()
+	}
+	if _, ok := rv.Interface().(fmt.Stringer); ok {
+		return rv.Interface(), rv, false, true
+	}
+	return rv.Interface(), rv, false, false
+}
+
+func renderAutoPlainText(node any) (string, bool) {
+	val, rv, isNil, isStringer := unwrapAutoValue(node)
+	if isNil {
+		return fmt.Sprint(nil) + "\n", true
+	}
+	if isStringer {
+		return fmt.Sprint(val) + "\n", true
+	}
+
+	switch rv.Kind() { //nolint:exhaustive // non-container kinds are scalars
+	case reflect.Map:
+		return "", false
+	case reflect.Slice, reflect.Array:
+		if rv.Len() == 0 {
+			return "", true
+		}
+		for i := range rv.Len() {
+			if !isAutoScalarValue(rv.Index(i).Interface()) {
+				return "", false
+			}
+		}
+		var b strings.Builder
+		for i := range rv.Len() {
+			_, _ = fmt.Fprint(&b, derefScalarValue(rv.Index(i).Interface()))
+			b.WriteByte('\n')
+		}
+		return b.String(), true
+	case reflect.Struct:
+		return "", false
+	default:
+		return fmt.Sprint(val) + "\n", true
+	}
+}
+
+func isAutoScalarValue(v any) bool {
+	_, rv, isNil, isStringer := unwrapAutoValue(v)
+	if isNil || isStringer {
+		return true
+	}
+	switch rv.Kind() { //nolint:exhaustive // non-container kinds are scalars
+	case reflect.Map, reflect.Slice, reflect.Array, reflect.Struct:
+		return false
+	default:
+		return true
+	}
+}
+
+func derefScalarValue(v any) any {
+	val, _, isNil, _ := unwrapAutoValue(v)
+	if isNil {
+		return nil
+	}
+	return val
+}
+
+func hasNestedMapOrObjectSlice(node any) bool {
+	m, ok := toStringKeyMapPanel(node)
+	if !ok || len(m) == 0 {
+		return false
+	}
+	var visited map[formatter.ContainerIdentity]bool
+	if id, hasID := formatter.ActiveContainerIdentity(node); hasID {
+		visited = map[formatter.ContainerIdentity]bool{id: true}
+	}
+	for _, val := range m {
+		if isNestedContainerValue(val, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNestedContainerValue(v any, visited map[formatter.ContainerIdentity]bool) bool {
+	if v == nil {
+		return false
+	}
+	rv := reflect.ValueOf(v)
+	for steps := 0; steps < 64 && (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface); steps++ {
+		if rv.IsNil() {
+			return false
+		}
+		if rv.Kind() == reflect.Pointer {
+			if _, ok := rv.Interface().(fmt.Stringer); ok {
+				return false
+			}
+		}
+		rv = rv.Elem()
+	}
+	if _, ok := rv.Interface().(fmt.Stringer); ok {
+		return false
+	}
+	if rv.Kind() == reflect.Map {
+		return rv.Type().Key().Kind() == reflect.String
+	}
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array {
+		if id, hasID := formatter.ActiveContainerIdentity(v); hasID {
+			if visited[id] {
+				return true
+			}
+			if visited == nil {
+				visited = make(map[formatter.ContainerIdentity]bool, 4)
+			}
+			visited[id] = true
+			defer delete(visited, id)
+		}
+		for i := range rv.Len() {
+			if isNestedContainerValue(rv.Index(i).Interface(), visited) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func renderYAML(node any) string {
