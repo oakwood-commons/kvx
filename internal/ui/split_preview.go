@@ -91,7 +91,7 @@ func (m *Model) isSplitPreviewApplicable() bool {
 	if m == nil {
 		return false
 	}
-	if m.ViewMode != "" && m.ViewMode != "list" && m.ViewMode != "graph" {
+	if m.ViewMode != "" && m.ViewMode != "list" && m.ViewMode != "graph" && m.ViewMode != "plan" {
 		return false
 	}
 	if m.ViewMode == "list" {
@@ -99,6 +99,9 @@ func (m *Model) isSplitPreviewApplicable() bool {
 	}
 	if m.ViewMode == "graph" {
 		return m.GraphViewState != nil
+	}
+	if m.ViewMode == "plan" {
+		return m.PlanViewState != nil
 	}
 	return isCompositeNode(m.Node)
 }
@@ -108,11 +111,16 @@ func (m *Model) effectiveSplitPreviewMode() string {
 		return SplitPreviewAuto
 	}
 	if !m.ShowRawView && m.DisplaySchema != nil {
-		if m.ViewMode == "graph" && m.DisplaySchema.Graph != nil {
+		switch {
+		case m.ViewMode == "plan" && m.DisplaySchema.Plan != nil:
+			if s := strings.ToLower(strings.TrimSpace(m.DisplaySchema.Plan.SplitPreview)); s != "" && IsValidSplitPreviewMode(s) {
+				return s
+			}
+		case m.ViewMode == "graph" && m.DisplaySchema.Graph != nil:
 			if s := strings.ToLower(strings.TrimSpace(m.DisplaySchema.Graph.SplitPreview)); s != "" && IsValidSplitPreviewMode(s) {
 				return s
 			}
-		} else if m.DisplaySchema.List != nil {
+		case m.DisplaySchema.List != nil:
 			if s := strings.ToLower(strings.TrimSpace(m.DisplaySchema.List.SplitPreview)); s != "" && IsValidSplitPreviewMode(s) {
 				return s
 			}
@@ -129,12 +137,18 @@ func (m *Model) effectiveSplitLeftRatio() float64 {
 		return DefaultSplitLeftRatio
 	}
 	if !m.ShowRawView && m.DisplaySchema != nil {
-		if m.ViewMode == "graph" && m.DisplaySchema.Graph != nil {
+		switch {
+		case m.ViewMode == "plan" && m.DisplaySchema.Plan != nil:
+			r := m.DisplaySchema.Plan.SplitRatio
+			if r >= 0.20 && r <= 0.80 && !math.IsNaN(r) && !math.IsInf(r, 0) {
+				return r
+			}
+		case m.ViewMode == "graph" && m.DisplaySchema.Graph != nil:
 			r := m.DisplaySchema.Graph.SplitRatio
 			if r >= 0.20 && r <= 0.80 && !math.IsNaN(r) && !math.IsInf(r, 0) {
 				return r
 			}
-		} else if m.DisplaySchema.List != nil {
+		case m.DisplaySchema.List != nil:
 			r := m.DisplaySchema.List.SplitRatio
 			if r >= 0.20 && r <= 0.80 && !math.IsNaN(r) && !math.IsInf(r, 0) {
 				return r
@@ -156,6 +170,9 @@ func (m *Model) isAutoSplitTargetNode() bool {
 	}
 	if m.ViewMode == "graph" {
 		return m.GraphViewState != nil && m.GraphViewState.Plan.TotalNodes > 0
+	}
+	if m.ViewMode == "plan" {
+		return m.PlanViewState != nil && m.PlanViewState.Plan.TotalActions > 0
 	}
 	return m.ViewMode == "" && isHomogeneousObjectArray(m.Node)
 }
@@ -244,6 +261,7 @@ func (m *Model) copySplitConfigTo(dst *Model) {
 	dst.SplitUserSet = m.SplitUserSet
 	dst.SplitUserEnabled = m.SplitUserEnabled
 	dst.GraphSelectedID = m.GraphSelectedID
+	dst.PlanSelectedID = m.PlanSelectedID
 	dst.DoneChan = m.DoneChan
 	dst.UpdatesChan = m.UpdatesChan
 	dst.UpdatesStop = m.UpdatesStop
@@ -337,6 +355,9 @@ func (m *Model) splitFilterSummary() string {
 	if m.ViewMode == "graph" && m.GraphViewState != nil {
 		return m.GraphViewState.Filter + "\x00" + m.GraphViewState.SearchQuery
 	}
+	if m.ViewMode == "plan" && m.PlanViewState != nil {
+		return m.PlanViewState.Filter + "\x00" + m.PlanViewState.SearchQuery
+	}
 	if m.AdvancedSearchActive {
 		return fmt.Sprintf("s:%s:%t", m.AdvancedSearchQuery, m.AdvancedSearchCommitted)
 	}
@@ -371,6 +392,18 @@ func (m *Model) selectedSplitPreviewTarget() (item any, label string, idx int, o
 func (m *Model) resolveSplitSelectedItem() (item any, label string, idx int, ok bool) {
 	if m == nil {
 		return nil, "", -1, false
+	}
+	if m.ViewMode == "plan" && m.PlanViewState != nil {
+		m.syncCustomViewFilter()
+		selAction, hasSel := m.PlanViewState.SelectedAction()
+		if !hasSel {
+			return nil, "", -1, false
+		}
+		itemTitle := strings.TrimSpace(selAction.Label)
+		if itemTitle == "" {
+			itemTitle = selAction.VisibleID
+		}
+		return selAction.RawObject, itemTitle, selAction.FlatIndex, true
 	}
 	if m.ViewMode == "graph" && m.GraphViewState != nil {
 		m.syncCustomViewFilter()
@@ -504,6 +537,7 @@ func (m *Model) ensureSplitPreviewCached(rightWidth int, noColor bool, extraHint
 		emptyMsg := "  (empty)"
 		if (m.ViewMode == "list" && m.ListViewState != nil && len(m.ListViewState.Items) > 0) ||
 			(m.ViewMode == "graph" && m.GraphViewState != nil && m.GraphViewState.Plan.TotalNodes > 0) ||
+			(m.ViewMode == "plan" && m.PlanViewState != nil && m.PlanViewState.Plan.TotalActions > 0) ||
 			m.AdvancedSearchActive || m.MapFilterActive || m.FilterActive {
 			emptyMsg = "  (no matches)"
 		}
@@ -518,6 +552,12 @@ func (m *Model) ensureSplitPreviewCached(rightWidth int, noColor bool, extraHint
 	if m.ViewMode == "graph" && m.GraphViewState != nil {
 		if selNode, hasSel := m.GraphViewState.SelectedNode(); hasSel {
 			tokenKey = selNode.ID
+			tokenIdx = 0
+		}
+	}
+	if m.ViewMode == "plan" && m.PlanViewState != nil {
+		if selAction, hasSel := m.PlanViewState.SelectedAction(); hasSel {
+			tokenKey = selAction.ID
 			tokenIdx = 0
 		}
 	}
@@ -614,6 +654,12 @@ func (m *Model) buildSplitPreviewContent(item any, fallbackTitle string, rightWi
 				}
 				return title, detailLines, true
 			}
+		}
+	}
+
+	if !m.ShowRawView && m.ViewMode == "plan" && (m.DisplaySchema == nil || m.DisplaySchema.Detail == nil) {
+		if planTitle, planLines, ok := m.buildPlanSplitPreviewContent(rightWidth, noColor, colHints); ok {
+			return planTitle, planLines, true
 		}
 	}
 

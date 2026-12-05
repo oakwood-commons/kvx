@@ -244,30 +244,62 @@ func (gv *GraphViewModel) ChildNavPath(basePath string, node formatter.GraphNode
 	return buildPathWithKey(cur, node.SourceKey)
 }
 
-func (m *Model) drillIntoGraphNode(gv *GraphViewModel, selNode formatter.GraphNode) (tea.Model, tea.Cmd) {
+func (m *Model) drillIntoStageItem(rawObj map[string]any, childPath string, recordDrill func(normPath string)) (tea.Model, tea.Cmd) {
 	if (m.DisplaySchema == nil || m.DisplaySchema.Detail == nil) && m.DisplaySchema != nil {
-		if formSchema, initVals, hasForm := resolveItemFormSchema(selNode.RawObject, m.DisplaySchema); hasForm {
+		if formSchema, initVals, hasForm := resolveItemFormSchema(rawObj, m.DisplaySchema); hasForm {
 			return m.openItemForm(formSchema, initVals)
 		}
 	}
 
 	m.DetailSourcePath = m.Path
-	m.GraphSelectedID = selNode.ID
-	m.GraphDrillActive = true
 	m.storeCursorForPath(m.Path)
 
-	newPath := gv.ChildNavPath(m.Path, selNode)
-	normPath := normalizePathForModel(newPath)
-	m.GraphDrillNodePath = normPath
+	normPath := normalizePathForModel(childPath)
+	recordDrill(normPath)
 	if m.DisplaySchema != nil && m.DisplaySchema.Detail != nil {
 		m.ViewMode = "detail"
 	} else {
 		m.ViewMode = ""
 	}
-	newModel := m.NavigateTo(selNode.RawObject, normPath)
+	newModel := m.NavigateTo(rawObj, normPath)
 	newModel.PathKeys = parsePathKeys(newModel.Path)
 	newModel.applyLayout(true)
 	return newModel, nil
+}
+
+func (m *Model) refreshLiveGraphViewState() {
+	gvCur := m.GraphViewState
+	selID := gvCur.SelectedNodeID()
+	if selID != "" {
+		m.GraphSelectedID = selID
+	}
+	targetNode := m.syncLiveCurrentNode()
+	if gv := buildGraphViewModel(targetNode, m.DisplaySchema, m.KeyMode, m.NoColor, m.WinWidth, m.WinHeight); gv != nil {
+		gv.Filter, gv.SearchQuery, gv.ScrollTop = gvCur.Filter, gvCur.SearchQuery, gvCur.ScrollTop
+		gv.StageIdx, gv.NodeIdx = gvCur.StageIdx, gvCur.NodeIdx
+		gv.SelectByID(selID)
+		m.GraphViewState = gv
+		m.GraphSelectedID = gv.SelectedNodeID()
+	} else {
+		m.updateViewMode(targetNode)
+	}
+	m.applyLayout(true)
+}
+
+func (m *Model) syncLiveCurrentNode() any {
+	targetNode, resolvedPath := resolveLivePath(m.navRoot(), m.Path)
+	m.Node = targetNode
+	m.Path = resolvedPath
+	m.PathKeys = parsePathKeys(resolvedPath)
+	return targetNode
+}
+
+func (m *Model) drillIntoGraphNode(gv *GraphViewModel, selNode formatter.GraphNode) (tea.Model, tea.Cmd) {
+	return m.drillIntoStageItem(selNode.RawObject, gv.ChildNavPath(m.Path, selNode), func(normPath string) {
+		m.GraphSelectedID = selNode.ID
+		m.GraphDrillActive = true
+		m.GraphDrillNodePath = normPath
+	})
 }
 
 // handleGraphViewKey processes key events when ViewMode == "graph".

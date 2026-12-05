@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -17,6 +18,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.StatusViewState = nil
 		m.DiffViewState = nil
 		m.GraphViewState = nil
+		m.PlanViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -37,6 +39,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.DetailViewState = nil
 		m.DiffViewState = nil
 		m.GraphViewState = nil
+		m.PlanViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -53,10 +56,11 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.StatusViewState = nil
 		m.DiffViewState = nil
 		m.GraphViewState = nil
+		m.PlanViewState = nil
 		return
 	}
 
-	// Sticky user override: fall back to the default table view for list/detail/diff/graph.
+	// Sticky user override: fall back to the default table view for list/detail/diff/graph/plan.
 	if m.ShowRawView {
 		m.ViewMode = ""
 		m.ListViewState = nil
@@ -64,6 +68,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.StatusViewState = nil
 		m.DiffViewState = nil
 		m.GraphViewState = nil
+		m.PlanViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -77,6 +82,51 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.ListViewState = nil
 		m.DetailViewState = nil
 		m.StatusViewState = nil
+		m.GraphViewState = nil
+		m.PlanViewState = nil
+		m.FormViewState = nil
+		return
+	}
+
+	// When explicitly drilled into a single plan action, show its detail view on the action itself,
+	// while nested sub-objects beneath that action use standard table navigation.
+	if m.PlanDrillActive {
+		if normalizePathForModel(m.Path) == m.PlanDrillNodePath {
+			if _, isObj := node.(map[string]interface{}); isObj && m.DisplaySchema.Detail != nil {
+				m.ViewMode = "detail"
+				m.DetailViewState = buildDetailViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
+				m.ListViewState = nil
+				m.DiffViewState = nil
+				m.GraphViewState = nil
+				m.PlanViewState = nil
+				m.FormViewState = nil
+				return
+			}
+		}
+		m.ViewMode = ""
+		m.ListViewState = nil
+		m.DetailViewState = nil
+		m.DiffViewState = nil
+		m.GraphViewState = nil
+		m.PlanViewState = nil
+		m.FormViewState = nil
+		return
+	}
+
+	// Phased execution plan view (x-kvx-plan).
+	if m.DisplaySchema.Plan != nil && isPlanViewNode(node, m.DisplaySchema.Plan) {
+		m.ViewMode = "plan"
+		pv := buildPlanViewModel(
+			node, MergeDisplaySchemaColumnHints(m.DisplaySchema, m.ColumnHints), m.KeyMode, m.NoColor, m.WinWidth, m.WinHeight,
+		)
+		if pv != nil && m.PlanSelectedID != "" {
+			pv.SelectByID(m.PlanSelectedID)
+		}
+		m.PlanViewState = pv
+		m.ListViewState = nil
+		m.DetailViewState = nil
+		m.StatusViewState = nil
+		m.DiffViewState = nil
 		m.GraphViewState = nil
 		m.FormViewState = nil
 		return
@@ -92,6 +142,7 @@ func (m *Model) updateViewMode(node interface{}) {
 				m.ListViewState = nil
 				m.DiffViewState = nil
 				m.GraphViewState = nil
+				m.PlanViewState = nil
 				m.FormViewState = nil
 				return
 			}
@@ -101,6 +152,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.DetailViewState = nil
 		m.DiffViewState = nil
 		m.GraphViewState = nil
+		m.PlanViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -119,12 +171,20 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.DetailViewState = nil
 		m.StatusViewState = nil
 		m.DiffViewState = nil
+		m.PlanViewState = nil
 		m.FormViewState = nil
 		return
 	}
 
-	// If we're coming from a list view drill-in, check for detail view
-	if m.ViewMode == "list" || m.ViewMode == "detail" {
+	// Standalone detail schema on a single root object (when no collection view is configured)
+	// or drill-in from list/detail view.
+	isStandaloneRootDetail := m.DisplaySchema.Detail != nil &&
+		m.DisplaySchema.List == nil &&
+		m.DisplaySchema.Graph == nil &&
+		m.DisplaySchema.Plan == nil &&
+		m.DisplaySchema.Diff == nil &&
+		(m.Path == "" || m.Path == "_")
+	if m.ViewMode == "list" || m.ViewMode == "detail" || isStandaloneRootDetail {
 		// If the node is a single object and we have detail config, show detail
 		if _, isObj := node.(map[string]interface{}); isObj {
 			if m.DisplaySchema.Detail != nil {
@@ -133,6 +193,7 @@ func (m *Model) updateViewMode(node interface{}) {
 				m.ListViewState = nil
 				m.DiffViewState = nil
 				m.GraphViewState = nil
+				m.PlanViewState = nil
 				m.FormViewState = nil
 				return
 			}
@@ -155,6 +216,7 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.DetailViewState = nil
 		m.DiffViewState = nil
 		m.GraphViewState = nil
+		m.PlanViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -165,6 +227,7 @@ func (m *Model) updateViewMode(node interface{}) {
 	m.DetailViewState = nil
 	m.DiffViewState = nil
 	m.GraphViewState = nil
+	m.PlanViewState = nil
 	m.FormViewState = nil
 }
 
@@ -183,6 +246,9 @@ func (m *Model) schemaViewApplies() bool {
 	if m.DisplaySchema.Diff != nil && isDiffViewNode(m.Node, m.DisplaySchema.Diff) {
 		return true
 	}
+	if !m.PlanDrillActive && m.DisplaySchema.Plan != nil && isPlanViewNode(m.Node, m.DisplaySchema.Plan) {
+		return true
+	}
 	if !m.GraphDrillActive && m.DisplaySchema.Graph != nil && isGraphViewNode(m.Node, m.DisplaySchema.Graph) {
 		return true
 	}
@@ -190,13 +256,19 @@ func (m *Model) schemaViewApplies() bool {
 		return true
 	}
 	if _, isMap := m.Node.(map[string]interface{}); isMap && m.DisplaySchema.Detail != nil {
+		if m.PlanDrillActive && normalizePathForModel(m.Path) == m.PlanDrillNodePath {
+			return true
+		}
 		if m.GraphDrillActive && normalizePathForModel(m.Path) == m.GraphDrillNodePath {
 			return true
 		}
-		if m.ViewMode == "list" || m.ViewMode == "graph" || m.ViewMode == "detail" {
+		if m.DisplaySchema.List == nil && m.DisplaySchema.Graph == nil && m.DisplaySchema.Plan == nil && m.DisplaySchema.Diff == nil && (m.Path == "" || m.Path == "_") {
 			return true
 		}
-		if m.ShowRawView && (m.PreRawViewMode == "list" || m.PreRawViewMode == "graph" || m.PreRawViewMode == "detail") {
+		if m.ViewMode == "list" || m.ViewMode == "graph" || m.ViewMode == "plan" || m.ViewMode == "detail" {
+			return true
+		}
+		if m.ShowRawView && (m.PreRawViewMode == "list" || m.PreRawViewMode == "graph" || m.PreRawViewMode == "plan" || m.PreRawViewMode == "detail") {
 			return true
 		}
 	}
@@ -226,6 +298,10 @@ func (m *Model) activeCustomView() CustomView {
 	case "graph":
 		if m.GraphViewState != nil {
 			return m.GraphViewState
+		}
+	case "plan":
+		if m.PlanViewState != nil {
+			return m.PlanViewState
 		}
 	case "form":
 		if m.FormViewState != nil {
@@ -623,6 +699,47 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	}
 
 	dv := m.DetailViewState
+	if m.AdvancedSearchActive && dv.HasSchemaSection() {
+		if m.ListPanelMode == ListPanelModeFilter && dv.Filter != m.AdvancedSearchQuery {
+			dv.Filter = m.AdvancedSearchQuery
+			dv.ScrollTop = 0
+		}
+		switch keyStr {
+		case "esc":
+			m.AdvancedSearchActive = false
+			m.AdvancedSearchQuery = ""
+			m.SearchInput.SetValue("")
+			m.SearchInput.Blur()
+			if m.ListPanelMode == ListPanelModeFilter {
+				dv.Filter = ""
+			}
+			dv.ScrollTop = 0
+			m.ListPanelMode = ""
+			return true, m, nil
+		case "enter":
+			m.AdvancedSearchActive = false
+			m.SearchInput.Blur()
+			if m.ListPanelMode == ListPanelModeSearch {
+				dv.SearchQuery = m.AdvancedSearchQuery
+				dv.ScrollTop = 0
+			}
+			m.ListPanelMode = ""
+			return true, m, nil
+		case "up":
+			if dv.ScrollTop > 0 {
+				dv.ScrollTop--
+			}
+			return true, m, nil
+		case "down":
+			dv.ScrollTop++
+			return true, m, nil
+		case "ctrl+c":
+			return true, m, tea.Quit
+		default:
+			return false, m, nil
+		}
+	}
+
 	if mayMatchItemFormKey(keyStr, m.KeyMode, m.DisplaySchema, true) {
 		if formSchema, initVals, hasForm := resolveItemFormSchema(dv.Object, m.DisplaySchema); hasForm {
 			if matchesItemFormHotkey(keyStr, m.KeyMode, formSchema.Form, true) {
@@ -655,6 +772,16 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, m, nil
 
 	case VimActionBack:
+		if dv.Filter != "" {
+			dv.Filter = ""
+			dv.ScrollTop = 0
+			return true, m, nil
+		}
+		if dv.SearchQuery != "" {
+			dv.SearchQuery = ""
+			dv.ScrollTop = 0
+			return true, m, nil
+		}
 		result, cmd := m.navigateBack()
 		return true, result, cmd
 
@@ -662,8 +789,48 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		dv.ScrollTop = 0
 		return true, m, nil
 
-	case VimActionSearch, VimActionFilter, VimActionNextMatch, VimActionPrevMatch, VimActionClearSearch:
-		// Not applicable in detail view; consume to prevent fallthrough.
+	case VimActionBottom:
+		dv.ScrollTop = dv.MaxScroll()
+		return true, m, nil
+
+	case VimActionSearch:
+		if dv.HasSchemaSection() {
+			m.ListPanelMode = ListPanelModeSearch
+			m.AdvancedSearchActive = true
+			m.AdvancedSearchCommitted = false
+			m.AdvancedSearchQuery = ""
+			m.SearchInput.SetValue("")
+			m.SearchInput.SetCursor(0)
+			return true, m, m.SearchInput.Focus()
+		}
+		return true, m, nil
+
+	case VimActionFilter:
+		if dv.HasSchemaSection() {
+			m.ListPanelMode = ListPanelModeFilter
+			m.AdvancedSearchActive = true
+			m.AdvancedSearchCommitted = false
+			m.AdvancedSearchQuery = dv.Filter
+			m.SearchInput.SetValue(dv.Filter)
+			m.SearchInput.SetCursor(utf8.RuneCountInString(dv.Filter))
+			return true, m, m.SearchInput.Focus()
+		}
+		return true, m, nil
+
+	case VimActionClearSearch:
+		if dv.Filter != "" {
+			dv.Filter = ""
+			dv.ScrollTop = 0
+			return true, m, nil
+		}
+		if dv.SearchQuery != "" {
+			dv.SearchQuery = ""
+			dv.ScrollTop = 0
+			return true, m, nil
+		}
+		return true, m, nil
+
+	case VimActionNextMatch, VimActionPrevMatch:
 		return true, m, nil
 
 	case VimActionCopy, VimActionCopyValue:
@@ -685,8 +852,29 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, m, nil
 	}
 
-	// esc or backspace always navigates back, regardless of mode.
+	if keyStr == "space" || keyStr == " " {
+		if dv.ToggleAllSchemaFolds() {
+			return true, m, nil
+		}
+	}
+
+	// esc clears active schema filter/search; backspace trims an active schema filter; otherwise navigate back.
 	if keyStr == "esc" || keyStr == "backspace" {
+		if keyStr == "backspace" && dv.HasSchemaSection() && dv.Filter != "" {
+			runes := []rune(dv.Filter)
+			dv.Filter = string(runes[:len(runes)-1])
+			dv.ScrollTop = 0
+			return true, m, nil
+		}
+		if keyStr == "esc" && (dv.Filter != "" || dv.SearchQuery != "") {
+			if dv.Filter != "" {
+				dv.Filter = ""
+			} else {
+				dv.SearchQuery = ""
+			}
+			dv.ScrollTop = 0
+			return true, m, nil
+		}
 		result, cmd := m.navigateBack()
 		return true, result, cmd
 	}
@@ -715,6 +903,10 @@ func (m *Model) renderCustomViewContentWithSize(widthOverride, heightOverride in
 	if m.ViewMode == "graph" && m.GraphViewState != nil {
 		m.GraphViewState.KeyMode = m.KeyMode
 		m.GraphViewState.NoColor = m.NoColor
+	}
+	if m.ViewMode == "plan" && m.PlanViewState != nil {
+		m.PlanViewState.KeyMode = m.KeyMode
+		m.PlanViewState.NoColor = m.NoColor
 	}
 	if m.ViewMode == "form" && m.FormViewState != nil {
 		m.FormViewState.KeyMode = m.KeyMode
@@ -799,6 +991,16 @@ func (m *Model) syncCustomViewFilter() {
 		m.GraphViewState.NodeIdx = 0
 		m.GraphViewState.ScrollTop = 0
 	}
+	if m.ViewMode == "plan" && m.PlanViewState != nil && m.PlanViewState.Filter != m.AdvancedSearchQuery {
+		m.PlanViewState.Filter = m.AdvancedSearchQuery
+		m.PlanViewState.StageIdx = 0
+		m.PlanViewState.ActionIdx = 0
+		m.PlanViewState.ScrollTop = 0
+	}
+	if m.ViewMode == "detail" && m.DetailViewState != nil && m.DetailViewState.HasSchemaSection() && m.DetailViewState.Filter != m.AdvancedSearchQuery {
+		m.DetailViewState.Filter = m.AdvancedSearchQuery
+		m.DetailViewState.ScrollTop = 0
+	}
 }
 
 // customSearchTitle returns the panel title override for the search/filter panel
@@ -813,8 +1015,8 @@ func (m *Model) customSearchTitle() string {
 	if t := cv.SearchTitle(); t != "" {
 		return t
 	}
-	// Model-level overrides (e.g. list/diff/graph panel filter mode).
-	if (m.ViewMode == "list" || m.ViewMode == "diff" || m.ViewMode == "graph") && m.ListPanelMode == ListPanelModeFilter {
+	// Model-level overrides (e.g. list/diff/graph/plan/detail panel filter mode).
+	if (m.ViewMode == "list" || m.ViewMode == "diff" || m.ViewMode == "graph" || m.ViewMode == "plan" || m.ViewMode == "detail") && m.ListPanelMode == ListPanelModeFilter {
 		return "Filter"
 	}
 	return "" // default "Search"

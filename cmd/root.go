@@ -1290,6 +1290,11 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 			os.Exit(1)
 		}
 	case "auto":
+		// Schema-aware phased execution plan rendering when x-kvx-plan matches the node.
+		if displaySchema != nil && displaySchema.Plan != nil && formatter.IsPlanCollection(node, displaySchema.Plan, true) {
+			fmt.Print(renderPlanCLI(node, width, noColor, displaySchema, tableOpts)) //nolint:forbidigo
+			return
+		}
 		// Schema-aware phased DAG rendering when x-kvx-graph matches the node.
 		if displaySchema != nil && displaySchema.Graph != nil && formatter.IsGraphCollection(node, displaySchema.Graph, true) {
 			fmt.Print(renderGraphCLI(node, width, noColor, displaySchema, tableOpts)) //nolint:forbidigo
@@ -1398,13 +1403,15 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 		fmt.Print(formatter.FormatAsMermaid(node, mermaidOpts)) //nolint:forbidigo
 	case "graph":
 		fmt.Print(renderGraphCLI(node, width, noColor, displaySchema, tableOpts)) //nolint:forbidigo
+	case "plan":
+		fmt.Print(renderPlanCLI(node, width, noColor, displaySchema, tableOpts)) //nolint:forbidigo
 	default:
 		fmt.Fprintf(os.Stderr, "invalid output: %s\n", output)
 		os.Exit(2)
 	}
 }
 
-func renderGraphCLI(node any, width int, noColor bool, displaySchema *tui.DisplaySchema, tableOpts formatter.TableFormatOptions) string {
+func prepareStructuredCLIContext(width int, displaySchema *tui.DisplaySchema, tableOpts formatter.TableFormatOptions) (int, map[string]formatter.ColumnHint, formatter.RenderStyles) {
 	termWidth := width
 	if termWidth <= 0 {
 		w, _ := detectTerminalSize()
@@ -1414,15 +1421,11 @@ func renderGraphCLI(node any, width int, noColor bool, displaySchema *tui.Displa
 			termWidth = w
 		}
 	}
-	var graphCfg *tui.GraphDisplayConfig
 	var mergedHints map[string]formatter.ColumnHint
-	if displaySchema != nil {
-		graphCfg = displaySchema.Graph
-		if len(displaySchema.ColumnHints) > 0 {
-			mergedHints = make(map[string]formatter.ColumnHint, len(displaySchema.ColumnHints)+len(tableOpts.ColumnHints))
-			for k, v := range displaySchema.ColumnHints {
-				mergedHints[k] = v
-			}
+	if displaySchema != nil && len(displaySchema.ColumnHints) > 0 {
+		mergedHints = make(map[string]formatter.ColumnHint, len(displaySchema.ColumnHints))
+		for k, v := range displaySchema.ColumnHints {
+			mergedHints[k] = v
 		}
 	}
 	if len(tableOpts.ColumnHints) > 0 {
@@ -1437,16 +1440,29 @@ func renderGraphCLI(node any, width int, noColor bool, displaySchema *tui.Displa
 	if len(mergedHints) > 0 {
 		styles.ColumnHints = mergedHints
 	}
+	return termWidth, mergedHints, styles
+}
+
+func finalizeStructuredCLIOutput(out string, node any, termWidth int, noColor bool, summaryFooter string, styles formatter.RenderStyles) string {
+	if strings.TrimSpace(summaryFooter) != "" && formatter.ShouldAppendSummaryFooter(node) {
+		out = formatter.AppendSummaryFooter(out, summaryFooter, false, termWidth, noColor, styles)
+	}
+	return out
+}
+
+func renderGraphCLI(node any, width int, noColor bool, displaySchema *tui.DisplaySchema, tableOpts formatter.TableFormatOptions) string {
+	termWidth, mergedHints, styles := prepareStructuredCLIContext(width, displaySchema, tableOpts)
+	var graphCfg *tui.GraphDisplayConfig
+	if displaySchema != nil {
+		graphCfg = displaySchema.Graph
+	}
 	graphOut := formatter.FormatAsGraphWith(node, formatter.GraphOptions{
 		Width:       termWidth,
 		NoColor:     noColor,
 		Config:      graphCfg,
 		ColumnHints: mergedHints,
 	}, styles)
-	if strings.TrimSpace(tableOpts.SummaryFooter) != "" && formatter.ShouldAppendSummaryFooter(node) {
-		graphOut = formatter.AppendSummaryFooter(graphOut, tableOpts.SummaryFooter, false, termWidth, noColor, styles)
-	}
-	return graphOut
+	return finalizeStructuredCLIOutput(graphOut, node, termWidth, noColor, tableOpts.SummaryFooter, styles)
 }
 
 func appendPlainTextSummaryCLI(text, summaryFooter string, width int, noColor bool) string {
@@ -1463,6 +1479,21 @@ func appendPlainTextSummaryCLI(text, summaryFooter string, width int, noColor bo
 	}
 	styles := formatter.StylesFromColors(ui.TableColorsFromTheme(ui.CurrentTheme()))
 	return formatter.AppendSummaryFooter(text, summaryFooter, false, termWidth, noColor, styles)
+}
+
+func renderPlanCLI(node any, width int, noColor bool, displaySchema *tui.DisplaySchema, tableOpts formatter.TableFormatOptions) string {
+	termWidth, mergedHints, styles := prepareStructuredCLIContext(width, displaySchema, tableOpts)
+	var planCfg *tui.PlanDisplayConfig
+	if displaySchema != nil {
+		planCfg = displaySchema.Plan
+	}
+	planOut := formatter.FormatAsPlanWith(node, formatter.PlanOptions{
+		Width:       termWidth,
+		NoColor:     noColor,
+		Config:      planCfg,
+		ColumnHints: mergedHints,
+	}, styles)
+	return finalizeStructuredCLIOutput(planOut, node, termWidth, noColor, tableOpts.SummaryFooter, styles)
 }
 
 func isStringKeyMapCLI(node any) bool {
@@ -1980,12 +2011,34 @@ func validateLimitingFlags() error {
 
 // applyWhereFilter applies the --where per-item boolean filter if set.
 // It prints an error and exits on failure.
-func applyWhereFilter(engine *core.Engine, data interface{}, debugLog bool, dc *debugCollector) interface{} {
+func applyWhereFilter(engine *core.Engine, data interface{}, cfg ui.ThemeConfigFile, debugLog bool, dc *debugCollector) interface{} {
 	if whereExpr == "" {
 		return data
 	}
 	if debugLog {
 		dc.Printf("DBG: Applying --where filter: %s\n", whereExpr)
+	}
+	planCfg, hasPlanSchema := peekPlanConfigForWhere(cfg)
+	explicitPlan := hasPlanSchema || output == "plan"
+	if explicitPlan && formatter.IsPlanCollection(data, planCfg, explicitPlan) {
+		filteredPlan, handled, planErr := formatter.FilterPlanNodeWhere(
+			data,
+			planCfg,
+			explicitPlan,
+			func(items []any) ([]any, error) {
+				return engine.EvaluateWhere(whereExpr, items)
+			},
+		)
+		if planErr != nil {
+			fmt.Fprintf(os.Stderr, "where filter error: %v\n", planErr)
+			if hint := buildWhereHint(planErr, whereExpr); hint != "" {
+				fmt.Fprintln(os.Stderr, hint)
+			}
+			os.Exit(2)
+		}
+		if handled {
+			return filteredPlan
+		}
 	}
 	filtered, err := engine.EvaluateWhere(whereExpr, data)
 	if err != nil {
@@ -2000,6 +2053,37 @@ func applyWhereFilter(engine *core.Engine, data interface{}, debugLog bool, dc *
 	}
 	// EvaluateWhere already returns a fresh []interface{}.
 	return filtered
+}
+
+func peekPlanConfigForWhere(cfg ui.ThemeConfigFile) (*tui.PlanDisplayConfig, bool) {
+	schemaPath := schemaFile
+	if schemaPath == "" && cfg.Formatting.Table.SchemaFile != nil {
+		schemaPath = *cfg.Formatting.Table.SchemaFile
+	}
+	var raw []byte
+	switch {
+	case schemaPath != "":
+		data, err := os.ReadFile(schemaPath)
+		if err != nil {
+			return nil, false
+		}
+		raw = data
+	case len(cfg.Formatting.Table.Schema) > 0:
+		data, err := json.Marshal(cfg.Formatting.Table.Schema)
+		if err != nil {
+			return nil, false
+		}
+		raw = data
+	default:
+		return nil, false
+	}
+	if ds, err := tui.ParseDisplaySchema(raw); err == nil && ds != nil && ds.Plan != nil {
+		return ds.Plan, true
+	}
+	if _, ds, err := tui.ParseSchemaWithDisplay(raw); err == nil && ds != nil && ds.Plan != nil {
+		return ds.Plan, true
+	}
+	return nil, false
 }
 
 var (
@@ -2784,7 +2868,7 @@ var rootCmd = &cobra.Command{
 				os.Exit(1)
 			}
 
-			rootData = applyWhereFilter(engine, rootData, debugLog, dc)
+			rootData = applyWhereFilter(engine, rootData, cfg, debugLog, dc)
 
 			// Evaluate expression for snapshot parity with CLI limiting
 			snapshotNode := rootData
@@ -3211,7 +3295,7 @@ var rootCmd = &cobra.Command{
 			os.Exit(1)
 		}
 
-		root = applyWhereFilter(engine, root, debugLog, dc)
+		root = applyWhereFilter(engine, root, cfg, debugLog, dc)
 
 		// All interactive and snapshot flows are handled earlier; reaching here should
 		// always mean non-interactive CLI output.
@@ -3353,9 +3437,9 @@ var rootCmd = &cobra.Command{
 
 func init() { //nolint:gochecknoinits
 	rootCmd.Flags().BoolVarP(&interactive, "interactive", "i", false, "start interactive TUI")
-	rootCmd.Flags().StringVarP(&output, "output", "o", "auto", "output format: auto|table|card|list|tree|mermaid|graph|yaml|json|toml|csv|raw")
+	rootCmd.Flags().StringVarP(&output, "output", "o", "auto", "output format: auto|table|card|list|tree|mermaid|graph|plan|yaml|json|toml|csv|raw")
 	rootCmd.Flags().StringVarP(&expression, "expression", "e", "", "CEL expression using '_' as root. Examples: '_.items[0].name', 'type(_)'. For special keys use bracket notation: '_.metadata[\"bad-key\"]'.")
-	rootCmd.Flags().StringVarP(&whereExpr, "where", "w", "", "Per-item CEL boolean filter for list data. '_' refers to the current item. Example: '_.type == \"oci\"'")
+	rootCmd.Flags().StringVarP(&whereExpr, "where", "w", "", "Per-item CEL boolean filter for list data and wrapped x-kvx-plan actions. '_' refers to the current item. Example: '_.type == \"oci\"'")
 	rootCmd.Flags().StringVar(&searchTerm, "search", "", "Search keys and values (case-insensitive) and display matches")
 	// --sort requires a value; default comes from config (or none)
 	rootCmd.Flags().StringVar(&sortOrder, "sort", "", "Sort map keys: ascending|asc|descending|desc|none (default from config or none)")
@@ -3376,7 +3460,7 @@ func init() { //nolint:gochecknoinits
 	rootCmd.Flags().IntVar(&limitRecords, "limit", 0, "Limit total number of records displayed")
 	rootCmd.Flags().IntVar(&offsetRecords, "offset", 0, "Skip the first N records")
 	rootCmd.Flags().IntVar(&tailRecords, "tail", 0, "Show the last N records (mutually exclusive with --limit; ignores --offset)")
-	rootCmd.Flags().StringVar(&schemaFile, "schema", "", "path to a JSON Schema file for column/display hints; supports x-kvx-* extensions (x-kvx-list, x-kvx-detail, x-kvx-status, x-kvx-diff, x-kvx-graph, x-kvx-form)")
+	rootCmd.Flags().StringVar(&schemaFile, "schema", "", "path to a JSON Schema file for column/display hints; supports x-kvx-* extensions (x-kvx-list, x-kvx-detail, x-kvx-status, x-kvx-diff, x-kvx-graph, x-kvx-plan, x-kvx-form)")
 	// Tree output options
 	rootCmd.Flags().BoolVar(&treeNoValues, "tree-no-values", false, "Show structure only (hide values) in tree output")
 	rootCmd.Flags().IntVar(&treeMaxDepth, "tree-depth", 0, "Limit tree depth (0 = unlimited)")

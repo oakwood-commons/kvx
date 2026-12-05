@@ -12,11 +12,11 @@ Fast lookup reference for `kvx` interactive panels, keymaps, CLI flags, scripted
 - **Interactive TUI**: `kvx <file> -i` (or pipe `stdin`: `cat data.json | kvx -i`).
 - **One-shot TUI frame**: `kvx <file> --snapshot` renders the exact TUI layout once and exits. Combine with `--press "<keys>"` for deterministic UI automation.
 - **Dimensions**: `--width N` and `--height N` override auto-detected terminal dimensions across TUI, `--snapshot`, and bordered CLI tables.
-- **Schema views**: `--schema <file.json>` enables standard JSON Schema column hints plus `x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, and `x-kvx-form` views (standalone forms run directly via `kvx --schema <form.json> -i` without an input file).
+- **Schema views**: `--schema <file.json>` enables standard JSON Schema column hints plus `x-kvx-list`, `x-kvx-detail` (including `layout: "schema"` property trees), `x-kvx-graph`, `x-kvx-plan`, `x-kvx-status`, and `x-kvx-form` views (standalone forms run directly via `kvx --schema <form.json> -i` without an input file).
 
 ## Panels
 
-- **Data panel**: Displays the current table, Card-List (`x-kvx-list`), Sectioned Detail (`x-kvx-detail`), Phased DAG (`x-kvx-graph`), Status screen (`x-kvx-status`), Form (`x-kvx-form`), or decoded scalar tree. Bottom border shows the `_`-rooted CEL path on the left and `type: selection/total` on the right.
+- **Data panel**: Displays the current table, Card-List (`x-kvx-list`), Sectioned Detail (`x-kvx-detail`), Phased DAG (`x-kvx-graph`), Phased Execution Plan (`x-kvx-plan`), Status screen (`x-kvx-status`), Form (`x-kvx-form`), or decoded scalar tree. Bottom border shows the `_`-rooted CEL path on the left and `type: selection/total` on the right.
 - **Function Palette (`Ctrl+Space`)**: Categorized overlay inside Expression mode showing signatures, descriptions, type-to-filter search, and live CEL examples.
 - **Input panel**: Single-line bordered input (`Expression` or `Search`), shown only while active.
 - **Info / Status row**: Displays copy confirmations, `decoded` badges, CEL completion hints, and evaluation errors.
@@ -38,7 +38,8 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
 | Switch left/right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
 | Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` | `F3` |
-| Filter current map keys | `f` | `Ctrl+L` | `F4` |
+| Filter current map keys / schema view | `f` | `Ctrl+L` | `F4` |
+| Fold / expand schema subtrees | `Space` *(in schema detail)* | `Space` *(in schema detail)* | `Space` *(in schema detail)* |
 | Copy current path or expression | `y` | `Alt+w` | `F5` |
 | Copy current value (raw or JSON) | `Y` | `Alt+W` | *(unbound; set via `ui.menu.copy_value`)* |
 | Toggle CEL Expression mode | `:` | `Alt+x` | `F6` |
@@ -67,8 +68,8 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 - On the CLI or at startup, `--auto-decode lazy` decodes target scalar results on navigation, and `--auto-decode eager` recursively decodes all string leaves (up to depth 20) before `--where` and `--expression` run.
 
 ### Master-Detail Split Preview (`s` and `Tab`)
-- On wide terminals (`>= 110` columns), `x-kvx-list`, `x-kvx-graph`, and object-array table nodes automatically split the data panel into a navigable left pane (`~40%`) and a live right detail/preview pane (`~60%`), collapsing back to single-pane below `90` columns.
-- Press `s` (`Alt+s` in Emacs, `F7` in Function mode) on any array, graph, or map node (`>= 90` columns) to toggle the live right-hand preview manually, or configure `ui.split_preview` (`auto` | `always` | `off`), `x-kvx-list.splitPreview`, and `x-kvx-graph.splitPreview`.
+- On wide terminals (`>= 110` columns), `x-kvx-list`, `x-kvx-graph`, `x-kvx-plan`, and object-array table nodes automatically split the data panel into a navigable left pane (`~40%`) and a live right detail/preview pane (`~60%`), collapsing back to single-pane below `90` columns. In `x-kvx-plan` mode, the right pane previews full materialized action inputs for the selected stage/action.
+- Press `s` (`Alt+s` in Emacs, `F7` in Function mode) on any array, graph, plan, or map node (`>= 90` columns) to toggle the live right-hand preview manually, or configure `ui.split_preview` (`auto` | `always` | `off`), `x-kvx-list.splitPreview`, `x-kvx-graph.splitPreview`, and `x-kvx-plan.splitPreview`.
 - Press `Tab` / `Shift+Tab` (when the input bar is closed) to focus the right preview pane and scroll vertically with `j` / `k` / `PgUp` / `PgDn` / `g` / `G`; press `Esc`, `h`, or `Tab` to return focus to the left list.
 
 ## CLI Flag Summary
@@ -76,11 +77,11 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | Flag | Description |
 |------|-------------|
 | `-i, --interactive` | Launch the interactive TUI |
-| `-o, --output <fmt>` | Output mode: `auto` (default), `table`, `card`, `list`, `tree`, `mermaid`, `graph`, `yaml`, `json`, `toml`, `csv`, `raw` |
-| `-w, --where <cel>` | Per-item boolean CEL filter for list data (`_` = current item) |
+| `-o, --output <fmt>` | Output mode: `auto` (default), `table`, `card`, `list`, `tree`, `mermaid`, `graph`, `plan`, `yaml`, `json`, `toml`, `csv`, `raw` |
+| `-w, --where <cel>` | Per-item boolean CEL filter for list data and wrapped `x-kvx-plan` actions (`_` = current item) |
 | `-e, --expression <cel>` | Evaluate CEL expression against root `_` |
 | `--auto-decode <mode>` | Decode serialized string leaves: `lazy`, `eager`, or `disabled` (default manual via `Enter`) |
-| `--schema <path>` | JSON Schema file for column hints and `x-kvx-*` TUI views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, `x-kvx-form`) |
+| `--schema <path>` | JSON Schema file for column hints and `x-kvx-*` TUI views (`x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-plan`, `x-kvx-status`, `x-kvx-form`) |
 | `--config-file <path>` | Load configuration from a custom YAML file instead of `~/.config/kvx/config.yaml` |
 | `--column-order <keys>` | Comma-separated preferred key/column order |
 | `--array-style <style>` | Array index format: `none` (default), `index`, `numbered`, `bullet` |
@@ -111,8 +112,8 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 When embedding `tui.Render(node, tui.FormatAuto, opts)` or `tui.RenderTable(node, opts)` in Go host CLIs (and in `kvx diff` expression output), `kvx` adapts static output to the data shape, optional schema, and terminal width:
 
 - **Scalars & scalar slices**: Strings, numbers, booleans, `nil`, `fmt.Stringer` values, and slices/arrays of scalars emit bare plain text in `FormatAuto` (one line per value; empty string for empty slices) with no borders or `(value)` headers. Explicit `tui.FormatTable` retains `RenderTable` framing.
-- **Schema views**: Collections matching `x-kvx-graph` render as phased DAGs (`FormatGraph`), and single objects with `x-kvx-detail` render as unclipped cards (`FormatCard`).
-- **Nested maps -> tree**: String-keyed maps (without `x-kvx-detail` or `x-kvx-graph`) whose non-hidden values include child string-keyed maps or non-empty slices of maps automatically render via `FormatTree`. Setting `OmitEmpty: true` on `TableOptions`, `TreeOptions`, or `ListOptions` suppresses empty (`""`, `nil`, `[]`, `{}`) entries while preserving `false` and `0`. Flat scalar maps remain compact 2-column `KEY | VALUE` tables.
+- **Schema views**: Collections matching `x-kvx-plan` render as phased execution plans (`FormatPlan`), collections matching `x-kvx-graph` render as phased DAGs (`FormatGraph`), and single objects with `x-kvx-detail` render as unclipped cards (`FormatCard`).
+- **Nested maps -> tree**: String-keyed maps (without `x-kvx-detail`, `x-kvx-graph`, or `x-kvx-plan`) whose non-hidden values include child string-keyed maps or non-empty slices of maps automatically render via `FormatTree`. Setting `OmitEmpty: true` on `TableOptions`, `TreeOptions`, or `ListOptions` suppresses empty (`""`, `nil`, `[]`, `{}`) entries while preserving `false` and `0`. Flat scalar maps remain compact 2-column `KEY | VALUE` tables.
 - **Header normalization & priority column elision**: Columnar tables in `FormatAuto` humanize unhinted property headers to Title Case (`HeaderCaseTitle`; configurable on `TableOptions.HeaderCase` as `raw`, `title`, `upper`, or `lower`, with `RenderTable` defaulting to `raw`). In `ColumnarModeAuto` when priority hints are present and a table exceeds terminal width, `RenderTable` progressively drops the lowest-`Priority` optional columns (keeping at least 2 visible columns and never dropping `SelectColumns`, `RequiredColumns`, or schema-required fields) before falling back.
 - **Narrow-terminal fallback**: When fewer than 2 columns fit readably, `RenderTable` renders compact `x-kvx-list` items (`titleField`, `badgeFields`, `subtitleField`, `secondaryFields`) if `Schema.List` is configured; otherwise it falls back to `RenderList` preserving `ColumnOrder` and `RequiredColumns` while omitting empty (`""`, `nil`, `[]`, `{}`) optional fields.
 
@@ -142,4 +143,50 @@ When embedding `tui.Render(node, tui.FormatAuto, opts)` or `tui.RenderTable(node
 }
 ```
 
-See the [Schema-Driven Views tutorial](/docs/tutorials/schema-views/) and [Library Usage](/docs/library-usage/#column-display-hints--json-schema-parseschemawithdisplay) for full examples covering `x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-status`, and `x-kvx-form`.
+See the [Schema-Driven Views tutorial](/docs/tutorials/schema-views/) and [Library Usage](/docs/library-usage/#column-display-hints--json-schema-parseschemawithdisplay) for full examples covering `x-kvx-list`, `x-kvx-detail`, `x-kvx-graph`, `x-kvx-plan`, `x-kvx-status`, and `x-kvx-form`.
+
+### Schema Property-Tree Layout (`layout: "schema"` & `tui.RenderSchemaDoc`)
+
+Use `layout: "schema"` inside an `x-kvx-detail` section (or call `tui.RenderSchemaDoc(schemaOrFields, tui.SchemaDocOptions{Width: 80})` directly) to render width-wrapped, `NoColor`-safe recursive type documentation without custom ANSI formatting:
+
+- **Accepted inputs**: Standard JSON Schema objects (`properties`, `required`, `items`, `additionalProperties`, `allOf`/`anyOf`/`oneOf`, and `$defs`/`definitions` with cyclic `$ref` and max-depth guards) or pre-normalized field slices/maps (`name`, `type`, `required`, `description`, `default`, `enum`, `validation`, `example`, `fields`/`children`).
+- **Rendered structure**: Each property renders a `name <type> *` header (`*` when required), wrapped description (supporting inline code spans), dim `Default:`, `Enum:`, `Validation:`, and `Example:` metadata lines, and indented nested object/array children. Order top-level properties explicitly via `section.columnOrder` or `SchemaDocOptions.FieldOrder`.
+- **Programmatic options (`tui.SchemaDocOptions`)**: Configure `Width`, `NoColor`, `Title`, `MaxDepth` (default `12`), `FieldOrder`, `Theme`, `Filter`, and `Collapsed`.
+- **Interactive mode (`-i`)**: Supports `/` deep search, `f` real-time property filtering (intersected with `/` when both are active), `v` raw-table toggle, and `Space` to collapse or expand nested object/array subtrees.
+
+```json
+{
+  "type": "object",
+  "x-kvx-detail": {
+    "titleField": "name",
+    "sections": [
+      { "fields": ["version", "category"], "layout": "inline" },
+      { "title": "Input Schema", "fields": ["inputSchema"], "layout": "schema" }
+    ]
+  }
+}
+```
+
+### Phased Execution Plan View (`x-kvx-plan` & `tui.RenderPlan`)
+
+Use `x-kvx-plan` (`PlanDisplayConfig`) with `-o plan`, `-o auto`, `tui.FormatPlan`, or `tui.RenderPlan(node, tui.PlanOptions{Width: 100})` to render dry-run / `WhatIf` execution plans:
+
+- **Rendered structure**: Groups actions into phases (`Phase 1`, `Phase 2`, ... from explicit `phases`/`phasesField`, per-action `phaseField`, or topological `dependsOn` waves), displaying semantic badges (`[run]`, `[skip]`, `[create]`, `[update]`, `[delete]`, `[noop]`), wrapped `whatIf`/summary descriptions, dim metadata (`when`, `dependsOn`, `deferred`, `fingerprint`), optional materialized `inputs` subtrees (`showInputs`, `maxInputLines`), recursive child actions, and a styled trailing `Warnings` section.
+- **Upstream secret sanitization**: Like `x-kvx-graph`, plan views render the document as supplied; callers should sanitize sensitive input values upstream before passing data to `kvx` (for example via `tui.RedactFormSecrets`).
+- **Interactive mode (`-i`)**: Navigate actions and stages (`j`/`k` or `Up`/`Down` across actions, `h`/`l` or `Left`/`Right` across phases, `Enter` to drill into an action), search with `/`, filter interactively with `f` (or type-ahead) and on the CLI with `-w <cel>` (works on both action arrays and wrapped plan objects), toggle raw view with `v`, and inspect full materialized action inputs in the right split-preview pane (`Tab` to focus and scroll).
+
+```json
+{
+  "type": "object",
+  "x-kvx-collectionTitle": "Deployment Dry-Run Plan",
+  "x-kvx-plan": {
+    "actionsField": "actions",
+    "statusField": "status",
+    "summaryField": "whatIf",
+    "warningsField": "warnings",
+    "splitPreview": "auto",
+    "splitRatio": 0.45
+  }
+}
+```
+
