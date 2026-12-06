@@ -18,6 +18,7 @@ import (
 	"github.com/go-logr/logr"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	runewidth "github.com/mattn/go-runewidth"
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
@@ -2277,24 +2278,6 @@ func TestYAMLFormatOptionsFromConfig_Custom(t *testing.T) {
 	assert.True(t, opts.ExpandEscapedNewlines)
 }
 
-// --- renderTableFromNode test ---
-
-func TestRenderTableFromNode_Map(t *testing.T) {
-	node := map[string]interface{}{"key": "value", "count": 42}
-	out := renderTableFromNode(node, true, 0, 0, 80, formatter.DefaultTableFormatOptions())
-	assert.Contains(t, out, "key")
-	assert.Contains(t, out, "value")
-}
-
-func TestRenderTableFromNode_Array(t *testing.T) {
-	node := []interface{}{
-		map[string]interface{}{"name": "alice"},
-		map[string]interface{}{"name": "bob"},
-	}
-	out := renderTableFromNode(node, true, 0, 0, 80, formatter.DefaultTableFormatOptions())
-	assert.Contains(t, out, "alice")
-}
-
 // --- CLI integration: list & tree output ---
 
 func TestCLI_ListOutput(t *testing.T) {
@@ -2625,7 +2608,7 @@ func TestCLI_CardOutputAutoAndSparseSemanticTable(t *testing.T) {
 		assert.NotContains(t, tableOut, "secret-value")
 		assert.NotContains(t, tableOut, "internalToken")
 
-		// Narrow single-object -o table (wide-data renderTableFromNode path) also omits hiddenFields
+		// Narrow single-object -o table (wide-data non-fitContent path) also omits hiddenFields
 		narrowTableOut := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "24", "-e", "_[1]", "-o", "table"})
 		assert.NotContains(t, narrowTableOut, "secret-value")
 		assert.NotContains(t, narrowTableOut, "internalToken")
@@ -2859,5 +2842,127 @@ func TestRenderColumnarBorderedTable_PhantomFlexAndDivider(t *testing.T) {
 		innerW := boxW - 2
 		assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", lines[2],
 			"CLI bordered columnar header divider must fill inner width:\n%s", out)
+	})
+}
+
+func TestRenderBorderedTable_MapHeaderDividerFillsInnerWidth(t *testing.T) {
+	narrowMap := map[string]any{
+		"a": 1,
+		"b": 2,
+		"c": 3,
+	}
+
+	t.Run("narrow map widened by AppName fills divider in NoColor and Color", func(t *testing.T) {
+		for _, noColor := range []bool{true, false} {
+			out := renderBorderedTableWithOptions(narrowMap, noColor, 0, 0, 80, "scafctl eval cel", "_", formatter.DefaultTableFormatOptions())
+			lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+			require.GreaterOrEqual(t, len(lines), 6)
+			boxW := runewidth.StringWidth(ansi.Strip(lines[0]))
+			innerW := boxW - 2
+			assert.LessOrEqual(t, boxW, 80)
+			assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", ansi.Strip(lines[2]),
+				"CLI bordered map header divider must fill inner width (noColor=%v):\n%s", noColor, ansi.Strip(out))
+		}
+	})
+
+	t.Run("narrow map widened by footer Path fills divider in NoColor and Color", func(t *testing.T) {
+		for _, noColor := range []bool{true, false} {
+			out := renderBorderedTableWithOptions(narrowMap, noColor, 0, 0, 80, "kvx", "_.services.gateway.endpoints", formatter.DefaultTableFormatOptions())
+			lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+			require.GreaterOrEqual(t, len(lines), 6)
+			boxW := runewidth.StringWidth(ansi.Strip(lines[0]))
+			innerW := boxW - 2
+			assert.LessOrEqual(t, boxW, 80)
+			assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", ansi.Strip(lines[2]),
+				"footer-widened CLI bordered map divider must fill inner width (noColor=%v):\n%s", noColor, ansi.Strip(out))
+			for _, ln := range lines {
+				assert.Equal(t, boxW, runewidth.StringWidth(ansi.Strip(ln)))
+			}
+		}
+	})
+
+	t.Run("wide map non-fitContent path fills divider without trailing space", func(t *testing.T) {
+		wideMap := map[string]any{
+			"name":        "service-alpha",
+			"description": strings.Repeat("x", 100),
+		}
+		for _, noColor := range []bool{true, false} {
+			for _, valW := range []int{0, 20} {
+				out := renderBorderedTableWithOptions(wideMap, noColor, 0, valW, 80, "kvx", "_", formatter.DefaultTableFormatOptions())
+				lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+				require.GreaterOrEqual(t, len(lines), 5)
+				boxW := runewidth.StringWidth(ansi.Strip(lines[0]))
+				assert.Equal(t, 80, boxW)
+				innerW := boxW - 2
+				assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", ansi.Strip(lines[2]),
+					"wide CLI bordered map header divider must fill inner width (noColor=%v, valW=%d):\n%s", noColor, valW, ansi.Strip(out))
+			}
+		}
+	})
+
+	t.Run("renderBorderedTableRows fills divider when widened by AppName or footer Path", func(t *testing.T) {
+		rows := [][]string{
+			{"a", "1"},
+			{"b", "2"},
+		}
+		cases := []struct {
+			name    string
+			appName string
+			path    string
+		}{
+			{name: "wide AppName", appName: "very-long-application-banner-title-for-rows", path: "_.rows"},
+			{name: "wide footer Path", appName: "kvx", path: "_.services.gateway.health.endpoints.status"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				out := renderBorderedTableRows(rows, true, 10, 20, 80, tc.appName, tc.path, nil)
+				lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+				require.GreaterOrEqual(t, len(lines), 5)
+				boxW := runewidth.StringWidth(lines[0])
+				innerW := boxW - 2
+				assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", lines[2],
+					"bordered rows table divider must fill inner width:\n%s", out)
+				for _, ln := range lines {
+					assert.Equal(t, boxW, runewidth.StringWidth(ln))
+				}
+			})
+		}
+	})
+
+	t.Run("card fallback on wide object array preserves schema hidden-field filtering", func(t *testing.T) {
+		dir := t.TempDir()
+		dataPath := filepath.Join(dir, "items.json")
+		schemaPath := filepath.Join(dir, "schema.json")
+		dataJSON := `[
+  {"name": "service-alpha", "status": "ok", "summary": "` + strings.Repeat("x", 90) + `", "secret": "top-secret-token-1"},
+  {"name": "service-beta", "status": "warn", "summary": "` + strings.Repeat("y", 90) + `", "secret": "top-secret-token-2"}
+]`
+		schemaJSON := `{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "name": {"type": "string"},
+      "status": {"type": "string"},
+      "summary": {"type": "string"},
+      "secret": {"type": "string", "deprecated": true}
+    }
+  }
+}`
+		require.NoError(t, os.WriteFile(dataPath, []byte(dataJSON), 0o600))
+		require.NoError(t, os.WriteFile(schemaPath, []byte(schemaJSON), 0o600))
+
+		out := runCLI(t, []string{"kvx", dataPath, "--schema", schemaPath, "--no-color", "--width", "80", "-o", "card"})
+		assert.Contains(t, out, "service-alpha")
+		assert.Contains(t, out, "service-beta")
+		assert.NotContains(t, out, "top-secret-token-1")
+		assert.NotContains(t, out, "top-secret-token-2")
+		assert.NotContains(t, out, "SECRET")
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		boxW := runewidth.StringWidth(lines[0])
+		assert.Equal(t, "│"+strings.Repeat("─", boxW-2)+"│", lines[2],
+			"card fallback columnar table divider must fill full inner width:\n%s", out)
 	})
 }

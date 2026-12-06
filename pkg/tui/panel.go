@@ -514,6 +514,9 @@ func RenderTable(node any, opts TableOptions) string {
 		if tableWidth < minTableWidth {
 			tableWidth = minTableWidth
 		}
+		if tableWidth > 2 {
+			styles.MinSeparatorWidth = tableWidth - 2
+		}
 	}
 
 	m := ui.InitialModel(node)

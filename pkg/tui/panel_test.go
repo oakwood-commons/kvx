@@ -2603,3 +2603,159 @@ func TestRenderTable_BorderedColumnarHeaderDividerFillsInnerWidth(t *testing.T) 
 			"grouped bordered table header divider must fill full inner width:\n%s", out)
 	})
 }
+
+func TestRenderTable_BorderedMapHeaderDividerFillsInnerWidth(t *testing.T) {
+	narrowMap := map[string]any{
+		"a": 1,
+		"b": 2,
+		"c": 3,
+	}
+
+	t.Run("widened by AppName NoColor", func(t *testing.T) {
+		out := RenderTable(narrowMap, TableOptions{
+			Bordered: true,
+			NoColor:  true,
+			Width:    80,
+			AppName:  "scafctl eval cel",
+			Path:     "_",
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 6)
+		boxW := lipgloss.Width(lines[0])
+		innerW := boxW - 2
+		assert.LessOrEqual(t, boxW, 80, "bordered table must not overflow termWidth")
+		assert.Greater(t, innerW, 10, "box inner width should widen for AppName")
+		assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", lines[2],
+			"header divider must fill full inner width without trailing spaces:\n%s", out)
+		for _, ln := range lines {
+			assert.Equal(t, boxW, lipgloss.Width(ln))
+		}
+	})
+
+	t.Run("widened by AppName Color", func(t *testing.T) {
+		out := RenderTable(narrowMap, TableOptions{
+			Bordered: true,
+			NoColor:  false,
+			Width:    80,
+			AppName:  "scafctl eval cel",
+			Path:     "_",
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 6)
+		boxW := lipgloss.Width(lines[0])
+		innerW := boxW - 2
+		assert.LessOrEqual(t, boxW, 80, "bordered table must not overflow termWidth")
+		assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", ansi.Strip(lines[2]),
+			"colored header divider must fill full inner width without trailing spaces:\n%s", ansi.Strip(out))
+		for _, ln := range lines {
+			assert.Equal(t, boxW, lipgloss.Width(ln))
+		}
+	})
+
+	t.Run("widened by footer Path NoColor and Color", func(t *testing.T) {
+		for _, noColor := range []bool{true, false} {
+			out := RenderTable(narrowMap, TableOptions{
+				Bordered: true,
+				NoColor:  noColor,
+				Width:    80,
+				AppName:  "kvx",
+				Path:     "_.services.gateway.endpoints",
+			})
+			lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+			require.GreaterOrEqual(t, len(lines), 6)
+			boxW := lipgloss.Width(lines[0])
+			innerW := boxW - 2
+			assert.LessOrEqual(t, boxW, 80)
+			assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", ansi.Strip(lines[2]),
+				"footer-widened divider must fill full inner width (noColor=%v):\n%s", noColor, ansi.Strip(out))
+			for _, ln := range lines {
+				assert.Equal(t, boxW, lipgloss.Width(ln))
+			}
+		}
+	})
+
+	t.Run("empty map widened by AppName fills divider", func(t *testing.T) {
+		out := RenderTable(map[string]any{}, TableOptions{
+			Bordered: true,
+			NoColor:  true,
+			Width:    80,
+			AppName:  "scafctl eval cel",
+			Path:     "_",
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 4)
+		boxW := lipgloss.Width(lines[0])
+		innerW := boxW - 2
+		assert.LessOrEqual(t, boxW, 80)
+		assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", lines[2],
+			"empty map divider must fill full inner width:\n%s", out)
+		for _, ln := range lines {
+			assert.Equal(t, boxW, lipgloss.Width(ln))
+		}
+	})
+
+	t.Run("non-fitContent bordered path fills divider when ValueColWidth is narrower than box", func(t *testing.T) {
+		wideMap := map[string]any{
+			"name":        "service-alpha",
+			"description": strings.Repeat("x", 100),
+		}
+		for _, noColor := range []bool{true, false} {
+			out := RenderTable(wideMap, TableOptions{
+				Bordered:      true,
+				NoColor:       noColor,
+				Width:         80,
+				ValueColWidth: 25,
+				AppName:       "kvx",
+				Path:          "_",
+			})
+			lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+			require.GreaterOrEqual(t, len(lines), 5)
+			boxW := lipgloss.Width(lines[0])
+			assert.Equal(t, 80, boxW)
+			innerW := boxW - 2
+			assert.Equal(t, "│"+strings.Repeat("─", innerW)+"│", ansi.Strip(lines[2]),
+				"non-fitContent bordered divider must fill full inner width (noColor=%v):\n%s", noColor, ansi.Strip(out))
+			for _, ln := range lines {
+				assert.Equal(t, boxW, lipgloss.Width(ln))
+			}
+		}
+	})
+
+	t.Run("narrow terminal width boundary does not overflow termWidth", func(t *testing.T) {
+		wideMap := map[string]any{
+			"name":        "service-alpha",
+			"description": strings.Repeat("x", 100),
+		}
+		out := RenderTable(wideMap, TableOptions{
+			Bordered: true,
+			NoColor:  true,
+			Width:    40,
+			AppName:  "kvx",
+			Path:     "_",
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		boxW := lipgloss.Width(lines[0])
+		assert.Equal(t, 40, boxW)
+		assert.Equal(t, "│"+strings.Repeat("─", boxW-2)+"│", lines[2],
+			"narrow bordered table divider must fill full inner width without overflowing:\n%s", out)
+		for _, ln := range lines {
+			assert.Equal(t, boxW, lipgloss.Width(ln))
+		}
+	})
+
+	t.Run("borderless mode preserves header-matched divider without borders", func(t *testing.T) {
+		out := RenderTable(narrowMap, TableOptions{
+			Bordered: false,
+			NoColor:  true,
+			Width:    80,
+			AppName:  "scafctl eval cel",
+			Path:     "_",
+		})
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 5)
+		assert.NotContains(t, out, "│")
+		assert.Equal(t, strings.Repeat("─", lipgloss.Width(lines[0])), lines[1],
+			"borderless divider should match header width exactly:\n%s", out)
+	})
+}

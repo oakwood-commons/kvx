@@ -578,6 +578,9 @@ func renderBorderedTableWithOptions(node interface{}, noColor bool, keyColWidth,
 	if tableWidth < minTableWidth {
 		tableWidth = minTableWidth
 	}
+	if tableWidth > 2 {
+		styles.MinSeparatorWidth = tableWidth - 2
+	}
 
 	// Render table content with the fitted width
 	var tableView string
@@ -585,7 +588,21 @@ func renderBorderedTableWithOptions(node interface{}, noColor bool, keyColWidth,
 		tableView = formatter.RenderTableFitContentWith(rows, noColor, tableWidth-2, tableOpts.ColumnOrder, styles)
 	} else {
 		// Use standard layout-based rendering for wide data
-		tableView = renderTableFromNode(node, noColor, keyColWidth, valueColWidth, tableWidth, tableOpts)
+		m := ui.InitialModel(node)
+		m.NoColor = noColor
+		m.Root = node
+		m.Node = node
+		m.WinWidth = tableWidth
+		m.Layout.SetDimensions(tableWidth, 24)
+		effKeyWidth := autoCLIKeyColWidth(node, keyColWidth)
+		m.KeyColWidth = effKeyWidth
+		m.ConfiguredKeyColWidth = effKeyWidth
+		m.ConfiguredValueColWidth = valueColWidth
+		keyW, valueW := m.Layout.CalculateColumnWidths(m.ConfiguredKeyColWidth, m.ConfiguredValueColWidth, m.AutoKeyColumnWidth)
+		if valueW > 1 {
+			valueW--
+		}
+		tableView = formatter.RenderTableWith(node, noColor, keyW, valueW, tableOpts.ColumnOrder, styles)
 	}
 
 	// Get theme colors for header and footer
@@ -685,6 +702,31 @@ func renderBorderedTableWithOptions(node interface{}, noColor bool, keyColWidth,
 	return output
 }
 
+func autoCLIKeyColWidth(node any, keyColWidth int) int {
+	if keyColWidth > 0 {
+		return keyColWidth
+	}
+	maxKey := 0
+	if n, ok := node.(map[string]any); ok {
+		for k := range n {
+			if w := lipgloss.Width(k); w > maxKey {
+				maxKey = w
+			}
+		}
+	}
+	if maxKey <= 0 {
+		return 0
+	}
+	w := maxKey + 2
+	if w < 8 {
+		w = 8
+	}
+	if w > ui.DefaultKeyColWidth {
+		w = ui.DefaultKeyColWidth
+	}
+	return w
+}
+
 func autoKeyWidthFromRows(rows [][]string, maxPreset int) int {
 	if maxPreset <= 0 {
 		maxPreset = ui.DefaultKeyColWidth
@@ -712,6 +754,10 @@ func autoKeyWidthFromRows(rows [][]string, maxPreset int) int {
 }
 
 func renderTableFromRows(rows [][]string, noColor bool, keyColWidth, valueColWidth int, widthHint int) string {
+	return renderTableFromRowsWithMinSep(rows, noColor, keyColWidth, valueColWidth, widthHint, 0)
+}
+
+func renderTableFromRowsWithMinSep(rows [][]string, noColor bool, keyColWidth, valueColWidth int, widthHint int, minSeparatorWidth int) string {
 	termWidth := widthHint
 	if termWidth <= 0 {
 		w, _ := detectTerminalSize()
@@ -732,8 +778,11 @@ func renderTableFromRows(rows [][]string, noColor bool, keyColWidth, valueColWid
 		valueW--
 	}
 	th := ui.CurrentTheme()
-	formatter.SetTableTheme(ui.TableColorsFromTheme(th))
-	output := formatter.RenderRows(rows, noColor, keyW, valueW)
+	tc := ui.TableColorsFromTheme(th)
+	formatter.SetTableTheme(tc)
+	styles := formatter.StylesFromColors(tc)
+	styles.MinSeparatorWidth = minSeparatorWidth
+	output := formatter.RenderRowsWith(rows, noColor, keyW, valueW, styles)
 	if !strings.HasSuffix(output, "\n") {
 		output += "\n"
 	}
@@ -762,13 +811,36 @@ func renderBorderedTableRows(rows [][]string, noColor bool, keyColWidth, valueCo
 		tableWidth = naturalTableWidth
 	}
 
+	// Calculate footer width requirements: ╰ path ─ type: count ╯
+	visibleRows := len(rows)
+	selectedRow := 0
+	if visibleRows > 0 {
+		selectedRow = 1
+	}
+	pathWithSpace := fmt.Sprintf(" %s ", path)
+	typeLabel := cliNodeTypeLabel(nodeForType)
+	if typeLabel == "any" {
+		typeLabel = ""
+	} else if typeLabel != "" {
+		typeLabel += ": "
+	}
+	countWithSpace := fmt.Sprintf(" %s%d/%d ", typeLabel, selectedRow, visibleRows)
+	minFooterWidth := lipgloss.Width(pathWithSpace) + lipgloss.Width(countWithSpace) + 3 // +2 corners +1 min dash
+
 	// Ensure minimum width for title/footer visibility
 	minTableWidth := lipgloss.Width(appName) + 6 // app name + corners + padding
+	if minFooterWidth > minTableWidth {
+		minTableWidth = minFooterWidth
+	}
 	if tableWidth < minTableWidth {
 		tableWidth = minTableWidth
 	}
 
-	tableView := renderTableFromRows(rows, noColor, keyColWidth, valueColWidth, tableWidth)
+	minSepWidth := 0
+	if tableWidth > 2 {
+		minSepWidth = tableWidth - 2
+	}
+	tableView := renderTableFromRowsWithMinSep(rows, noColor, keyColWidth, valueColWidth, tableWidth, minSepWidth)
 
 	// Get theme colors for header and footer
 	theme := ui.CurrentTheme()
@@ -790,21 +862,6 @@ func renderBorderedTableRows(rows [][]string, noColor bool, keyColWidth, valueCo
 			Foreground(theme.SeparatorColor)
 		topBorderLine = borderStyle.Render(topBorderLine)
 	}
-
-	visibleRows := len(rows)
-	selectedRow := 0
-	if visibleRows > 0 {
-		selectedRow = 1
-	}
-
-	pathWithSpace := fmt.Sprintf(" %s ", path)
-	typeLabel := cliNodeTypeLabel(nodeForType)
-	if typeLabel == "any" {
-		typeLabel = ""
-	} else if typeLabel != "" {
-		typeLabel += ": "
-	}
-	countWithSpace := fmt.Sprintf(" %s%d/%d ", typeLabel, selectedRow, visibleRows)
 
 	dashes := tableWidth - lipgloss.Width(pathWithSpace) - lipgloss.Width(countWithSpace) - 2 // -2 for corners
 	if dashes < 0 {
@@ -1049,100 +1106,6 @@ func renderColumnarBorderedTable(node interface{}, noColor bool, widthHint int, 
 	return output
 }
 
-// renderTableFromNode creates a minimal TUI model and renders just the table component.
-// This ensures CLI table output uses the same rendering code as snapshot mode, honoring themes.
-// widthHint allows callers to respect --width flags when stdout size is not the desired width.
-func renderTableFromNode(node interface{}, noColor bool, keyColWidth, valueColWidth int, widthHint int, tableOpts formatter.TableFormatOptions) string {
-	node = formatter.ProjectObjectMap(node, tableOpts.HiddenColumns, tableOpts.SelectColumns, tableOpts.ColumnHints)
-	if len(tableOpts.SelectColumns) > 0 && len(tableOpts.ColumnOrder) == 0 {
-		tableOpts.ColumnOrder = tableOpts.SelectColumns
-	}
-	// Create a minimal model for table rendering
-	m := ui.InitialModel(node)
-	m.NoColor = noColor
-	m.Root = node
-	m.Node = node
-
-	// Set window dimensions first (needed for column width calculation)
-	termWidth := widthHint
-	if termWidth <= 0 {
-		w, _ := detectTerminalSize()
-		if w <= 0 {
-			termWidth = defaultFallbackTermWidth // fallback to generous width
-		} else {
-			termWidth = w
-		}
-	}
-	m.WinWidth = termWidth
-	m.Layout.SetDimensions(termWidth, 24) // Height doesn't matter for CLI
-
-	// Configure requested widths and calculate actual widths using the layout manager
-	if keyColWidth <= 0 {
-		// Shrink key column when keys are short to free space for values in CLI output.
-		maxKey := 0
-		if n, ok := node.(map[string]interface{}); ok {
-			for k := range n {
-				if w := lipgloss.Width(k); w > maxKey {
-					maxKey = w
-				}
-			}
-		}
-		if maxKey > 0 {
-			minKey := 8
-			maxKeyWidth := ui.DefaultKeyColWidth
-			keyColWidth = maxKey + 2
-			if keyColWidth < minKey {
-				keyColWidth = minKey
-			}
-			if keyColWidth > maxKeyWidth {
-				keyColWidth = maxKeyWidth
-			}
-		}
-	}
-	m.KeyColWidth = keyColWidth
-	m.ConfiguredKeyColWidth = keyColWidth
-	m.ConfiguredValueColWidth = valueColWidth
-	keyW, valueW := m.Layout.CalculateColumnWidths(m.ConfiguredKeyColWidth, m.ConfiguredValueColWidth, m.AutoKeyColumnWidth)
-	if valueW > 1 {
-		// Formatter tables use a smaller column separator than the TUI table.
-		// Shrink value width by 1 to keep bordered CLI output aligned.
-		valueW--
-	}
-	var tuiHints map[string]tui.ColumnHint
-	if len(tableOpts.ColumnHints) > 0 {
-		tuiHints = make(map[string]tui.ColumnHint, len(tableOpts.ColumnHints))
-		for k, h := range tableOpts.ColumnHints {
-			tuiHints[k] = tui.ColumnHint{
-				MaxWidth:     h.MaxWidth,
-				HardMaxWidth: h.HardMaxWidth,
-				Priority:     h.Priority,
-				Align:        h.Align,
-				DisplayName:  h.DisplayName,
-				Hidden:       h.Hidden,
-				Flex:         h.Flex,
-				Format:       h.Format,
-				Min:          h.Min,
-				Max:          h.Max,
-			}
-		}
-	}
-	output := tui.RenderTable(node, tui.TableOptions{
-		NoColor:       noColor,
-		KeyColWidth:   keyW,
-		ValueColWidth: valueW,
-		Width:         termWidth,
-		Bordered:      false,
-		ArrayStyle:    tableOpts.ArrayStyle,
-		ColumnarMode:  tableOpts.ColumnarMode,
-		ColumnOrder:   tableOpts.ColumnOrder,
-		ColumnHints:   tuiHints,
-	})
-	if !strings.HasSuffix(output, "\n") {
-		output += "\n"
-	}
-	return output
-}
-
 // effectiveKeyMode returns the KeyMode to use based on CLI flag > env var > config > default.
 func effectiveKeyMode(cfg ui.ThemeConfigFile) ui.KeyMode {
 	if keyMode != "" && ui.IsValidKeyMode(keyMode) {
@@ -1244,7 +1207,11 @@ func printEvalResult(node interface{}, output string, noColor bool, keyColWidth,
 		case !isCollection:
 			fmt.Println(formatter.StringifyPreserveNewlines(node)) //nolint:forbidigo
 		default:
-			fmt.Print(renderBorderedTableWithOptions(node, noColor, keyColWidth, valueColWidth, width, appName, path, tableOpts)) //nolint:forbidigo
+			if shouldUseColumnarWithExplicit(node, tableOpts.ColumnarMode, tableOpts.ColumnarMode == "always" || hasSchemaGuidance) {
+				fmt.Print(renderColumnarBorderedTable(node, noColor, width, appName, path, tableOpts)) //nolint:forbidigo
+			} else {
+				fmt.Print(renderBorderedTableWithOptions(node, noColor, keyColWidth, valueColWidth, width, appName, path, tableOpts)) //nolint:forbidigo
+			}
 		}
 	case "table":
 		// For scalar values, print the raw value instead of a table
