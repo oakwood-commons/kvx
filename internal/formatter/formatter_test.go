@@ -4,7 +4,10 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
 )
 
@@ -749,4 +752,89 @@ func TestRenderTable_MapWithColumnOrder(t *testing.T) {
 	// Remaining rows should be alphabetical: banana, zebra
 	assert.Contains(t, lines[4], "banana")
 	assert.Contains(t, lines[5], "zebra")
+}
+
+func TestKeyValueMinSeparatorWidth(t *testing.T) {
+	rows := [][]string{
+		{"a", "1"},
+		{"b", "2"},
+	}
+
+	t.Run("RenderTableFitContentWith default keeps natural divider width", func(t *testing.T) {
+		styles := CurrentRenderStyles()
+		out := RenderTableFitContentWith(rows, true, 40, nil, styles)
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 4)
+		// Natural width: "KEY"(3) + sep(2) + "VALUE"(5) = 10
+		assert.Equal(t, strings.Repeat("─", 10), lines[1])
+	})
+
+	t.Run("RenderTableFitContentWith extends divider up to MinSeparatorWidth and caps at maxWidth", func(t *testing.T) {
+		styles := CurrentRenderStyles()
+		styles.MinSeparatorWidth = 30
+		out := RenderTableFitContentWith(rows, true, 30, nil, styles)
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 4)
+		assert.Equal(t, strings.Repeat("─", 30), lines[1])
+
+		// MinSeparatorWidth larger than maxWidth is capped at maxWidth
+		styles.MinSeparatorWidth = 50
+		capped := RenderTableFitContentWith(rows, true, 24, nil, styles)
+		cappedLines := strings.Split(strings.TrimRight(capped, "\n"), "\n")
+		require.GreaterOrEqual(t, len(cappedLines), 4)
+		assert.Equal(t, strings.Repeat("─", 24), cappedLines[1])
+
+		// MinSeparatorWidth with maxWidth == 0 extends without capping
+		styles.MinSeparatorWidth = 36
+		uncapped := RenderTableFitContentWith(rows, true, 0, nil, styles)
+		uncappedLines := strings.Split(strings.TrimRight(uncapped, "\n"), "\n")
+		require.GreaterOrEqual(t, len(uncappedLines), 4)
+		assert.Equal(t, strings.Repeat("─", 36), uncappedLines[1])
+
+		// Color mode renders full-width divider without trailing spaces
+		styles.MinSeparatorWidth = 30
+		colored := RenderTableFitContentWith(rows, false, 30, nil, styles)
+		coloredLines := strings.Split(strings.TrimRight(colored, "\n"), "\n")
+		require.GreaterOrEqual(t, len(coloredLines), 4)
+		assert.Equal(t, 30, lipgloss.Width(coloredLines[1]))
+		assert.Equal(t, strings.Repeat("─", 30), ansi.Strip(coloredLines[1]))
+	})
+
+	t.Run("RenderTableWith honors MinSeparatorWidth without shrinking headerWidth", func(t *testing.T) {
+		node := map[string]any{"a": "1", "b": "2"}
+		styles := CurrentRenderStyles()
+		// Default (0): keyWidth(10) + sep(2) + valueWidth(20) = 32
+		defaultOut := RenderTableWith(node, true, 10, 20, nil, styles)
+		defaultLines := strings.Split(strings.TrimRight(defaultOut, "\n"), "\n")
+		require.GreaterOrEqual(t, len(defaultLines), 4)
+		assert.Equal(t, strings.Repeat("─", 32), defaultLines[1])
+
+		// Wider MinSeparatorWidth extends divider
+		styles.MinSeparatorWidth = 60
+		wideOut := RenderTableWith(node, true, 10, 20, nil, styles)
+		wideLines := strings.Split(strings.TrimRight(wideOut, "\n"), "\n")
+		require.GreaterOrEqual(t, len(wideLines), 4)
+		assert.Equal(t, strings.Repeat("─", 60), wideLines[1])
+
+		// Smaller MinSeparatorWidth never shrinks below headerWidth
+		styles.MinSeparatorWidth = 10
+		narrowOut := RenderTableWith(node, true, 10, 20, nil, styles)
+		narrowLines := strings.Split(strings.TrimRight(narrowOut, "\n"), "\n")
+		require.GreaterOrEqual(t, len(narrowLines), 4)
+		assert.Equal(t, strings.Repeat("─", 32), narrowLines[1])
+	})
+
+	t.Run("RenderRowsWith honors MinSeparatorWidth", func(t *testing.T) {
+		styles := CurrentRenderStyles()
+		defaultOut := RenderRowsWith(rows, true, 10, 20, styles)
+		defaultLines := strings.Split(strings.TrimRight(defaultOut, "\n"), "\n")
+		require.GreaterOrEqual(t, len(defaultLines), 4)
+		assert.Equal(t, strings.Repeat("─", 32), defaultLines[1])
+
+		styles.MinSeparatorWidth = 50
+		out := RenderRowsWith(rows, true, 10, 20, styles)
+		lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+		require.GreaterOrEqual(t, len(lines), 4)
+		assert.Equal(t, strings.Repeat("─", 50), lines[1])
+	})
 }

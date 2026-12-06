@@ -66,6 +66,10 @@ type RenderStyles struct {
 	MaxValueLines                                       int
 	ColumnHints                                         map[string]ColumnHint
 	EscapeControls                                      bool
+	// MinSeparatorWidth, when greater than the computed header width, extends
+	// the KEY/VALUE header separator line to at least this width (for example,
+	// to span the full inner width of a bordered box widened for title/footer).
+	MinSeparatorWidth int
 }
 
 // CurrentRenderStyles returns a snapshot of the current package-level default
@@ -478,6 +482,23 @@ func reorderRows(rows [][]string, columnOrder []string) [][]string {
 	return ordered
 }
 
+// resolvedSeparatorWidth returns the header divider width, extending headerWidth
+// up to minSeparatorWidth (capped by maxWidth when positive) without ever
+// shrinking below headerWidth.
+func resolvedSeparatorWidth(headerWidth, minSeparatorWidth, maxWidth int) int {
+	sepW := headerWidth
+	if minSeparatorWidth > 0 {
+		target := minSeparatorWidth
+		if maxWidth > 0 && target > maxWidth {
+			target = maxWidth
+		}
+		if target > sepW {
+			sepW = target
+		}
+	}
+	return sepW
+}
+
 // RenderTableFitContent renders a KEY/VALUE table sized to fit its content.
 // maxWidth limits the table width (truncation occurs if content exceeds it).
 // If maxWidth is 0, no truncation is applied.
@@ -553,6 +574,7 @@ func RenderTableFitContentWith(rows [][]string, noColor bool, maxWidth int, colu
 	}
 
 	headerWidth := keyWidth + sepWidth + valueWidth
+	separatorWidth := resolvedSeparatorWidth(headerWidth, styles.MinSeparatorWidth, maxWidth)
 
 	var b strings.Builder
 
@@ -564,7 +586,7 @@ func RenderTableFitContentWith(rows [][]string, noColor bool, maxWidth int, colu
 	}
 	b.WriteString(headerKey + sep + headerValue + "\n")
 
-	separator := strings.Repeat("─", headerWidth)
+	separator := strings.Repeat("─", separatorWidth)
 	if !noColor {
 		separator = styles.Separator.Render(separator)
 	}
@@ -629,6 +651,7 @@ func RenderTableWith(node any, noColor bool, keyColWidth, valueColWidth int, col
 	}
 
 	headerWidth := keyWidth + sepWidth + valueWidth
+	separatorWidth := resolvedSeparatorWidth(headerWidth, styles.MinSeparatorWidth, 0)
 
 	var b strings.Builder
 
@@ -642,7 +665,7 @@ func RenderTableWith(node any, noColor bool, keyColWidth, valueColWidth int, col
 	b.WriteString(headerKey + sep + headerValue + "\n")
 
 	// Separator line
-	separator := strings.Repeat("─", headerWidth)
+	separator := strings.Repeat("─", separatorWidth)
 	if !noColor {
 		separator = styles.Separator.Render(separator)
 	}
@@ -722,6 +745,7 @@ func RenderRowsWith(rows [][]string, noColor bool, keyColWidth, valueColWidth in
 	}
 
 	headerWidth := keyWidth + sepWidth + valueWidth
+	separatorWidth := resolvedSeparatorWidth(headerWidth, styles.MinSeparatorWidth, 0)
 
 	var b strings.Builder
 
@@ -733,7 +757,7 @@ func RenderRowsWith(rows [][]string, noColor bool, keyColWidth, valueColWidth in
 	}
 	b.WriteString(headerKey + sep + headerValue + "\n")
 
-	separator := strings.Repeat("─", headerWidth)
+	separator := strings.Repeat("─", separatorWidth)
 	if !noColor {
 		separator = styles.Separator.Render(separator)
 	}
