@@ -228,8 +228,13 @@ var (
 )
 
 var (
-	stdinIsPiped     = func() bool { stat, _ := os.Stdin.Stat(); return (stat.Mode() & os.ModeCharDevice) == 0 }
-	stdoutIsPiped    = func() bool { stat, _ := os.Stdout.Stat(); return (stat.Mode() & os.ModeCharDevice) == 0 }
+	stdoutIsPiped = func() bool {
+		stat, err := os.Stdout.Stat()
+		return err != nil || (stat.Mode()&os.ModeCharDevice) == 0
+	}
+	isTerminalFn = func(f *os.File) bool {
+		return f != nil && term.IsTerminal(int(f.Fd()))
+	}
 	openTerminalIOFn = openTerminalIO
 	termGetSize      = term.GetSize
 	newResizeTicker  = func(d time.Duration) resizeTicker { return realResizeTicker{Ticker: time.NewTicker(d)} }
@@ -2522,6 +2527,12 @@ func runConfigView(_ *cobra.Command) error {
 
 // runConfigGetInteractive renders the merged config in the interactive TUI
 func runConfigGetInteractive(_ *cobra.Command) error {
+	opts, cleanup := getProgramOptionsFn()
+	defer cleanup()
+	if err := ensureInteractiveTerminalWithHint(opts, "kvx --config --snapshot"); err != nil {
+		return err
+	}
+
 	resolved := resolveConfigPath(configFile)
 	mergedCfg, err := loadMergedConfig(resolved)
 	if err != nil {
@@ -2560,9 +2571,6 @@ func runConfigGetInteractive(_ *cobra.Command) error {
 	if f := rootCmd.Flags().Lookup("height"); f != nil && f.Changed {
 		runH = snapshotHeight
 	}
-	opts, cleanup := getProgramOptions()
-	defer cleanup()
-
 	if err := ui.RunModel(appName, root, helpTitle, helpText, false, sink, "", runW, runH, nil, false, "", nil, func(m *ui.Model) {
 		applySnapshotConfigToModel(m, mergedCfg)
 		if len(parsedColumnHints) > 0 {
@@ -2580,24 +2588,68 @@ func runConfigGetInteractive(_ *cobra.Command) error {
 // getProgramOptionsFn allows in-process CLI tests to inject headless Bubble Tea program options.
 var getProgramOptionsFn = getProgramOptions
 
-// getProgramOptions handles piped stdin by reopening the terminal for interactive input/output.
-// This allows Bubble Tea to work properly with piped data while still receiving keyboard input
-// and resize events on platforms like Windows.
+func shouldPreflightInteractiveTerminal(isInteractive, isSnapshot bool, keys []string, ds *tui.DisplaySchema) bool {
+	if !isInteractive || isSnapshot {
+		return false
+	}
+	if isLoneF10StartupKey(keys) && !ui.IsStandaloneFormSchema(ds) {
+		return false
+	}
+	return true
+}
+
+// ensureInteractiveTerminal verifies that an interactive terminal is available
+// before launching Bubble Tea for -i. Non-nil tea.ProgramOption values (such as
+// /dev/tty handles opened by getProgramOptions for non-TTY stdin, or headless test
+// options injected via getProgramOptionsFn) bypass this check.
+func ensureInteractiveTerminal(opts []tea.ProgramOption) error {
+	return ensureInteractiveTerminalWithHint(opts, "--snapshot")
+}
+
+func ensureInteractiveTerminalWithHint(opts []tea.ProgramOption, snapshotHint string) error {
+	for _, opt := range opts {
+		if opt != nil {
+			return nil
+		}
+	}
+	if !isTerminalFn(os.Stdout) || !isTerminalFn(os.Stdin) {
+		return formatInteractiveErrorWithHint(tui.ErrNonInteractive, snapshotHint)
+	}
+	return nil
+}
+
+func formatInteractiveError(err error) error {
+	return formatInteractiveErrorWithHint(err, "--snapshot")
+}
+
+func formatInteractiveErrorWithHint(err error, snapshotHint string) error {
+	if errors.Is(err, tui.ErrNonInteractive) {
+		if snapshotHint == "" {
+			snapshotHint = "--snapshot"
+		}
+		return fmt.Errorf("%w (-i); omit -i for non-interactive output or use %s", err, snapshotHint)
+	}
+	return err
+}
+
+// getProgramOptions handles non-TTY stdin (piped input or /dev/null) by reopening
+// the controlling terminal for interactive input/output when stdout is a TTY.
+// This allows Bubble Tea to work properly with piped data while still receiving
+// keyboard input and resize events on platforms like Windows.
 // Returns tea.ProgramOption values (plus a cleanup) that should be passed to tea.NewProgram.
 func getProgramOptions() ([]tea.ProgramOption, func()) {
-	isPiped := stdinIsPiped()
 	cleanup := func() {}
 
-	if !isPiped {
-		// Normal terminal input - use default behavior
+	if isTerminalFn(os.Stdin) || !isTerminalFn(os.Stdout) {
+		// Normal terminal stdin or non-TTY stdout - do not reopen /dev/tty.
 		return nil, cleanup
 	}
 
-	// Piped input detected: open real terminal devices for interactive control
+	// Non-TTY stdin detected with a TTY stdout: open real terminal devices for interactive control.
 	ttyIn, ttyOut, err := openTerminalIOFn()
 	if err != nil {
-		// /dev/tty not available (e.g., in some CI environments)
-		// Silently fall back to piped stdin - TUI will work but arrow keys/resize won't
+		// /dev/tty not available (e.g., in CI environments); returning nil lets
+		// ensureInteractiveTerminal fail fast with tui.ErrNonInteractive.
 		return nil, cleanup
 	}
 	cleanup = func() {
@@ -2804,6 +2856,22 @@ var rootCmd = &cobra.Command{
 			if appName == "" {
 				appName = "kvx"
 			}
+			if interactive && !renderSnapshot && isLoneF10StartupKey(startKeys) {
+				tableFormatOptionsFromConfig(cfg)
+			}
+			var interactiveOpts []tea.ProgramOption
+			interactiveCleanup := func() {}
+			interactivePreflighted := false
+			if shouldPreflightInteractiveTerminal(interactive, renderSnapshot, startKeys, parsedDisplaySchema) {
+				interactiveOpts, interactiveCleanup = getProgramOptionsFn()
+				interactivePreflighted = true
+				if err := ensureInteractiveTerminal(interactiveOpts); err != nil {
+					interactiveCleanup()
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				defer interactiveCleanup()
+			}
 			rootData, _, err := loadInputData(args, expression, debugLog, dc, *logger.FromContext(rootCtx))
 			if err != nil {
 				if errors.Is(err, errShowHelp) {
@@ -2818,6 +2886,7 @@ var rootCmd = &cobra.Command{
 						return
 					}
 				} else {
+					interactiveCleanup()
 					fmt.Fprintln(os.Stderr, err)
 					os.Exit(2)
 				}
@@ -2832,6 +2901,7 @@ var rootCmd = &cobra.Command{
 			// Create one engine for both operations to avoid redundant initialization.
 			engine, err := core.New()
 			if err != nil {
+				interactiveCleanup()
 				fmt.Fprintf(os.Stderr, "failed to init evaluator: %v\n", err)
 				os.Exit(1)
 			}
@@ -2846,6 +2916,7 @@ var rootCmd = &cobra.Command{
 				}
 				n, err := engine.Evaluate(expression, rootData)
 				if err != nil {
+					interactiveCleanup()
 					fmt.Fprintf(os.Stderr, "explore expression error: %v\n", err)
 					if hint := buildSuggestion(expression, rootData); hint != "" {
 						fmt.Fprintln(os.Stderr, hint)
@@ -3013,7 +3084,15 @@ var rootCmd = &cobra.Command{
 				}
 			}
 			helpTitle, helpText := loadHelp(configFile, effectiveKeyMode(cfg))
-			opts, cleanup := getProgramOptionsFn()
+			if !interactivePreflighted {
+				interactiveOpts, interactiveCleanup = getProgramOptionsFn()
+				if err := ensureInteractiveTerminal(interactiveOpts); err != nil {
+					interactiveCleanup()
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				defer interactiveCleanup()
+			}
 			formRes, runErr := ui.RunModelWithFormResult(appName, rootData, helpTitle, helpText, debugLog, sink, expression, runW, runH, startKeys, noColor, "", nil, func(m *ui.Model) {
 				applySnapshotConfigToModel(m, cfg)
 				if len(parsedColumnHints) > 0 {
@@ -3022,9 +3101,9 @@ var rootCmd = &cobra.Command{
 				if parsedDisplaySchema != nil {
 					m.DisplaySchema = ui.MergeDisplaySchemaColumnHints(parsedDisplaySchema, parsedColumnHints)
 				}
-			}, opts...)
-			cleanup()
+			}, interactiveOpts...)
 			if runErr != nil {
+				interactiveCleanup()
 				fmt.Fprintln(os.Stderr, runErr)
 				os.Exit(1)
 			}
@@ -3130,9 +3209,13 @@ var rootCmd = &cobra.Command{
 						dc.Append(msg)
 					}
 				}
-				opts, cleanup := getProgramOptions()
-				defer cleanup()
-				if err := ui.RunModel(appName, root, helpTitle, helpText, debugLog, sink, expression, runW, runH, startKeys, noColor, "", nil, func(m *ui.Model) {
+				opts, cleanup := getProgramOptionsFn()
+				if err := ensureInteractiveTerminal(opts); err != nil {
+					cleanup()
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+				runErr := ui.RunModel(appName, root, helpTitle, helpText, debugLog, sink, expression, runW, runH, startKeys, noColor, "", nil, func(m *ui.Model) {
 					applySnapshotConfigToModel(m, mergedCfg)
 					if len(parsedColumnHints) > 0 {
 						m.ColumnHints = parsedColumnHints
@@ -3140,8 +3223,10 @@ var rootCmd = &cobra.Command{
 					if parsedDisplaySchema != nil {
 						m.DisplaySchema = ui.MergeDisplaySchemaColumnHints(parsedDisplaySchema, parsedColumnHints)
 					}
-				}, opts...); err != nil {
-					fmt.Fprintln(os.Stderr, err)
+				}, opts...)
+				cleanup()
+				if runErr != nil {
+					fmt.Fprintln(os.Stderr, runErr)
 					os.Exit(1)
 				}
 				if debugLog {

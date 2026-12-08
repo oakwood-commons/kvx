@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/go-logr/logr"
 	"github.com/spf13/cobra"
 
@@ -179,6 +180,17 @@ func runDiff(cmd *cobra.Command, args []string, opts *diffOptions) error {
 		return failDiffUsage(cmd, err)
 	}
 
+	var interactiveOpts []tea.ProgramOption
+	if opts.interactive && !opts.snapshot {
+		var cleanup func()
+		interactiveOpts, cleanup = getProgramOptionsFn()
+		defer cleanup()
+		if err := ensureInteractiveTerminal(interactiveOpts); err != nil {
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), err)
+			return ExitCodeError{Code: 1, Err: err, Printed: true}
+		}
+	}
+
 	lgr := *logger.FromContext(rootCtx)
 	stdinReader := cmd.InOrStdin()
 
@@ -237,7 +249,7 @@ func runDiff(cmd *cobra.Command, args []string, opts *diffOptions) error {
 	}
 
 	if opts.snapshot || opts.interactive {
-		if runErr := runDiffTUI(cmd, engine, report, cfg, appName, resolvedKeyMode, opts); runErr != nil {
+		if runErr := runDiffTUI(cmd, engine, report, cfg, appName, resolvedKeyMode, opts, interactiveOpts); runErr != nil {
 			return runErr
 		}
 	} else {
@@ -516,6 +528,7 @@ func runDiffTUI(
 	appName string,
 	km ui.KeyMode,
 	opts *diffOptions,
+	progOpts []tea.ProgramOption,
 ) error {
 	rootNode, err := core.LoadObject(report)
 	if err != nil {
@@ -617,10 +630,8 @@ func runDiffTUI(
 		tuiCfg.Height = opts.height
 	}
 
-	progOpts, cleanup := getProgramOptions()
-	defer cleanup()
-
 	if runErr := tui.Run(rootNode, tuiCfg, progOpts...); runErr != nil {
+		runErr = formatInteractiveError(runErr)
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), runErr)
 		return ExitCodeError{Code: 1, Err: runErr, Printed: true}
 	}

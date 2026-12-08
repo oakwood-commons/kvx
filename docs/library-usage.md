@@ -390,6 +390,26 @@ choice, err := tui.SelectOne(
 
 Additional `PromptOption` helpers include `tui.WithPromptTheme(theme)` / `tui.WithPromptThemeName(name)` (per-call `tui.Theme` overrides without mutating global theme state), `tui.WithPromptMaxVisible(n)`, `tui.WithPromptKeyMode(mode)`, `tui.WithPromptWidth(cols)`, `tui.WithPromptHeight(rows)`, `tui.WithPromptMask(rune)`, and `tui.WithPromptConfirmLabel(label)`. On every prompt exit (submission, `Esc`/`Ctrl+C`, or `ctx` cancellation), `tui.WithPromptIO` interrupts and drains active blocking reads before returning — non-destructively via Unix `epoll`/`kqueue` (`*os.File` pipes/sockets), `Cancel() bool`, or `SetReadDeadline(time.Now())`, and by closing single-prompt `*io.PipeReader` inputs (`Close()` on completion or `CloseWithError(tui.ErrCancelled)` on cancellation). Calling `tui.SelectOne` with zero options returns `tui.ErrEmptyOptions`.
 
+### Status Glyphs, Empty States, and Non-Interactive Guard
+
+Standardize single-cell Unicode status indicators (with pure-ASCII `NoColor` fallbacks) and empty-collection messages across human-readable CLI outputs:
+
+```go
+// Single-cell Unicode glyphs (✓, ✗, !, ○, i) or pure-ASCII NoColor labels ([ok], [fail], [warn], [skip], [info]).
+glyph := tui.StatusGlyph(tui.StatusOK, noColor)
+
+// Theme-aware, NoColor-safe empty state for human table/list output (keep [] in JSON/YAML).
+fmt.Print(tui.RenderEmptyState(
+	"No items found",
+	"Run 'mycli add' to create one.",
+	tui.WithEmptyStateStatus(tui.StatusInfo),
+	tui.WithEmptyStateNoColor(noColor),
+	tui.WithEmptyStateWidth(termWidth),
+))
+```
+
+`tui.Run`, `tui.RunLive`, and `tui.RunForm` also enforce a non-interactive terminal guard by default, failing fast with `tui.ErrNonInteractive` when no interactive terminal is available (while still supporting piped `os.Stdin` when `os.Stdout` and a controlling TTY are available). Set `cfg.NoTTYGuard = true` or pass any non-nil `tea.ProgramOption` (including non-I/O options like `tea.WithContext`, since Bubble Tea options are opaque, as well as `tea.WithoutRenderer()` or `tui.WithIO(...)`) to bypass the guard explicitly.
+
 ### Live Streaming Snapshots (`LivePublisher`, `RunLive`, `Config.Updates`) & Phased DAGs (`x-kvx-graph`)
 
 Use `tui.RunLive` with `tui.LivePublisher` to stream updated root payloads (maps, slices, or typed Go structs) while keeping background execution tied to the TUI lifecycle. `LivePublisher` wraps a capacity-1 latest-wins channel so slow terminal frames never block producers, enforces monotonic sequence ordering via `NextSeq` / `PublishSeq` so delayed ticker snapshots cannot overwrite newer completion state, and closes idempotently. When the user exits early (`q` / `Ctrl+C`), `RunLive` cancels `workFn`'s context, waits for clean goroutine teardown, and returns `tui.ErrCancelled`:
@@ -442,7 +462,7 @@ _ = tui.Run(root, cfg)
 
 ## Concurrency Guarantees
 
-- `tui.RenderTable`, `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, inline prompts (`tui.Confirm`, `tui.PromptText`, `tui.PromptSecret`, `tui.SelectOne` with per-call `WithPromptTheme` / `WithPromptThemeName` / `WithPromptNoColor`), and `core.Engine` methods (`Evaluate`, `Rows`, `RenderTable`, `FilterWhere`, `EvaluateWhere`) are safe to call concurrently across goroutines with distinct per-call options (`TableOptions.MaxValueLines`, `ColumnHints`, `ColumnOrder`).
+- `tui.RenderTable`, `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, `tui.RenderEmptyState`, `tui.StatusGlyph`, inline prompts (`tui.Confirm`, `tui.PromptText`, `tui.PromptSecret`, `tui.SelectOne` with per-call `WithPromptTheme` / `WithPromptThemeName` / `WithPromptNoColor`), and `core.Engine` methods (`Evaluate`, `Rows`, `RenderTable`, `FilterWhere`, `EvaluateWhere`) are safe to call concurrently across goroutines with distinct per-call options (`TableOptions.MaxValueLines`, `ColumnHints`, `ColumnOrder`).
 - Package-level setters (`tui.SetMaxValueLines`, `navigator.SetSortOrder`, `tui.SetExpressionProvider`) mutate process-wide defaults; prefer per-call `TableOptions` or per-run `tui.Config` fields when rendering concurrently.
 
 ## Runnable Examples in This Repository
@@ -479,10 +499,12 @@ _ = tui.Run(root, cfg)
 
 | Symbol | Description |
 |--------|-------------|
-| `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI (supports live root streaming via `cfg.Updates`) |
-| `tui.RunLive(ctx, root, cfg, workFn, teaOpts...)` | Launch the interactive TUI alongside managed background work wired via `*LivePublisher`, cancelling `workFn` on early exit (`ErrCancelled`) and waiting for clean goroutine teardown |
+| `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI (returns `ErrNonInteractive` without a TTY unless `cfg.NoTTYGuard` or custom `tea.ProgramOption`s are passed; supports live root streaming via `cfg.Updates`) |
+| `tui.RunLive(ctx, root, cfg, workFn, teaOpts...)` | Launch the interactive TUI alongside managed background work wired via `*LivePublisher`, cancelling `workFn` on early exit (`ErrCancelled`) and waiting for clean goroutine teardown (enforces the same TTY guard as `tui.Run`) |
 | `tui.NewLivePublisher()` | Thread-safe capacity-1 latest-wins publisher (`Publish`, `NextSeq`, `PublishSeq`, `Channel`, idempotent `Close`) with monotonic sequence guarding for `cfg.Updates` |
-| `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Launch an interactive `x-kvx-form` and return `*FormResult` (`Submitted`, `Target`, `Values`, `Command`) after alt-screen exit |
+| `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Launch an interactive `x-kvx-form` and return `*FormResult` (`Submitted`, `Target`, `Values`, `Command`) after alt-screen exit (enforces the same TTY guard as `tui.Run`) |
+| `tui.StatusGlyph(kind, noColor)` | Standardized single-cell-width Unicode status glyphs (`StatusOK`, `StatusFail`, `StatusWarn`, `StatusSkip`, `StatusInfo`) with pure-ASCII `NoColor` fallbacks (`[ok]`, `[fail]`, `[warn]`, `[skip]`, `[info]`) |
+| `tui.RenderEmptyState(title, hint, opts...)` | Theme-aware, `NoColor`-safe empty-state renderer with optional `WithEmptyStateStatus`, `WithEmptyStateTheme`/`ThemeName`, and `WithEmptyStateWidth` wrapping |
 | `tui.Confirm` / `PromptText` / `PromptSecret` / `SelectOne` | Lightweight inline non-alt-screen prompts (`[y/N]`, validated text, masked secret with char counter & confirm pass, bounded single-select picker with optional filter, `WithPromptIO` test support, `ErrCancelled`, `ErrNonInteractive`, `ErrEmptyOptions`) |
 | `tui.RenderSnapshot(root, cfg)` | Render a single TUI frame (supports `cfg.StartKeys`, `cfg.DisplaySchema`, `cfg.AutoDecode`; never blocks on `cfg.Updates`) |
 | `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatCard`, `FormatGraph`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |

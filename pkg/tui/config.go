@@ -25,6 +25,7 @@ type Config struct {
 	Width              int
 	Height             int
 	NoColor            bool
+	NoTTYGuard         bool // Bypass the non-interactive terminal guard in Run and RunForm
 	HideFooter         bool // Hide the footer bar (for non-interactive display)
 	DebugEnabled       bool
 	DebugSink          func(string)
