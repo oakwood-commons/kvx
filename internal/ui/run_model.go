@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -17,13 +18,27 @@ import (
 // Width/height of 0 will auto-detect the terminal size (falling back to defaults).
 // Extra ProgramOptions (e.g., custom IO) can be provided to mirror tea.NewProgram.
 func RunModel(appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) error {
-	_, err := RunModelWithFormResult(appName, root, helpTitle, helpText, debugEnabled, debugSink, initialExpr, width, height, startKeys, noColor, exprModeEntryHelp, functionHelpOverrides, configure, opts...)
+	_, err := runModelWithFormResult(context.Background(), appName, root, helpTitle, helpText, debugEnabled, debugSink, initialExpr, width, height, startKeys, noColor, exprModeEntryHelp, functionHelpOverrides, configure, opts...)
+	return err
+}
+
+// RunModelWithContext starts the Bubble Tea TUI and gracefully quits the program
+// when ctx is cancelled by sending tea.Quit through context.AfterFunc.
+// Routing cancellation through tea.Quit avoids Bubble Tea v2's shutdown(true) path,
+// ensuring the input read loop drains before cancelReader closes and preventing
+// caller-supplied tea.WithContext options from overriding cancellation.
+func RunModelWithContext(ctx context.Context, appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) error {
+	_, err := runModelWithFormResult(ctx, appName, root, helpTitle, helpText, debugEnabled, debugSink, initialExpr, width, height, startKeys, noColor, exprModeEntryHelp, functionHelpOverrides, configure, opts...)
 	return err
 }
 
 // RunModelWithFormResult starts the Bubble Tea TUI and returns any captured
 // FormResult after the alt-screen exits cleanly.
 func RunModelWithFormResult(appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) (*FormResult, error) {
+	return runModelWithFormResult(context.Background(), appName, root, helpTitle, helpText, debugEnabled, debugSink, initialExpr, width, height, startKeys, noColor, exprModeEntryHelp, functionHelpOverrides, configure, opts...)
+}
+
+func runModelWithFormResult(ctx context.Context, appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) (*FormResult, error) {
 	_ = appName
 	_ = helpTitle
 	_ = helpText
@@ -119,7 +134,27 @@ func RunModelWithFormResult(appName string, root interface{}, helpTitle, helpTex
 		defer close(stopCh)
 	}
 
-	prog := tea.NewProgram(&m, opts...)
+	if ctx != nil && ctx.Err() != nil {
+		return nil, nil
+	}
+
+	progOpts := opts
+	if ctx != nil && ctx.Done() != nil {
+		// Override any caller-supplied tea.WithContext so cancellation runs exclusively
+		// through context.AfterFunc -> prog.Quit() (shutdown(false)) rather than Bubble Tea's
+		// killed shutdown path.
+		progOpts = make([]tea.ProgramOption, 0, len(opts)+1)
+		progOpts = append(progOpts, opts...)
+		progOpts = append(progOpts, tea.WithContext(context.Background()))
+	}
+
+	prog := tea.NewProgram(&m, progOpts...)
+	if ctx != nil && ctx.Done() != nil {
+		stopCancel := context.AfterFunc(ctx, func() {
+			go prog.Quit()
+		})
+		defer stopCancel()
+	}
 	finalModel, err := prog.Run()
 	var capturedForm *FormResult
 	if finalModel != nil {

@@ -8,7 +8,8 @@ import (
 )
 
 var (
-	// ErrCancelled is returned when an inline prompt is aborted via Esc, Ctrl+C, or context cancellation.
+	// ErrCancelled is returned when an inline prompt is aborted via Esc, Ctrl+C, or context cancellation,
+	// or when RunLive exits early before background work completes or its context is cancelled.
 	ErrCancelled = ui.ErrPromptCancelled
 	// ErrNonInteractive is returned when terminal I/O is unavailable and WithPromptIO did not supply custom input.
 	ErrNonInteractive = ui.ErrPromptNonInteractive
