@@ -1,6 +1,9 @@
 package ui
 
 import (
+	"fmt"
+	"strings"
+
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/oakwood-commons/kvx/internal/navigator"
@@ -52,6 +55,7 @@ const (
 	VimActionCopy        VimAction = "copy"
 	VimActionCopyValue   VimAction = "copy_value"
 	VimActionExpr        VimAction = "expr"
+	VimActionPrint       VimAction = "print"
 	VimActionQuit        VimAction = "quit"
 	VimActionPendingG    VimAction = "pending_g" // Waiting for second key in gg sequence
 	VimActionClearSearch VimAction = "clear_search"
@@ -80,6 +84,7 @@ var VimKeyBindings = map[string]VimAction{
 	"v":     VimActionToggleView,
 	"s":     VimActionToggleSplit,
 	":":     VimActionExpr,
+	"p":     VimActionPrint,
 	"q":     VimActionQuit,
 	"enter": VimActionEnter,
 }
@@ -102,6 +107,7 @@ var EmacsKeyBindings = map[string]VimAction{
 	"alt+v":  VimActionToggleView,
 	"alt+s":  VimActionToggleSplit,
 	"alt+x":  VimActionExpr,
+	"alt+p":  VimActionPrint,
 	"ctrl+g": VimActionClearSearch, // Cancel in emacs
 	"ctrl+q": VimActionQuit,        // Quit
 	"enter":  VimActionEnter,
@@ -118,6 +124,7 @@ var actionToVimAction = map[string]VimAction{
 	"expr_toggle":  VimActionExpr,
 	"view_toggle":  VimActionToggleView,
 	"split_toggle": VimActionToggleSplit,
+	"print":        VimActionPrint,
 	"quit":         VimActionQuit,
 }
 
@@ -246,6 +253,8 @@ func (m *Model) executeVimAction(action VimAction) (tea.Model, tea.Cmd) {
 		return m.vimToggleSplit()
 	case VimActionExpr:
 		return m.vimEnterExpr()
+	case VimActionPrint:
+		return m.vimPrint()
 	case VimActionQuit:
 		return m.vimQuit()
 	case VimActionClearSearch:
@@ -293,8 +302,7 @@ func (m *Model) vimEnterSearch() (tea.Model, tea.Cmd) {
 	return m, menuActionSearch(m)
 }
 
-// vimEnterMapFilter activates map filter mode ('f' key).
-// Only works when current node is a map - does nothing for arrays.
+// vimEnterMapFilter activates filter mode ('f' key) for maps and arrays.
 func (m *Model) vimEnterMapFilter() (tea.Model, tea.Cmd) {
 	cmd := menuActionFilter(m)
 	if cmd != nil {
@@ -304,32 +312,122 @@ func (m *Model) vimEnterMapFilter() (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
-// vimNextMatch moves to the next search match.
-func (m *Model) vimNextMatch() (tea.Model, tea.Cmd) {
-	// Only works if we have committed search results
+// combineSearchResultPath joins a search base path with a relative result path.
+func combineSearchResultPath(basePath, resultFullPath string) string {
+	if basePath == "" {
+		return resultFullPath
+	}
+	if strings.HasPrefix(resultFullPath, "[") {
+		return basePath + resultFullPath
+	}
+	return basePath + "." + resultFullPath
+}
+
+// cycleSearchContextMatch jumps to the next (delta > 0) or previous (delta < 0)
+// match in SearchContextResults, wrapping around the ends. When viewing the search
+// results table directly, it cycles the table cursor instead.
+func (m *Model) cycleSearchContextMatch(delta int) (tea.Model, tea.Cmd) {
 	if !m.hasCommittedSearch() {
 		return m, nil
 	}
-	// Move down in results
-	m.Tbl.MoveDown(1)
+
+	// Check the active results table first: restoring search results via Left keeps
+	// both AdvancedSearchActive and SearchContextActive true, and n/N should move
+	// the results cursor rather than drilling into another hit.
+	if m.AdvancedSearchActive && len(m.AdvancedSearchResults) > 0 {
+		n := len(m.AdvancedSearchResults)
+		cur := m.Tbl.Cursor()
+		next := (cur + delta + n) % n
+		m.Tbl.SetCursor(next)
+		m.SearchContextIndex = next
+		m.SplitRightScroll = 0
+		m.clearErrorUnlessSticky()
+		m.SyncTableState()
+		m.syncPathInputWithCursor()
+		return m, nil
+	}
+
+	if m.SearchContextActive && len(m.SearchContextResults) > 0 {
+		results := m.SearchContextResults
+		n := len(results)
+		curIdx := m.SearchContextIndex
+		normCur := normalizePathForModel(m.Path)
+		if curIdx < 0 || curIdx >= n ||
+			normalizePathForModel(combineSearchResultPath(m.SearchContextBasePath, results[curIdx].FullPath)) != normCur {
+			found := -1
+			for i, r := range results {
+				if normalizePathForModel(combineSearchResultPath(m.SearchContextBasePath, r.FullPath)) == normCur {
+					found = i
+					break
+				}
+			}
+			if found >= 0 {
+				curIdx = found
+			} else if curIdx < 0 || curIdx >= n {
+				curIdx = 0
+			}
+		}
+
+		nextIdx := curIdx + delta
+		wrapped := false
+		if nextIdx >= n {
+			nextIdx = 0
+			wrapped = true
+		} else if nextIdx < 0 {
+			nextIdx = n - 1
+			wrapped = true
+		}
+
+		res := results[nextIdx]
+		fullPath := combineSearchResultPath(m.SearchContextBasePath, res.FullPath)
+		newNode, err := navigator.Resolve(m.navRoot(), fullPath)
+		if err != nil {
+			m.ErrMsg = "Error: " + err.Error()
+			m.StatusType = "error"
+			return m, nil
+		}
+
+		savedResults := make([]SearchResult, len(results))
+		copy(savedResults, results)
+		savedQuery := m.SearchContextQuery
+		savedBase := m.SearchContextBasePath
+
+		newModel := m.NavigateTo(newNode, navigator.NormalizePath(fullPath))
+		newModel.AdvancedSearchActive = false
+		newModel.SearchContextActive = true
+		newModel.SearchContextResults = savedResults
+		newModel.SearchContextQuery = savedQuery
+		newModel.SearchContextBasePath = savedBase
+		newModel.SearchContextIndex = nextIdx
+		if wrapped {
+			newModel.ErrMsg = fmt.Sprintf("Match %d/%d (wrapped)", nextIdx+1, n)
+		} else {
+			newModel.ErrMsg = fmt.Sprintf("Match %d/%d", nextIdx+1, n)
+		}
+		newModel.StatusType = "success"
+		newModel.applyLayout(true)
+		return newModel, nil
+	}
+
+	if delta > 0 {
+		m.Tbl.MoveDown(1)
+	} else {
+		m.Tbl.MoveUp(1)
+	}
 	m.clearErrorUnlessSticky()
 	m.SyncTableState()
 	m.syncPathInputWithCursor()
 	return m, nil
 }
 
+// vimNextMatch moves to the next search match.
+func (m *Model) vimNextMatch() (tea.Model, tea.Cmd) {
+	return m.cycleSearchContextMatch(1)
+}
+
 // vimPrevMatch moves to the previous search match.
 func (m *Model) vimPrevMatch() (tea.Model, tea.Cmd) {
-	// Only works if we have committed search results
-	if !m.hasCommittedSearch() {
-		return m, nil
-	}
-	// Move up in results
-	m.Tbl.MoveUp(1)
-	m.clearErrorUnlessSticky()
-	m.SyncTableState()
-	m.syncPathInputWithCursor()
-	return m, nil
+	return m.cycleSearchContextMatch(-1)
 }
 
 // hasCommittedSearch returns true if there's an active committed search.
@@ -397,7 +495,12 @@ func (m *Model) vimEnterExpr() (tea.Model, tea.Cmd) {
 	return m, menuActionExprToggle(m)
 }
 
-// vimQuit exits the application (same as F10).
+// vimPrint prints the current view to stdout and exits.
+func (m *Model) vimPrint() (tea.Model, tea.Cmd) {
+	return m, menuActionPrint(m)
+}
+
+// vimQuit exits the application cleanly without printing to stdout (same as F10).
 func (m *Model) vimQuit() (tea.Model, tea.Cmd) {
 	return m, menuActionQuit(m)
 }
@@ -471,13 +574,14 @@ func (m *Model) navigateForwardFromSearch() (tea.Model, tea.Cmd) {
 	// Use NavigateTo which updates existing model to avoid flicker
 	newModel := m.NavigateTo(newNode, navigator.NormalizePath(fullPath))
 
-	// Save search context for navigation back (like right arrow does)
+	// Save search context for navigation back and n/N match cycling
 	newModel.AdvancedSearchActive = false
 	newModel.SearchContextActive = true
 	newModel.SearchContextResults = make([]SearchResult, len(m.AdvancedSearchResults))
 	copy(newModel.SearchContextResults, m.AdvancedSearchResults)
 	newModel.SearchContextQuery = m.AdvancedSearchQuery
 	newModel.SearchContextBasePath = m.AdvancedSearchBasePath
+	newModel.SearchContextIndex = cur
 
 	newModel.SearchInput.Blur()
 	newModel.applyLayout(true)

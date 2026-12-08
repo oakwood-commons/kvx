@@ -472,17 +472,11 @@ func TestDiffView_ProjectedDrillDownQuitAndDeferredOutput(t *testing.T) {
 		ApplyStartupKeys(&m, []string{quitSeq})
 
 		assert.Empty(t, m.ErrMsg, "seq=%s should quit without error", quitSeq)
-		assert.Equal(t, `(_.entries.filter(x, x.kind == "modified"))[0]`, m.PendingCLIExpr, "seq=%s", quitSeq)
+		assert.Empty(t, m.PendingCLIExpr, "seq=%s should quit silently without printing to stdout", quitSeq)
 		require.NotEmpty(t, m.PendingStartupCmds, "seq=%s should emit quit command", quitSeq)
-
-		outVal, evalErr := m.evaluateForOutput(m.PendingCLIExpr, m.PendingCLIUseProjection)
-		require.NoError(t, evalErr, "seq=%s deferred output evaluation", quitSeq)
-		outMap, isMap := outVal.(map[string]any)
-		require.True(t, isMap)
-		assert.Equal(t, "prod", outMap["after"])
 	}
 
-	for _, quitSeq := range []string{"vljq", "vlj<F10>"} {
+	for _, printSeq := range []string{"vlp", "vl<F11>"} {
 		m := InitialModel(node)
 		m.Root = node
 		m.WinWidth = 100
@@ -492,14 +486,37 @@ func TestDiffView_ProjectedDrillDownQuitAndDeferredOutput(t *testing.T) {
 		m.updateViewMode(node)
 
 		applyInitialExpr(&m, expr)
-		ApplyStartupKeys(&m, []string{quitSeq})
+		ApplyStartupKeys(&m, []string{printSeq})
 
-		assert.Empty(t, m.ErrMsg, "seq=%s should quit without error", quitSeq)
-		assert.Equal(t, `(_.entries.filter(x, x.kind == "modified"))[0].before`, m.PendingCLIExpr, "seq=%s", quitSeq)
-		require.NotEmpty(t, m.PendingStartupCmds, "seq=%s should emit quit command", quitSeq)
+		assert.Empty(t, m.ErrMsg, "seq=%s should print-and-quit without error", printSeq)
+		assert.Equal(t, `(_.entries.filter(x, x.kind == "modified"))[0]`, m.PendingCLIExpr, "seq=%s", printSeq)
+		require.NotEmpty(t, m.PendingStartupCmds, "seq=%s should emit quit command", printSeq)
 
 		outVal, evalErr := m.evaluateForOutput(m.PendingCLIExpr, m.PendingCLIUseProjection)
-		require.NoError(t, evalErr, "seq=%s deferred output evaluation", quitSeq)
+		require.NoError(t, evalErr, "seq=%s deferred output evaluation", printSeq)
+		outMap, isMap := outVal.(map[string]any)
+		require.True(t, isMap)
+		assert.Equal(t, "prod", outMap["after"])
+	}
+
+	for _, printSeq := range []string{"vljp", "vlj<F11>"} {
+		m := InitialModel(node)
+		m.Root = node
+		m.WinWidth = 100
+		m.WinHeight = 24
+		m.NoColor = true
+		m.DisplaySchema = sampleDiffSchema()
+		m.updateViewMode(node)
+
+		applyInitialExpr(&m, expr)
+		ApplyStartupKeys(&m, []string{printSeq})
+
+		assert.Empty(t, m.ErrMsg, "seq=%s should print-and-quit without error", printSeq)
+		assert.Equal(t, `(_.entries.filter(x, x.kind == "modified"))[0].before`, m.PendingCLIExpr, "seq=%s", printSeq)
+		require.NotEmpty(t, m.PendingStartupCmds, "seq=%s should emit quit command", printSeq)
+
+		outVal, evalErr := m.evaluateForOutput(m.PendingCLIExpr, m.PendingCLIUseProjection)
+		require.NoError(t, evalErr, "seq=%s deferred output evaluation", printSeq)
 		assert.Equal(t, "staging", outVal)
 	}
 
@@ -528,8 +545,8 @@ func TestDiffView_ProjectedDrillDownQuitAndDeferredOutput(t *testing.T) {
 	mDecode.updateViewMode(encodedReport)
 
 	applyInitialExpr(&mDecode, `_.entries.map(x, x.after)`)
-	// Drill into [0] ('l'), decode the JSON string scalar ('l'), navigate back ('h'), and quit ('q').
-	ApplyStartupKeys(&mDecode, []string{"llhq"})
+	// Drill into [0] ('l'), decode the JSON string scalar ('l'), navigate back ('h'), and print-and-quit ('p').
+	ApplyStartupKeys(&mDecode, []string{"llhp"})
 
 	assert.Empty(t, mDecode.ErrMsg)
 	assert.True(t, mDecode.PendingCLIUseProjection)

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image/color"
 	"os"
 	"regexp"
@@ -12,7 +13,6 @@ import (
 	"golang.org/x/term"
 
 	"github.com/oakwood-commons/kvx/internal/formatter"
-	"github.com/oakwood-commons/kvx/internal/navigator"
 )
 
 var (
@@ -460,6 +460,186 @@ func highlightTableRow(table string, selected int, targetWidth int, noColor bool
 	return strings.Join(lines, "\n") + "\n"
 }
 
+// searchHitDisplayKey returns the KEY column text for a search result.
+// Prefers the relative FullPath so nested matches remain distinguishable,
+// falling back to the local Key when FullPath is empty.
+func searchHitDisplayKey(key, fullPath string) string {
+	if p := strings.TrimSpace(fullPath); p != "" {
+		return p
+	}
+	return strings.TrimSpace(key)
+}
+
+// arraySummaryFields lists identifying map keys checked in priority order when
+// building a compact inline label for array-of-objects rows.
+var arraySummaryFields = []string{"name", "id", "title", "key", "label", "slug", "kind"}
+
+// arrayElementSummary extracts a concise single-line identifying scalar value
+// from a map element for display alongside its array index.
+func arrayElementSummary(elem interface{}) string {
+	m, ok := elem.(map[string]interface{})
+	if !ok || len(m) == 0 {
+		return ""
+	}
+	for _, field := range arraySummaryFields {
+		v, exists := m[field]
+		if !exists || v == nil || isCompositeNode(v) {
+			continue
+		}
+		s := strings.TrimSpace(formatter.EscapeControlChars(formatter.Stringify(v)))
+		if s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+// arrayElementDisplayKey formats an array row's KEY column as "[i] <summary>"
+// when elem is a map with an identifying field, or "[i]" otherwise.
+func arrayElementDisplayKey(idx int, elem interface{}) string {
+	if summary := arrayElementSummary(elem); summary != "" {
+		return fmt.Sprintf("[%d] %s", idx, summary)
+	}
+	return fmt.Sprintf("[%d]", idx)
+}
+
+// wrapScalarLine wraps a single plain line to fit within width display columns
+// without dropping indentation or losing characters from long unbroken tokens.
+func wrapScalarLine(line string, width int) []string {
+	if width <= 0 || line == "" || runewidth.StringWidth(line) <= width {
+		return []string{line}
+	}
+	runes := []rune(line)
+	var out []string
+	start := 0
+	for start < len(runes) {
+		col := 0
+		lastSpace := -1
+		end := start
+		for end < len(runes) {
+			rw := runewidth.RuneWidth(runes[end])
+			if rw < 0 {
+				rw = 0
+			}
+			if col+rw > width {
+				break
+			}
+			if runes[end] == ' ' || runes[end] == '\t' {
+				lastSpace = end
+			}
+			col += rw
+			end++
+		}
+		if end == len(runes) {
+			out = append(out, string(runes[start:end]))
+			break
+		}
+		if end == start {
+			// Single wide rune wider than width: emit it (plus any trailing zero-width
+			// combining marks) so the loop always advances without splitting clusters.
+			end = start + 1
+			for end < len(runes) && runewidth.RuneWidth(runes[end]) <= 0 {
+				end++
+			}
+			out = append(out, string(runes[start:end]))
+			start = end
+			continue
+		}
+		if lastSpace > start {
+			out = append(out, string(runes[start:lastSpace]))
+			start = lastSpace + 1
+		} else {
+			out = append(out, string(runes[start:end]))
+			start = end
+		}
+	}
+	return out
+}
+
+// renderScalarBodyLines formats a scalar node into width-wrapped styled lines.
+func renderScalarBodyLines(node interface{}, width int, noColor bool) []string {
+	if width < 1 {
+		width = 1
+	}
+	th := CurrentTheme()
+	valueStyle := lipgloss.NewStyle()
+	if !noColor {
+		valueStyle = valueStyle.Foreground(th.ValueColor)
+	}
+	val := formatter.StringifyPreserveNewlines(node)
+	rawLines := strings.Split(val, "\n")
+	wrapped := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		for _, part := range wrapScalarLine(ln, width) {
+			wrapped = append(wrapped, valueStyle.Render(part))
+		}
+	}
+	return wrapped
+}
+
+// scalarBlockResult captures rendered scalar content and its 1-based visible line range.
+type scalarBlockResult struct {
+	text       string
+	startLine  int
+	endLine    int
+	totalLines int
+}
+
+// renderScalarBlockScrolled renders a full-screen scalar view with vertical
+// scrolling bounded to maxLines (1 header line + remaining viewport body lines).
+func renderScalarBlockScrolled(node interface{}, width, maxLines, scrollTop int, noColor bool) scalarBlockResult {
+	if width < 1 {
+		width = 1
+	}
+	th := CurrentTheme()
+	headerStyle := lipgloss.NewStyle().Bold(true)
+	if !noColor {
+		headerStyle = headerStyle.Foreground(th.HeaderFG).Background(th.HeaderBG)
+	}
+	bodyLines := renderScalarBodyLines(node, width, noColor)
+	totalLines := len(bodyLines)
+
+	bodyHeight := maxLines - 1
+	if bodyHeight < 1 {
+		bodyHeight = totalLines
+	}
+	if bodyHeight < 1 {
+		bodyHeight = 1
+	}
+	maxScroll := totalLines - bodyHeight
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if scrollTop < 0 {
+		scrollTop = 0
+	}
+	if scrollTop > maxScroll {
+		scrollTop = maxScroll
+	}
+	endLine := scrollTop + bodyHeight
+	if endLine > totalLines {
+		endLine = totalLines
+	}
+
+	var b strings.Builder
+	b.WriteString(headerStyle.Width(width).Render("VALUE"))
+	b.WriteString("\n")
+	for _, ln := range bodyLines[scrollTop:endLine] {
+		b.WriteString(ln)
+		b.WriteString("\n")
+	}
+	startLine := 0
+	if totalLines > 0 {
+		startLine = scrollTop + 1
+	}
+	return scalarBlockResult{
+		text:       b.String(),
+		startLine:  startLine,
+		endLine:    endLine,
+		totalLines: totalLines,
+	}
+}
+
 // renderSearchTable renders a table of search results.
 func renderSearchTable(hits []searchHit, keyWidth, valueWidth int, noColor bool) string {
 	if keyWidth < 1 {
@@ -520,13 +700,7 @@ func renderSearchTable(hits []searchHit, keyWidth, valueWidth int, noColor bool)
 	b.WriteString(strings.Repeat("─", valueWidth))
 	b.WriteString("\n")
 	for _, h := range hits {
-		displayKey := h.Key
-		if !isCompositeNode(h.Node) {
-			displayKey = navigator.ScalarValueKey
-		}
-		if strings.TrimSpace(displayKey) == "" {
-			displayKey = h.FullPath
-		}
+		displayKey := searchHitDisplayKey(h.Key, h.FullPath)
 		b.WriteString(keyStyle.Render(pad(displayKey, keyWidth)))
 		b.WriteString(sep)
 		b.WriteString(valStyle.Render(pad(h.Value, valueWidth)))
@@ -535,32 +709,9 @@ func renderSearchTable(hits []searchHit, keyWidth, valueWidth int, noColor bool)
 	return b.String()
 }
 
-// renderScalarBlock renders a scalar value as a simple two-line block (header + value).
+// renderScalarBlock renders a scalar value as a header line followed by wrapped value lines.
 func renderScalarBlock(node interface{}, width int, noColor bool) string {
-	if width < 1 {
-		width = 1
-	}
-	th := CurrentTheme()
-	headerStyle := lipgloss.NewStyle().Bold(true)
-	valueStyle := lipgloss.NewStyle().Width(width)
-	if !noColor {
-		headerStyle = headerStyle.Foreground(th.HeaderFG).Background(th.HeaderBG)
-		valueStyle = valueStyle.Foreground(th.ValueColor)
-	}
-	// Preserve real line breaks for scalar strings so snapshot/CLI views show multiline content.
-	val := formatter.StringifyPreserveNewlines(node)
-	lines := strings.Split(val, "\n")
-	var b strings.Builder
-	// Single header line to satisfy tests expecting a header before values.
-	// Keep it simple and width-aware.
-	header := headerStyle.Width(width).Render("VALUE")
-	b.WriteString(header)
-	b.WriteString("\n")
-	for _, ln := range lines {
-		b.WriteString(valueStyle.MaxWidth(width).Render(ln))
-		b.WriteString("\n")
-	}
-	return b.String()
+	return renderScalarBlockScrolled(node, width, 0, 0, noColor).text
 }
 
 // containsF1 checks if a key sequence contains the F1 key.

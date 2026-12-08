@@ -53,11 +53,15 @@ type PanelLayoutState struct {
 	ExprMode bool
 	ExprType string
 
-	SearchActive    bool
-	SearchTitle     string // Override for the search/filter panel title (e.g. "Filter")
-	SearchResults   []searchHit
-	MapFilterActive bool   // 'f' key filter mode for maps
-	PaletteContent  string // Pre-rendered function palette overlay
+	SearchActive      bool
+	ShowSearchResults bool   // Render the search results table instead of the current node table
+	SearchTitle       string // Override for the search/filter panel title (e.g. "Filter")
+	SearchResults     []searchHit
+	MapFilterActive   bool       // 'f' key filter mode for maps and arrays
+	UseFilteredRows   bool       // Render FilteredRows via formatter.RenderRowsWith
+	FilteredRows      [][]string // Pre-filtered [displayKey, value] rows preserving original indices
+	ScalarScroll      int        // Vertical scroll offset in full-screen scalar view
+	PaletteContent    string     // Pre-rendered function palette overlay
 
 	DisplayNode interface{}
 	Node        interface{}
@@ -303,6 +307,7 @@ func RenderPanelLayout(state PanelLayoutState) string {
 	}
 
 	var tableText string
+	var scalarRes scalarBlockResult
 	displayNode := state.DisplayNode
 	switch {
 	case state.CustomContent != "":
@@ -310,8 +315,9 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		tableText = state.CustomContent
 		tableText = clampANSITextWidth(tableText, innerPanelWidth+2)
 	case !isCompositeNode(displayNode):
-		tableText = renderScalarBlock(displayNode, innerPanelWidth+2, state.NoColor)
-	case state.SearchActive:
+		scalarRes = renderScalarBlockScrolled(displayNode, innerPanelWidth, dataPanelHeight-2, state.ScalarScroll, state.NoColor)
+		tableText = scalarRes.text
+	case state.ShowSearchResults:
 		tableText = renderSearchTable(state.SearchResults, keyColWidth, availableForValues, state.NoColor)
 		var windowSelected int
 		tableText, windowSelected = windowTable(tableText, selectedRow, dataPanelHeight-2)
@@ -328,16 +334,22 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		// Disable multi-line value rendering for the interactive table.
 		// The TUI cursor tracks logical rows (one per key), so multi-line
 		// expansion would break selection highlighting and navigation.
-		//
-		// Built explicitly (rather than via the set-global/defer-restore
-		// pattern this replaced) so concurrent renders can never observe
-		// each other's MaxValueLines setting. See issue #83.
 		styles := formatter.StylesFromColors(colors)
 		styles.MaxValueLines = 0
 		if len(state.ColumnHints) > 0 {
 			styles.ColumnHints = state.ColumnHints
 		}
-		tableText = formatter.RenderTableWith(displayNode, state.NoColor, keyColWidth, availableForValues, nil, styles)
+		if state.UseFilteredRows {
+			tableText = formatter.RenderRowsWith(state.FilteredRows, state.NoColor, keyColWidth, availableForValues, styles)
+		} else if arr, isArr := displayNode.([]interface{}); isArr {
+			rows := make([][]string, len(arr))
+			for i, v := range arr {
+				rows[i] = []string{arrayElementDisplayKey(i, v), formatter.StringifyPreserveNewlines(v)}
+			}
+			tableText = formatter.RenderRowsWith(rows, state.NoColor, keyColWidth, availableForValues, styles)
+		} else {
+			tableText = formatter.RenderTableWith(displayNode, state.NoColor, keyColWidth, availableForValues, nil, styles)
+		}
 		// Clamp to the inner content width (panel width minus borders) to prevent wrapping.
 		// Clamp with +2 to preserve all three ellipsis dots that truncate() adds.
 		tableText = clampANSITextWidth(tableText, innerPanelWidth+2)
@@ -430,6 +442,9 @@ func RenderPanelLayout(state PanelLayoutState) string {
 				}
 			}
 			label := fmt.Sprintf("%s%d/%d", typeStr, selectedDisplay, totalRows)
+			if !isCompositeNode(displayNode) && scalarRes.totalLines > 0 && scalarRes.totalLines > dataPanelHeight-3 {
+				label = fmt.Sprintf("%s%d-%d/%d", typeStr, scalarRes.startLine, scalarRes.endLine, scalarRes.totalLines)
+			}
 			dataPanel = addBottomLabel(dataPanel, strings.TrimSpace(pathLabel)+" ", label, state.WinWidth)
 		}
 	}

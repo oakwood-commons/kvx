@@ -147,17 +147,18 @@ Select your preferred keymap with `--keymap vim|emacs|function` (or `ui.features
 | Action | Vim (`default`) | Emacs | Function |
 |--------|-----------------|-------|----------|
 | Move down / up | `j` / `k` (`Down` / `Up`) | `Ctrl+N` / `Ctrl+P` | `Down` / `Up` |
-| Drill in / decode string leaf | `l`, `Enter` (`Right`) | `Ctrl+F`, `Enter` | `Enter` (`Right`) |
+| Drill in / open or decode scalar | `l`, `Enter` (`Right`) | `Ctrl+F`, `Enter` | `Enter` (`Right`) |
 | Ascend to parent | `h` (`Left`) | `Ctrl+B` | `Left` |
 | Top / bottom | `gg` / `G` | `Alt+<` / `Alt+>` | `Home` / `End` |
 | Toggle schema view vs raw table | `v` | `Alt+v` | `F2` |
 | Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
 | Switch left / right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
 | Deep search (`keys` + `values`) | `/` (`n` / `N`) | `Ctrl+S` | `F3` |
-| Filter map keys | `f` | `Ctrl+L` | `F4` |
+| Filter current map or array | `f` | `Ctrl+L` | `F4` |
 | Copy path / Copy value | `y` / `Y` | `Alt+w` / `Alt+W` | `F5` / *(unbound)* |
 | CEL Expression / Function Palette | `:` / `Ctrl+Space` | `Alt+x` / `Ctrl+Space` | `F6` / `Ctrl+Space` |
-| Help / Close context / Quit | `?` / `Esc` / `q` | `F1` / `Esc` / `Ctrl+Q` | `F1` / `Esc` / `F10` |
+| Print current view to stdout & exit | `p` | `Alt+p` | `F11` |
+| Help / Close context / Silent quit | `?` / `Esc` / `q` | `F1` / `Esc`, `Ctrl+G` / `Ctrl+Q` | `F1` / `Esc` / `F10` |
 
 ## Go Library Quickstart (`pkg/core` + `pkg/tui`)
 

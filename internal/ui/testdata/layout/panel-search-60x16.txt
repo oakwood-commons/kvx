@@ -1,8 +1,8 @@
 ╭[m──────────────────────────[m kvx [m───────────────────────────[m╮[m
-│KEY     [m  VALUE                                           [m│
-│────────  ────────────────────────────────────────────────│
-│[7mnested    {"value":"hello world"}                         [m│
-│(value)   hello world                                     │
+│KEY         [m  VALUE                                       [m│
+│────────────  ────────────────────────────────────────────│
+│[7mnested        {"value":"hello world"}                     [m│
+│nested.value  hello world                                 │
 │                                                          │
 │                                                          │
 │                                                          │

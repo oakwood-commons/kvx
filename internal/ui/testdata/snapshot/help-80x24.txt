@@ -2,16 +2,16 @@
 │Navigation[m                                         │
 │j/k [m navigate up/down[m                              │
 │h/l [m navigate back/forward[m                         │
-│Enter/l [m decode serialized scalar[m                  │
-│/ [m search/filter[m                                   │
+│Enter/l [m open scalar / decode[m                      │
+│/ / f [m search / filter current view[m                │
 │n/N [m next/prev match[m                               │
-│gg/G [m go to top/bottom[m                             │
+│gg/G, PgUp/PgDn [m top/bottom, page scroll[m           │
 │: [m expression mode[m                                 │
 │y/Y [m copy path/value[m                               │
-│v [m toggle view (schema)[m                            │
+│v / Space [m toggle view / fold section[m              │
 │s / Tab [m toggle/focus split preview[m                │
 │? [m toggle help[m                                     │
-│q [m quit[m                                            │
+│p / q [m print & exit / quit[m                         │
 │                                                   │
 │Expressions[m                                        │
 │Enter [m go to key (resets context)[m                  │
@@ -21,4 +21,4 @@
 │Ctrl+Space [m function palette[m                       │
 ╰───────────────────────────────────────────────────╯
 ╭[m────────────────────────────────────[m kvx [m─────────────────────────────────────[m╮[m
-? help / search f filter y copy Y copy value : expr q quit                      
+? help / search f filter y copy Y copy value : expr p print q quit              

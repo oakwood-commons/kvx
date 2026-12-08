@@ -41,7 +41,7 @@ The TUI adapts dynamically to terminal resizes without leaving blank rows below 
 | Action | Vim (`default`) | Emacs (`--keymap emacs`) | Function (`--keymap function`) |
 |--------|-----------------|--------------------------|--------------------------------|
 | Move down / up | `j` / `k` or `Down` / `Up` | `Ctrl+N` / `Ctrl+P` or `Down` / `Up` | `Down` / `Up` |
-| Drill in / decode scalar | `l`, `Enter`, or `Right` | `Ctrl+F`, `Enter`, or `Right` | `Enter` or `Right` |
+| Drill in / open or decode scalar | `l`, `Enter`, or `Right` | `Ctrl+F`, `Enter`, or `Right` | `Enter` or `Right` |
 | Ascend to parent | `h` or `Left` | `Ctrl+B` or `Left` | `Left` |
 | Jump to top / bottom | `gg` / `G` (`Home` / `End`) | `Alt+<` / `Alt+>` (`Home` / `End`) | `Home` / `End` |
 | Toggle help overlay | `?` or `F1` | `F1` | `F1` |
@@ -49,13 +49,14 @@ The TUI adapts dynamically to terminal resizes without leaving blank rows below 
 | Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
 | Switch left/right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
 | Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` | `F3` |
-| Filter current map keys | `f` | `Ctrl+L` | `F4` |
+| Filter current map or array | `f` | `Ctrl+L` | `F4` |
 | Copy current path or expression | `y` | `Alt+w` | `F5` |
 | Copy current value (scalar or JSON) | `Y` | `Alt+W` | *(unbound; set via `ui.menu.copy_value`)* |
 | Open CEL Expression mode | `:` | `Alt+x` | `F6` |
 | Open CEL Function Palette (in expr) | `Ctrl+Space` | `Ctrl+Space` | `Ctrl+Space` |
 | Close active input / popup / search | `Esc` | `Esc` or `Ctrl+G` | `Esc` |
-| Quit `kvx` | `q` or `Ctrl+C` | `Ctrl+Q` or `Ctrl+C` | `F10` or `Ctrl+C` |
+| Print current view to stdout & exit | `p` | `Alt+p` | `F11` |
+| Quit `kvx` silently | `q` or `Ctrl+C` | `Ctrl+Q` or `Ctrl+C` | `F10` or `Ctrl+C` |
 
 ## Copying Paths (`y`) vs Copying Values (`Y`)
 
@@ -79,16 +80,16 @@ When the input bar is closed in table view, typing printable characters (`a` thr
 
 Press `/` to search recursively across all nested keys and scalar values from the current node downward:
 
-1. Type your query and press `Enter` to commit the deep search (up to `ui.performance.search_result_limit`, default `500`).
-2. Use `Up` / `Down` arrow keys to move through matching paths while the Search input is open.
-3. Press `Right` to drill into a match while preserving your search session, or `Enter` to jump into the matched node and close search.
+1. The current table stays visible while you type; press `Enter` to commit the deep search (up to `ui.performance.search_result_limit`, default `500`).
+2. Results preserve each match's key/relative path in the `KEY` column. Use `Up` / `Down` or `n` / `N` to move through matching paths.
+3. Press `Right` to drill into a match while preserving your search session (then press `n` / `N` to jump to the next/previous match), or press `Enter` to jump into the matched node and close search.
 4. Press `Esc` to cancel search and return to your starting node.
 
-## Decoding Serialized Strings (`Enter`)
+## Inspecting Long Scalars & Decoding Serialized Strings (`Enter`)
 
-Many real-world payloads embed JSON, YAML, TOML, NDJSON, or `Bearer` JWT strings inside scalar fields (such as Kubernetes annotations, Terraform state blobs, or audit event payloads).
+Press `Enter` (or `l` / `Right`) on any string row to open the full-screen scrollable scalar view (`j` / `k`, `Up` / `Down`, `PgUp` / `PgDn`, `g` / `G` to scroll; `h` / `Left` to return).
 
-Highlight any string leaf and press `Enter` (or `l` / `Right`). If the string parses into structured data, `kvx` decodes it in place (`decoded` status badge) and lets you navigate its inner fields like any other map or list. Press `h` (`Left`) to ascend back to the parent object. See [Formats, JWTs & Decoding](../formats-and-decoding/) for details.
+Many real-world payloads embed JSON, YAML, TOML, NDJSON, or `Bearer` JWT strings inside scalar fields (such as Kubernetes annotations, Terraform state blobs, or audit event payloads). Pressing `Enter` (or `l` / `Right`) inside a scalar view whose content parses into structured data decodes it in place (`decoded` status badge) so you can navigate its inner fields like any other map or list. Press `h` (`Left`) to ascend back to the parent object. See [Formats, JWTs & Decoding](../formats-and-decoding/) for details.
 
 ## Toggling Schema Views (`v`)
 

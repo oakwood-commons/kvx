@@ -220,6 +220,10 @@ func printPendingCLIExpr(m *Model) {
 	if m == nil {
 		return
 	}
+	if m.HasPendingCLINode {
+		fmt.Fprint(os.Stdout, renderCLIOutput(m.PendingCLINode, m.NoColor))
+		return
+	}
 	expr := strings.TrimSpace(m.PendingCLIExpr)
 	if expr == "" {
 		return
@@ -232,14 +236,14 @@ func printPendingCLIExpr(m *Model) {
 	fmt.Fprint(os.Stdout, renderCLIOutput(node, m.NoColor))
 }
 
-// CLIOutputRenderer lets embedders override how F10/quit renders values to stdout.
+// CLIOutputRenderer lets embedders override how print-and-exit (p / F11) renders values to stdout.
 // It should mirror the CLI output conventions; the default renderer preserves newlines
 // for scalar strings so multiline values print cleanly.
 type CLIOutputRenderer func(node interface{}, noColor bool) string
 
 var cliOutputRenderer CLIOutputRenderer = defaultCLIOutputRenderer
 
-// SetCLIOutputRenderer overrides the renderer used for printing CLI output on quit.
+// SetCLIOutputRenderer overrides the renderer used for printing CLI output on print-and-exit.
 // Passing nil restores the default renderer.
 func SetCLIOutputRenderer(fn CLIOutputRenderer) {
 	if fn == nil {

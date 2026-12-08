@@ -49,41 +49,41 @@ func navigationHelpRows(keyMode KeyMode, descs map[string]string) [][]string {
 		rows = [][]string{
 			{"j/k", descs["navigate_up_down"]},
 			{"h/l", descs["navigate_back_forward"]},
-			{"Enter/l", "decode serialized scalar"},
-			{"/", "search/filter"},
+			{"Enter/l", "open scalar / decode"},
+			{"/ / f", "search / filter current view"},
 			{"n/N", "next/prev match"},
-			{"gg/G", "go to top/bottom"},
+			{"gg/G, PgUp/PgDn", "top/bottom, page scroll"},
 			{":", "expression mode"},
 			{"y/Y", "copy path/value"},
-			{"v", "toggle view (schema)"},
+			{"v / Space", "toggle view / fold section"},
 			{"s / Tab", "toggle/focus split preview"},
 			{"?", "toggle help"},
-			{"q", descs["quit"]},
+			{"p / q", "print & exit / " + descs["quit"]},
 		}
 	case KeyModeEmacs:
 		// Show emacs-style keys only (no function key references)
 		rows = [][]string{
 			{"C-n/C-p", descs["navigate_up_down"]},
 			{"C-b/C-f", descs["navigate_back_forward"]},
-			{"C-f/Enter", "decode serialized scalar"},
-			{"C-s", "search/filter"},
+			{"C-f/Enter", "open scalar / decode"},
+			{"C-s / C-l", "search / filter current view"},
 			{"C-r", "prev match"},
-			{"M-</M->", "go to top/bottom"},
+			{"M-</M->, PgUp/PgDn", "top/bottom, page scroll"},
 			{"M-x", "expression mode"},
 			{"M-w/M-W", "copy path/value"},
-			{"M-v", "toggle view (schema)"},
+			{"M-v / Space", "toggle view / fold section"},
 			{"M-s / Tab", "toggle/focus split preview"},
-			{"F1", "toggle help"},
-			{"C-g", "cancel/clear"},
-			{"C-q", descs["quit"]},
+			{"F1 / C-g", "toggle help / cancel"},
+			{"M-p / C-q", "print & exit / " + descs["quit"]},
 		}
 	case KeyModeFunction:
 		// Show arrow keys only - function keys are in the Keys section
 		rows = [][]string{
 			{"↑/↓", descs["navigate_up_down"]},
 			{"←/→", descs["navigate_back_forward"]},
-			{"→/Enter", "decode serialized scalar"},
-			{"Tab", "focus split preview"},
+			{"→/Enter", "open scalar / decode"},
+			{"Tab / Space", "focus split / fold section"},
+			{"PgUp/PgDn", "scroll scalar / split preview"},
 			{"Home/End", "go to top/bottom"},
 		}
 	}
@@ -223,8 +223,8 @@ func (m HelpModel) View() string {
 
 	content := strings.Join(lines, "\n")
 	box := boxStyle.Render(content)
-	// Constrain width a bit so we do not overflow narrow terminals
-	if m.Width > 0 && len(box) > m.Width {
+	// Constrain width using visible column width so ANSI codes do not trigger false wrapping
+	if m.Width > 2 && lipgloss.Width(box) > m.Width {
 		box = boxStyle.Width(m.Width - 2).Render(content)
 	}
 

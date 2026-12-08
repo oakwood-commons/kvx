@@ -50,7 +50,7 @@ func (m FooterModel) View() string {
 
 	// Render keybindings dynamically from menu config based on mode
 	menu := CurrentMenuConfig()
-	actionOrder := []string{"help", "search", "filter", "copy", "copy_value", "expr", "quit"}
+	actionOrder := []string{"help", "search", "filter", "copy", "copy_value", "expr", "print", "quit"}
 
 	for _, actionName := range actionOrder {
 		item, ok := menu.Items[actionName]
@@ -113,6 +113,7 @@ func (m FooterModel) View() string {
 				fkeyStyle.Render("f"), "filter",
 				fkeyStyle.Render("y"), "copy",
 				fkeyStyle.Render(":"), "expr",
+				fkeyStyle.Render("p"), "print",
 				fkeyStyle.Render("q"), "quit",
 			}
 		case KeyModeEmacs:
@@ -122,6 +123,7 @@ func (m FooterModel) View() string {
 				fkeyStyle.Render("C-l"), "filter",
 				fkeyStyle.Render("M-w"), "copy",
 				fkeyStyle.Render("M-x"), "expr",
+				fkeyStyle.Render("M-p"), "print",
 				fkeyStyle.Render("C-q"), "quit",
 			}
 		case KeyModeFunction:
@@ -131,6 +133,7 @@ func (m FooterModel) View() string {
 				fkeyStyle.Render("F4"), "filter",
 				fkeyStyle.Render("F5"), "copy",
 				fkeyStyle.Render("F6"), "expr",
+				fkeyStyle.Render("F11"), "print",
 				fkeyStyle.Render("F10"), "quit",
 			}
 		}
@@ -149,9 +152,9 @@ func (m FooterModel) View() string {
 			}
 		}
 
-		// Calculate spacing to right-align the type
-		helpLineLen := len(helpLine)
-		typeLen := len(typeIndicator)
+		// Calculate spacing using visible widths so ANSI escape codes do not skew alignment
+		helpLineLen := lipgloss.Width(helpLine)
+		typeLen := lipgloss.Width(typeIndicator)
 		if m.Width > helpLineLen+typeLen+2 {
 			spacing := m.Width - helpLineLen - typeLen - 2
 			helpLine = helpLine + strings.Repeat(" ", spacing) + typeStyle.Render(typeIndicator)

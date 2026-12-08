@@ -145,6 +145,7 @@ type Model struct {
 	CursorByPath               map[string]int // Remember cursor positions per path for back navigation
 	DebugVersion               string
 	ErrMsg                     string
+	CustomViewHint             string // Transient hint shown in custom views (e.g. expression-mode notice)
 	ErrSticky                  bool
 	ErrStickyInput             string
 	LastKey                    string
@@ -214,6 +215,8 @@ type Model struct {
 	FilteredSuggestionRows     []table.Row                     // Filtered rows for path input suggestions (temporary)
 	SuggestionFilterActive     bool                            // Whether suggestion filtering is active
 	PendingCLIExpr             string                          // Expression to print after quitting TUI (for real terminal output)
+	PendingCLINode             interface{}                     // Pre-filtered node to print after quitting TUI when an active filter is set
+	HasPendingCLINode          bool                            // Whether PendingCLINode should be printed instead of evaluating PendingCLIExpr
 	AdvancedSearchActive       bool                            // Whether F3 advanced search is active
 	AdvancedSearchQuery        string                          // Current advanced search query
 	AdvancedSearchResults      []SearchResult                  // Search results with full paths
@@ -226,6 +229,8 @@ type Model struct {
 	SearchContextResults       []SearchResult                  // Search results to restore when navigating back
 	SearchContextQuery         string                          // Search query to restore when navigating back
 	SearchContextBasePath      string                          // Base path from search context (for combining with result paths)
+	SearchContextIndex         int                             // Current match index inside SearchContextResults for n/N cycling
+	ScalarScroll               int                             // Vertical scroll offset in full-screen scalar view
 	DebugEvents                []DebugEvent                    // Collected debug events for post-exit logging
 	TruncateTableCells         bool                            // Whether to pre-truncate cell content to column widths
 	AppName                    string                          // App title for panel layout rendering
@@ -381,6 +386,7 @@ func (m *Model) clearSearchContext() {
 	m.SearchContextResults = nil
 	m.SearchContextQuery = ""
 	m.SearchContextBasePath = ""
+	m.SearchContextIndex = 0
 }
 
 // insertPaletteFunction inserts the selected function text from the palette
@@ -920,8 +926,8 @@ func (m *Model) navigateForward() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	// If user drills into a scalar value, try to decode it
-	if selectedKey == navigator.ScalarValueKey {
+	// If user drills into a synthetic scalar/empty-collection row, try to decode it
+	if m.isSyntheticScalarRowKey(selectedKey) {
 		if result, decoded := m.tryDecodeAndNavigate(); decoded {
 			return result, nil
 		}
@@ -1204,7 +1210,14 @@ func (m *Model) autoKeyColumnWidth(maxPreset int) int {
 	maxKey := 0
 	if m.AdvancedSearchActive && len(m.AdvancedSearchResults) > 0 {
 		for _, res := range m.AdvancedSearchResults {
-			w := lipgloss.Width(strings.TrimSpace(res.Key))
+			w := lipgloss.Width(searchHitDisplayKey(res.Key, res.FullPath))
+			if w > maxKey {
+				maxKey = w
+			}
+		}
+	} else if arr, isArr := m.Node.([]interface{}); isArr {
+		for i, v := range arr {
+			w := lipgloss.Width(arrayElementDisplayKey(i, v))
 			if w > maxKey {
 				maxKey = w
 			}
@@ -2042,7 +2055,7 @@ func (m *Model) selectedRowPath() string {
 		return ""
 	}
 	selectedKey, ok := m.selectedRowKey()
-	if !ok || strings.TrimSpace(selectedKey) == "" || selectedKey == navigator.ScalarValueKey {
+	if !ok || strings.TrimSpace(selectedKey) == "" || m.isSyntheticScalarRowKey(selectedKey) {
 		return m.Path
 	}
 	return buildPathWithKey(m.Path, selectedKey)
@@ -2094,6 +2107,7 @@ func (m *Model) NavigateTo(node interface{}, path string) *Model {
 	copy(searchContextResults, m.SearchContextResults)
 	searchContextQuery := m.SearchContextQuery
 	searchContextBasePath := m.SearchContextBasePath
+	searchContextIndex := m.SearchContextIndex
 
 	// Generate new rows for the new node using existing column widths
 	keyW := m.KeyColWidth
@@ -2114,6 +2128,8 @@ func (m *Model) NavigateTo(node interface{}, path string) *Model {
 	m.PathKeys = parsePathKeys(normalizedPath)
 	m.AllRows = newRows
 	m.AllRowKeys = newRowKeys
+	m.ScalarScroll = 0
+	m.CustomViewHint = ""
 	m.SplitFocusedRight = false
 	m.SplitRightScroll = 0
 	m.splitPreviewCache = nil
@@ -2124,11 +2140,14 @@ func (m *Model) NavigateTo(node interface{}, path string) *Model {
 	wasInSearch := m.AdvancedSearchActive
 	m.AdvancedSearchActive = false
 
-	// Clear type-ahead filter state before syncing the new context.
-	// If we leave the previous filter active, new rows (e.g., array indices "[0]") can be filtered out,
-	// leading to empty tables after navigation.
+	// Clear filter state before syncing the new context.
+	// Leaving a parent filter active can hide rows or override print output in the new node.
 	m.FilterActive = false
 	m.FilterBuffer = ""
+	m.MapFilterActive = false
+	m.MapFilterQuery = ""
+	m.MapFilterInput.SetValue("")
+	m.MapFilterInput.Blur()
 	// Clear suggestion filter state
 	m.SuggestionFilterActive = false
 	m.FilteredSuggestionRows = nil
@@ -2155,6 +2174,7 @@ func (m *Model) NavigateTo(node interface{}, path string) *Model {
 	m.SearchContextResults = searchContextResults
 	m.SearchContextQuery = searchContextQuery
 	m.SearchContextBasePath = searchContextBasePath
+	m.SearchContextIndex = searchContextIndex
 
 	// Columns and focus are already set by SyncTableState() above
 	// Only need to focus path input if in input mode
@@ -3506,13 +3526,7 @@ func SearchRows(node interface{}, query string) [][]string {
 	results, _ := performAdvancedSearch(node, q, 0) // 0 = no limit
 	rows := make([][]string, 0, len(results))
 	for _, res := range results {
-		key := res.Key
-		if !isCompositeNode(res.Node) {
-			key = navigator.ScalarValueKey
-		}
-		if strings.TrimSpace(key) == "" {
-			key = res.FullPath
-		}
+		key := searchHitDisplayKey(res.Key, res.FullPath)
 		rows = append(rows, []string{key, res.Value})
 	}
 	return rows
@@ -3579,8 +3593,8 @@ func (m *Model) navigateExprForward() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if selectedKey == navigator.ScalarValueKey {
-		// Scalar: stay put but keep input focused
+	if m.isSyntheticScalarRowKey(selectedKey) {
+		// Scalar or empty collection: stay put and keep input focused
 		formattedPath := m.formatNavPathForDisplay(m.Path)
 		m.PathInput.SetValue(formattedPath)
 		m.PathInput.SetCursor(len(formattedPath))
@@ -3775,35 +3789,37 @@ func (m *Model) SyncTableState(resetCursorToZero ...bool) {
 	// Determine which rows to use based on current state
 	var rows []table.Row
 	switch {
-	case m.AdvancedSearchActive && len(m.AdvancedSearchResults) > 0:
-		// In search mode with results: use search results
-		stringRows := make([][]string, len(m.AdvancedSearchResults))
-		for i, result := range m.AdvancedSearchResults {
-			key := result.Key
-			value := result.Value
-			if key == "" && result.FullPath != "" {
-				key = result.FullPath
+	case m.AdvancedSearchActive && (m.AdvancedSearchCommitted || len(m.AdvancedSearchResults) > 0):
+		if len(m.AdvancedSearchResults) > 0 {
+			// In search mode with results: use search results
+			stringRows := make([][]string, len(m.AdvancedSearchResults))
+			for i, result := range m.AdvancedSearchResults {
+				key := searchHitDisplayKey(result.Key, result.FullPath)
+				value := result.Value
+				if value == "" && result.Node != nil {
+					value = formatter.Stringify(result.Node)
+				}
+				stringRows[i] = []string{key, value}
 			}
-			if value == "" && result.Node != nil {
-				value = formatter.Stringify(result.Node)
+			if m.TruncateTableCells {
+				rows = styleRowsWithWidths(stringRows, keyW, valueW)
+			} else {
+				rows = styleRowsNoTruncation(stringRows, keyW, valueW)
 			}
-			stringRows[i] = []string{key, value}
-		}
-		if m.TruncateTableCells {
-			rows = styleRowsWithWidths(stringRows, keyW, valueW)
+			m.AllRows = rows
+			m.AllRowKeys = extractRowKeys(stringRows)
 		} else {
-			rows = styleRowsNoTruncation(stringRows, keyW, valueW)
+			// Committed search with zero matches shows an empty results table
+			rows = []table.Row{}
+			m.AllRows = rows
+			m.AllRowKeys = nil
 		}
-		m.AllRows = rows
-		m.AllRowKeys = extractRowKeys(stringRows)
-	case m.AdvancedSearchActive:
-		// In search mode but no results yet (e.g., F3 pressed, query empty) - show empty table
-		rows = []table.Row{}
-		m.AllRows = rows
-		m.AllRowKeys = nil
 	case m.SuggestionFilterActive && len(m.FilteredSuggestionRows) > 0:
 		// Use filtered suggestion rows (from path input filtering)
 		rows = m.FilteredSuggestionRows
+	case m.MapFilterActive && m.MapFilterQuery != "":
+		// Preserve filtered rows (including empty 0-match results) while filter mode is active
+		rows = m.AllRows
 	case len(m.AllRows) > 0:
 		// Use existing rows (preserves filtered state, etc.)
 		rows = m.AllRows
@@ -3831,8 +3847,8 @@ func (m *Model) SyncTableState(resetCursorToZero ...bool) {
 		filteredRows := []table.Row{}
 		for _, r := range rows {
 			key := r[0]
-			// Keys may be bracketed indices; normalize for matching
-			cand := key
+			// Keys may be bracketed indices (right-padded with spaces to column width); normalize for matching
+			cand := strings.TrimRight(key, " ")
 			if strings.HasPrefix(cand, "[") && strings.HasSuffix(cand, "]") {
 				cand = cand[1 : len(cand)-1]
 			}
@@ -4081,14 +4097,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// When help is visible, treat it as modal: allow closing with F1/esc or quitting with ctrl+c.
+		// When help is visible, treat it as modal: allow closing with F1/?/esc (or Emacs ctrl+g / configured help key) or quitting with ctrl+c.
 		if m.HelpVisible {
-			switch keyStr {
-			case "f1", "esc":
+			switch {
+			case keyStr == "f1" || keyStr == "esc" || keyStr == "?" || (m.KeyMode == KeyModeEmacs && keyStr == "ctrl+g") || m.isHelpToggleKey(keyStr):
 				m.HelpVisible = false
+				if !m.InfoPopupPermanent {
+					m.setShowInfoPopup(false)
+				}
 				m.applyLayout(true) // Recalculate layout when help closes
 				return m, nil
-			case "ctrl+c":
+			case keyStr == "ctrl+c":
 				return m, tea.Quit
 			default:
 				return m, nil
@@ -4178,30 +4197,58 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-		// Handle custom view modes (list/detail/diff) before standard navigation
+		// Handle custom view modes (list/detail/diff) before standard navigation.
+		// Normalize Emacs Ctrl+G to Esc while a custom view's search/filter input is active
+		// so each view runs its own cleanup, and clear transient hints on other handled keys.
+		customKey := keyStr
+		if m.KeyMode == KeyModeEmacs && keyStr == "ctrl+g" && m.AdvancedSearchActive {
+			customKey = "esc"
+		}
 		if m.ViewMode == "list" {
-			if handled, result, viewCmd := m.handleListViewKey(keyStr); handled {
+			if handled, result, viewCmd := m.handleListViewKey(customKey); handled {
+				if rm, ok := result.(*Model); ok {
+					rm.CustomViewHint = ""
+				}
 				return result, viewCmd
 			}
 		}
 		if m.ViewMode == "detail" {
-			if handled, result, viewCmd := m.handleDetailViewKey(keyStr); handled {
+			if handled, result, viewCmd := m.handleDetailViewKey(customKey); handled {
+				if rm, ok := result.(*Model); ok {
+					rm.CustomViewHint = ""
+				}
 				return result, viewCmd
 			}
 		}
 		if m.ViewMode == "diff" {
-			if handled, result, viewCmd := m.handleDiffViewKey(keyStr); handled {
+			if handled, result, viewCmd := m.handleDiffViewKey(customKey); handled {
+				if rm, ok := result.(*Model); ok {
+					rm.CustomViewHint = ""
+				}
 				return result, viewCmd
 			}
 		}
 		if m.ViewMode == "graph" {
-			if handled, result, viewCmd := m.handleGraphViewKey(keyStr); handled {
+			if handled, result, viewCmd := m.handleGraphViewKey(customKey); handled {
+				if rm, ok := result.(*Model); ok {
+					rm.CustomViewHint = ""
+				}
 				return result, viewCmd
 			}
 		}
 		if m.ViewMode == "plan" {
-			if handled, result, viewCmd := m.handlePlanViewKey(keyStr); handled {
+			if handled, result, viewCmd := m.handlePlanViewKey(customKey); handled {
+				if rm, ok := result.(*Model); ok {
+					rm.CustomViewHint = ""
+				}
 				return result, viewCmd
+			}
+		}
+
+		// Handle vertical scrolling in full-screen scalar view.
+		if m.isFullScreenScalarView() {
+			if m.handleScalarScrollKey(msg, keyStr) {
+				return m, nil
 			}
 		}
 
@@ -4217,6 +4264,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if handled, cmd := m.handleSearchInput(msg, keyStr); handled {
 			return m, cmd
+		}
+
+		// Allow n/N (vim) and Ctrl+r (emacs) to cycle committed search results directly.
+		if m.AdvancedSearchActive && m.AdvancedSearchCommitted && len(m.AdvancedSearchResults) > 0 &&
+			(m.activeCustomView() == nil || !m.activeCustomView().HandlesSearch()) {
+			if m.KeyMode == KeyModeVim && keyStr == "n" {
+				return m.vimNextMatch()
+			}
+			if m.KeyMode == KeyModeVim && keyStr == "N" {
+				return m.vimPrevMatch()
+			}
+			if m.KeyMode == KeyModeEmacs && keyStr == "ctrl+r" {
+				return m.vimPrevMatch()
+			}
 		}
 
 		// Handle left arrow for back navigation only when not in expr (input) mode
@@ -4433,8 +4494,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						// Since AdvancedSearchActive is true and AdvancedSearchResults is set,
 						// SyncTableState() will use the search results (which we just set in AllRows)
 						m.SyncTableState()
+						if len(rows) > 0 && m.SearchContextIndex >= 0 && m.SearchContextIndex < len(rows) {
+							m.Tbl.SetCursor(m.SearchContextIndex)
+						}
 
-						// Update expr window with first result's path
+						// Update expr window with the restored result's path
 						if len(rows) > 0 {
 							m.syncPathInputWithCursor()
 						} else {
@@ -4888,198 +4952,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			case "left":
 				// In expr mode, when cursor is at the start, allow navigating to parent; otherwise move cursor.
-				if m.InputFocused {
-					if m.PathInput.Position() <= 0 {
-						return m.navigateExprBackward()
-					}
-					m.PathInput, cmd = m.PathInput.Update(msg)
-					return m, cmd
+				if m.PathInput.Position() <= 0 {
+					return m.navigateExprBackward()
 				}
-
-				// Cursor is at the end - proceed with completion
-				// Always ensure suggestions are filtered and up-to-date before completion
-				// Use true to force filtering regardless of AllowIntellisense setting
-				m.filterSuggestions(true)
-				m.syncSuggestions() // Sync suggestions component after filtering
-
-				// Check if we have suggestions and a selected function
-				// Allow completion even if ShowSuggestions is false, as long as we have filtered suggestions
-				// Ensure SelectedSuggestion is within bounds
-				if m.SelectedSuggestion >= len(m.FilteredSuggestions) {
-					m.SelectedSuggestion = 0
-				}
-				if len(m.FilteredSuggestions) > 0 && m.SelectedSuggestion < len(m.FilteredSuggestions) {
-					selected := m.FilteredSuggestions[m.SelectedSuggestion]
-
-					// Check if selected is a CEL function
-					isFunction := strings.Contains(selected, "(") || strings.Contains(selected, " - ")
-					if !isFunction {
-						// Not a function, don't complete - just move cursor
-						m.PathInput.CursorEnd()
-						return m, nil
-					}
-
-					// Extract just the function name (before description)
-					funcName := selected
-					if idx := strings.Index(selected, " - "); idx >= 0 {
-						funcName = selected[:idx]
-					}
-
-					// Case 1: Input ends with "." - complete as method-style function (e.g., "_.all()")
-					// But only if the function is actually method-style, not global-style
-					if strings.HasSuffix(currentValue, ".") {
-						// Check if this is a method-style function (can be used as _.function())
-						// Global-style functions (like greatest()) are shown in suggestions but NOT auto-completed
-						// They must be used as greatest(_), not _.greatest(), so we skip completion
-						if usageStyleLabel(selected) == "[global]" {
-							// Don't auto-complete global-style functions as method-style - it would be incorrect
-							// Global-style functions are still shown in suggestions, just not auto-completed
-							// Help text will still be shown via detectFunctionHelp()
-							m.PathInput.CursorEnd()
-							return m, nil
-						}
-						// Extract base function name (remove namespace and parentheses if present)
-						baseFuncName := funcName
-						if dotIdx := strings.LastIndex(baseFuncName, "."); dotIdx >= 0 {
-							baseFuncName = baseFuncName[dotIdx+1:]
-						}
-						// Remove parentheses if present
-						if strings.HasSuffix(baseFuncName, "()") {
-							baseFuncName = baseFuncName[:len(baseFuncName)-2]
-						} else if strings.HasSuffix(baseFuncName, "(") {
-							baseFuncName = baseFuncName[:len(baseFuncName)-1]
-						}
-						// Complete as method-style: "_.all()"
-						newValue := currentValue + baseFuncName + "()"
-						m.PathInput.SetValue(newValue)
-						m.PathInput.SetCursor(len(newValue))
-						m.ShowSuggestions = true
-						return m, nil
-					}
-
-					// Case 2: Skip auto-completion for global-style functions when NOT at trailing dot
-					// EXCEPTION: String methods (matches, contains, startsWith, endsWith) can be used
-					// as methods even if they also have global-style overloads
-					style := usageStyleLabel(selected)
-					if style == "[global]" {
-						// Check if this is a known string method that can be used as a method
-						baseFuncName := funcName
-						if dotIdx := strings.LastIndex(baseFuncName, "."); dotIdx >= 0 {
-							baseFuncName = baseFuncName[dotIdx+1:]
-						}
-						baseFuncName = strings.TrimSuffix(strings.TrimSuffix(baseFuncName, "()"), "(")
-						stringMethods := map[string]bool{
-							"matches":    true,
-							"contains":   true,
-							"startsWith": true,
-							"endsWith":   true,
-						}
-						if !stringMethods[strings.ToLower(baseFuncName)] {
-							// Not a string method, don't auto-complete - just move cursor
-							m.PathInput.CursorEnd()
-							return m, nil
-						}
-						// Allow string methods to be completed as methods even if shown as global-style
-					}
-
-					// Case 2: Input has a partial function name (e.g., "_.map") - complete it
-					// Find the last token after the last dot
-					lastDotForPartial := strings.LastIndex(currentValue, ".")
-					if lastDotForPartial >= 0 {
-						lastToken := currentValue[lastDotForPartial+1:]
-						// Don't attempt completion if cursor is before the last dot
-						// Check if input ends with the token after the last dot
-						if !strings.HasSuffix(currentValue, lastToken) {
-							// Cursor appears to be before the last dot - user is editing, don't complete
-							m.PathInput, cmd = m.PathInput.Update(msg)
-							return m, cmd
-						}
-
-						// Extract base function name from suggestion (remove namespace and parentheses if present)
-						suggFuncName := funcName
-						if dotIdx := strings.LastIndex(suggFuncName, "."); dotIdx >= 0 {
-							suggFuncName = suggFuncName[dotIdx+1:]
-						}
-						// Remove parentheses if present to get base name
-						baseFuncName := suggFuncName
-						if strings.HasSuffix(baseFuncName, "()") {
-							baseFuncName = baseFuncName[:len(baseFuncName)-2]
-						} else if strings.HasSuffix(baseFuncName, "(") {
-							baseFuncName = baseFuncName[:len(baseFuncName)-1]
-						}
-						// Check if lastToken is a prefix of the base function name
-						if strings.HasPrefix(strings.ToLower(baseFuncName), strings.ToLower(lastToken)) {
-							// Complete the function name with parentheses
-							newValue := currentValue[:lastDotForPartial+1] + baseFuncName + "()"
-							m.PathInput.SetValue(newValue)
-							m.PathInput.SetCursor(len(newValue))
-							m.ShowSuggestions = true
-							return m, nil
-						}
-					}
-					// If the selected suggestion doesn't match, try to find a matching function
-					// This handles cases where the user types a partial function name but it's not selected
-					lastDotForSearch := strings.LastIndex(currentValue, ".")
-					if lastDotForSearch >= 0 {
-						lastToken := currentValue[lastDotForSearch+1:]
-						// Don't attempt completion if cursor is before the last dot
-						// Check if input ends with the token after the last dot
-						if !strings.HasSuffix(currentValue, lastToken) {
-							// Cursor appears to be before the last dot - user is editing, don't complete
-							m.PathInput, cmd = m.PathInput.Update(msg)
-							return m, cmd
-						}
-
-						lowerToken := strings.ToLower(lastToken)
-						// Search through all filtered suggestions for a matching function
-						// Prioritize exact prefix matches and prefer shorter function names (more specific)
-						bestMatch := -1
-						bestMatchName := ""
-						for i, sugg := range m.FilteredSuggestions {
-							if !strings.Contains(sugg, "(") && !strings.Contains(sugg, " - ") {
-								continue // Skip non-functions
-							}
-							// Skip global-style functions
-							if usageStyleLabel(sugg) == "[global]" {
-								continue
-							}
-							// Extract function name from suggestion
-							suggFuncName := sugg
-							if idx := strings.Index(sugg, " - "); idx >= 0 {
-								suggFuncName = sugg[:idx]
-							}
-							if dotIdx := strings.LastIndex(suggFuncName, "."); dotIdx >= 0 {
-								suggFuncName = suggFuncName[dotIdx+1:]
-							}
-							// Remove parentheses
-							if strings.HasSuffix(suggFuncName, "()") {
-								suggFuncName = suggFuncName[:len(suggFuncName)-2]
-							} else if strings.HasSuffix(suggFuncName, "(") {
-								suggFuncName = suggFuncName[:len(suggFuncName)-1]
-							}
-							lowerSuggName := strings.ToLower(suggFuncName)
-							// Check if this function matches the partial token
-							if strings.HasPrefix(lowerSuggName, lowerToken) {
-								// Prefer exact matches or shorter matches (more specific)
-								if bestMatch == -1 || len(suggFuncName) < len(bestMatchName) {
-									bestMatch = i
-									bestMatchName = suggFuncName
-								}
-							}
-						}
-						if bestMatch >= 0 {
-							// Found a matching function - complete it
-							newValue := currentValue[:lastDotForSearch+1] + bestMatchName + "()"
-							m.PathInput.SetValue(newValue)
-							m.PathInput.SetCursor(len(newValue))
-							m.SelectedSuggestion = bestMatch
-							m.ShowSuggestions = true
-							return m, nil
-						}
-					}
-				}
-
-				// If we reach here, no completion was possible - just move cursor normally
 				m.PathInput, cmd = m.PathInput.Update(msg)
 				return m, cmd
 			case "shift+tab":
@@ -5277,18 +5152,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			case "f10":
-				// Validate eval then print and quit
-				evalExpr := strings.TrimSpace(m.PathInput.Value())
-				if evalExpr == "" {
-					evalExpr = "_"
-				}
-				// Use expression exactly as typed - no modifications
-				// Use the configured expression provider to respect custom CEL environments
-				if _, err := m.evaluateExpression(evalExpr, m.Root); err != nil {
-					m.ErrMsg = fmt.Sprintf("explore expression error: %v", err)
-					return m, nil
-				}
-				return m, m.printCLIOutput(evalExpr)
+				// Clean silent quit without dumping to stdout
+				m.PendingCLIExpr = ""
+				m.PendingCLIUseProjection = false
+				m.PendingCLINode = nil
+				m.HasPendingCLINode = false
+				return m, tea.Quit
+			case "f11", "alt+p":
+				// Print evaluated expression to stdout and exit
+				return m, menuActionPrint(m)
 			case "ctrl+c":
 				return m, tea.Quit
 			case "enter":
@@ -5299,14 +5171,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				pathValue := strings.TrimSpace(currentValue)
 				if pathValue == "_" {
 					// Root navigation: keep expr text as-is but reset path state
-					newModel := InitialModel(m.Root)
-					newModel.Root = m.Root
-					newModel.ColumnHints = m.ColumnHints
-					m.copySplitConfigTo(&newModel)
-					newModel.DebugMode = m.DebugMode
-					newModel.NoColor = m.NoColor
-					newModel.WinWidth = m.WinWidth
-					newModel.WinHeight = m.WinHeight
+					newModel := m.cloneExprResultModel(m.Root)
 					newModel.Path = ""
 					newModel.PathKeys = []string{}
 					newModel.ApplyColorScheme()
@@ -5327,15 +5192,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if err == nil {
 						// For free-form CEL, avoid NavigateTo to preserve input exactly
 						if (strings.Contains(pathValue, "(") && strings.Contains(pathValue, ")")) || m.isExpression(pathValue) {
-							newModel := InitialModel(node)
-							newModel.Root = m.Root
-							newModel.ColumnHints = m.ColumnHints
-							m.copySplitConfigTo(&newModel)
-							newModel.DebugMode = m.DebugMode
-							newModel.NoColor = m.NoColor
-							newModel.WinWidth = m.WinWidth
-							newModel.WinHeight = m.WinHeight
-							newModel.ExprProvider = m.ExprProvider
+							newModel := m.cloneExprResultModel(node)
 							newModel.Path = pathValue
 							newModel.PathKeys = parsePathKeys(pathValue)
 							newModel.ApplyColorScheme()
@@ -5350,15 +5207,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							return &newModel, nil
 						}
 						// Create model without altering typed input
-						newModel := InitialModel(node)
-						newModel.Root = m.Root
-						newModel.ColumnHints = m.ColumnHints
-						m.copySplitConfigTo(&newModel)
-						newModel.DebugMode = m.DebugMode
-						newModel.NoColor = m.NoColor
-						newModel.WinWidth = m.WinWidth
-						newModel.WinHeight = m.WinHeight
-						newModel.ExprProvider = m.ExprProvider
+						newModel := m.cloneExprResultModel(node)
 						newModel.Path = normalizePathForModel(pathValue)
 						newModel.PathKeys = parsePathKeys(newModel.Path)
 						newModel.ApplyColorScheme()
@@ -5385,14 +5234,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							newNode, err := navigator.Navigate(m.Root, currentValue)
 							if err == nil {
 								// Build model and keep input exactly as typed
-								nm := InitialModel(newNode)
-								nm.Root = m.Root
-								nm.ColumnHints = m.ColumnHints
-								m.copySplitConfigTo(&nm)
-								nm.DebugMode = m.DebugMode
-								nm.NoColor = m.NoColor
-								nm.WinWidth = m.WinWidth
-								nm.WinHeight = m.WinHeight
+								nm := m.cloneExprResultModel(newNode)
 								nm.Path = normalizePathForModel(currentValue)
 								nm.PathKeys = parsePathKeys(nm.Path)
 								nm.ApplyColorScheme()
@@ -5423,14 +5265,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							newNode, err := navigator.Navigate(m.Root, navigatePath)
 							if err == nil {
 								// Build model and keep input exactly as typed
-								nm := InitialModel(newNode)
-								nm.Root = m.Root
-								nm.ColumnHints = m.ColumnHints
-								m.copySplitConfigTo(&nm)
-								nm.DebugMode = m.DebugMode
-								nm.NoColor = m.NoColor
-								nm.WinWidth = m.WinWidth
-								nm.WinHeight = m.WinHeight
+								nm := m.cloneExprResultModel(newNode)
 								nm.Path = normalizePathForModel(navigatePath)
 								nm.PathKeys = parsePathKeys(nm.Path)
 								nm.ApplyColorScheme()
@@ -5455,14 +5290,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				// Handle special case: "_" or "_." means navigate to root
 				if pathValue == "_" || pathValue == "_." || pathValue == "" {
 					// Go to root but preserve literal expr input
-					newModel := InitialModel(m.Root)
-					newModel.Root = m.Root
-					newModel.ColumnHints = m.ColumnHints
-					m.copySplitConfigTo(&newModel)
-					newModel.DebugMode = m.DebugMode
-					newModel.NoColor = m.NoColor
-					newModel.WinWidth = m.WinWidth
-					newModel.WinHeight = m.WinHeight
+					newModel := m.cloneExprResultModel(m.Root)
 					newModel.Path = ""
 					newModel.PathKeys = []string{}
 					newModel.ApplyColorScheme()
@@ -5483,14 +5311,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 
-				newModel := InitialModel(newNode)
-				newModel.Root = m.Root
-				newModel.ColumnHints = m.ColumnHints
-				m.copySplitConfigTo(&newModel)
-				newModel.DebugMode = m.DebugMode
-				newModel.NoColor = m.NoColor
-				newModel.WinWidth = m.WinWidth
-				newModel.WinHeight = m.WinHeight
+				newModel := m.cloneExprResultModel(newNode)
 				// Store path with _ prefix preserved (normalizePathForModel will ensure it)
 				newModel.Path = normalizePathForModel(pathValue)
 				if pathValue != "" {
@@ -5505,7 +5326,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				newModel.PathInput.Focus()
 				newModel.Tbl.Blur()
 				return &newModel, nil
-			case "esc":
+			case "esc", "ctrl+g":
+				if keyStr == "ctrl+g" && m.KeyMode != KeyModeEmacs {
+					m.PathInput, cmd = m.PathInput.Update(msg)
+					return m, cmd
+				}
 				if m.HelpVisible {
 					m.HelpVisible = false
 					m.applyLayout(true) // Recalculate layout when help closes
@@ -5529,7 +5354,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch keyStr {
 		case "ctrl+c":
 			return m, tea.Quit
-		case "esc":
+		case "esc", "ctrl+g":
+			if keyStr == "ctrl+g" && m.KeyMode != KeyModeEmacs {
+				return m, nil
+			}
 			if m.HelpVisible {
 				m.HelpVisible = false
 				m.applyLayout(true) // Recalculate layout when help closes
@@ -5601,6 +5429,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
 				m.AllRowKeys = extractRowKeys(stringRows)
 				m.SyncTableState(true)
+				m.clearErrorUnlessSticky()
 				m.logEvent("cancel-map-filter:esc")
 				return m, nil
 			}
@@ -5625,7 +5454,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.AdvancedSearchQuery = string(runes[:len(runes)-1])
 				// Reset committed state since query changed
 				m.AdvancedSearchCommitted = false
-				// Update input display and apply real-time top-level filter
+				// Update input display and keep existing table visible until Enter commits
 				m.SearchInput.SetValue(m.AdvancedSearchQuery)
 				m.SearchInput.SetCursor(len(m.AdvancedSearchQuery))
 				m.applyAdvancedSearch()
@@ -5708,13 +5537,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						if keyStr == "enter" {
 							newModel.clearSearchState()
 						} else {
-							// Right arrow: Save search context for navigation back
+							// Right arrow: Save search context for navigation back and n/N cycling
 							newModel.AdvancedSearchActive = false
 							newModel.SearchContextActive = true
 							newModel.SearchContextResults = make([]SearchResult, len(m.AdvancedSearchResults))
 							copy(newModel.SearchContextResults, m.AdvancedSearchResults)
 							newModel.SearchContextQuery = m.AdvancedSearchQuery
 							newModel.SearchContextBasePath = m.AdvancedSearchBasePath
+							newModel.SearchContextIndex = cur
 							// Keep search query/results available for restoring search view
 							newModel.AdvancedSearchQuery = m.AdvancedSearchQuery
 							newModel.AdvancedSearchResults = make([]SearchResult, len(m.AdvancedSearchResults))
@@ -5735,18 +5565,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			// Not in active search: Enter should clear any lingering search context
 			if keyStr == "enter" && m.SearchContextActive {
-				m.SearchContextActive = false
-				m.SearchContextResults = nil
-				m.SearchContextQuery = ""
-				m.SearchContextBasePath = ""
-			}
-
-			// Clear map filter mode when navigating into a child
-			if m.MapFilterActive {
-				m.MapFilterActive = false
-				m.MapFilterQuery = ""
-				m.MapFilterInput.SetValue("")
-				// Don't regenerate rows here - we're about to navigate to a new node
+				m.clearSearchContext()
 			}
 
 			// Regular navigation (not in active search mode)
@@ -5760,7 +5579,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// If we're at a scalar value and filter is active, clear filter on Enter even if table is empty
 			if m.FilterActive {
 				originalKeys := m.AllRowKeys
-				if len(originalKeys) == 1 && originalKeys[0] == navigator.ScalarValueKey {
+				if len(originalKeys) == 1 && m.isSyntheticScalarRowKey(originalKeys[0]) {
 					m.FilterActive = false
 					m.FilterBuffer = ""
 					// Use SyncTableState() to restore table state consistently
@@ -5777,8 +5596,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
-			// If user drills into a scalar value, try to decode it
-			if selectedKey == navigator.ScalarValueKey {
+			// If user drills into a synthetic scalar/empty-collection row, try to decode it
+			if m.isSyntheticScalarRowKey(selectedKey) {
 				if result, decoded := m.tryDecodeAndNavigate(); decoded {
 					return result, nil
 				}
@@ -5807,6 +5626,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 
+			// Clear map/array filter mode only once navigation into the selected child succeeds
+			if m.MapFilterActive {
+				m.MapFilterActive = false
+				m.MapFilterQuery = ""
+				m.MapFilterInput.SetValue("")
+			}
+
 			// Preserve search context BEFORE calling NavigateTo (since NavigateTo modifies in-place)
 			// This ensures the context is preserved through multiple levels of navigation
 			searchContextActive := m.SearchContextActive
@@ -5814,6 +5640,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			copy(searchContextResults, m.SearchContextResults)
 			searchContextQuery := m.SearchContextQuery
 			searchContextBasePath := m.SearchContextBasePath
+			searchContextIndex := m.SearchContextIndex
 
 			// Use NavigateTo which updates existing model to avoid flicker
 			newModel := m.NavigateTo(newNode, normalizePathForModel(navigatePath))
@@ -5827,6 +5654,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				copy(newModel.SearchContextResults, searchContextResults)
 				newModel.SearchContextQuery = searchContextQuery
 				newModel.SearchContextBasePath = searchContextBasePath
+				newModel.SearchContextIndex = searchContextIndex
 			}
 			newModel.applyLayout(true)
 			return newModel, nil
@@ -5845,7 +5673,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m.handleVimForwardNavigation()
 				case VimActionDown, VimActionUp, VimActionSearch, VimActionFilter, VimActionNextMatch, VimActionPrevMatch,
 					VimActionTop, VimActionBottom, VimActionHelp, VimActionCopy, VimActionCopyValue, VimActionExpr,
-					VimActionQuit, VimActionClearSearch, VimActionToggleView, VimActionToggleSplit:
+					VimActionPrint, VimActionQuit, VimActionClearSearch, VimActionToggleView, VimActionToggleSplit:
 					return m.executeVimAction(action)
 				}
 			}
@@ -5862,7 +5690,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m.handleVimForwardNavigation()
 				case VimActionDown, VimActionUp, VimActionSearch, VimActionNextMatch, VimActionPrevMatch,
 					VimActionTop, VimActionBottom, VimActionHelp, VimActionCopy, VimActionCopyValue, VimActionExpr,
-					VimActionQuit, VimActionClearSearch, VimActionFilter, VimActionToggleView, VimActionToggleSplit:
+					VimActionPrint, VimActionQuit, VimActionClearSearch, VimActionFilter, VimActionToggleView, VimActionToggleSplit:
 					return m.executeVimAction(action)
 				}
 			}
@@ -5879,11 +5707,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.syncPathInputWithCursor()
 				return m, cmd
 			}
-			// Handle input in map filter mode
+			// Handle input in map/array filter mode
 			if m.MapFilterActive {
-				// Capture alphanumeric input and some special characters
-				if len(keyStr) == 1 && ((keyStr[0] >= 'a' && keyStr[0] <= 'z') || (keyStr[0] >= 'A' && keyStr[0] <= 'Z') || (keyStr[0] >= '0' && keyStr[0] <= '9') || keyStr[0] == '_' || keyStr[0] == '-' || keyStr[0] == ' ' || keyStr[0] == '.') {
-					m.MapFilterQuery += keyStr
+				if m.KeyMode == KeyModeEmacs && keyStr == "alt+p" {
+					return m, menuActionPrint(m)
+				}
+				ch := ""
+				if keyStr == "space" {
+					ch = " "
+				} else if len(keyStr) == 1 && keyStr[0] >= ' ' && keyStr[0] <= '~' {
+					ch = keyStr
+				}
+				if ch != "" {
+					m.MapFilterQuery += ch
 					m.MapFilterInput.SetValue(m.MapFilterQuery)
 					m.MapFilterInput.SetCursor(len(m.MapFilterQuery))
 					m.applyMapFilter()
@@ -5898,7 +5734,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.AdvancedSearchQuery += keyStr
 					// Reset committed state since query changed
 					m.AdvancedSearchCommitted = false
-					// Update input display and apply real-time top-level filter
+					// Update input display; deep search executes when Enter is pressed
 					m.SearchInput.SetValue(m.AdvancedSearchQuery)
 					m.SearchInput.SetCursor(len(m.AdvancedSearchQuery))
 					m.applyAdvancedSearch()
@@ -5978,6 +5814,18 @@ func (m *Model) handleSearchInput(msg tea.KeyPressMsg, keyStr string) (bool, tea
 	if !m.AdvancedSearchActive || m.InputFocused {
 		return false, nil
 	}
+	if m.KeyMode == KeyModeEmacs && keyStr == "ctrl+g" {
+		return false, nil
+	}
+	if m.AdvancedSearchCommitted && len(m.AdvancedSearchResults) > 0 &&
+		(m.activeCustomView() == nil || !m.activeCustomView().HandlesSearch()) {
+		if m.KeyMode == KeyModeVim && (keyStr == "n" || keyStr == "N") {
+			return false, nil
+		}
+		if m.KeyMode == KeyModeEmacs && keyStr == "ctrl+r" {
+			return false, nil
+		}
+	}
 	switch keyStr {
 	case "up", "down", "left", "right", "enter", "esc", "ctrl+c":
 		return false, nil
@@ -5997,7 +5845,7 @@ func (m *Model) handleSearchInput(msg tea.KeyPressMsg, keyStr string) (bool, tea
 		m.AdvancedSearchQuery = m.SearchInput.Value()
 		// Reset committed state since query changed
 		m.AdvancedSearchCommitted = false
-		// Apply real-time top-level filter (fast, children of current node only)
+		// Sync query display while keeping existing rows visible until Enter commits
 		m.applyAdvancedSearch()
 	}
 	return true, cmd
@@ -6021,18 +5869,29 @@ func (m *Model) applyAdvancedSearch() {
 	}
 	if m.AdvancedSearchQuery == "" {
 		m.AdvancedSearchResults = []SearchResult{}
-		m.AllRows = []table.Row{}
-		m.PathInput.SetValue("_")
-		// Sync table state (will set empty rows and cursor)
+		m.AdvancedSearchCommitted = false
+		m.clearErrorUnlessSticky()
+		// Keep the underlying node's rows visible when query is cleared
+		if m.Node != nil {
+			keyW := m.KeyColWidth
+			if keyW <= 0 {
+				keyW = 30
+			}
+			valueW := m.ValueColWidth
+			if valueW <= 0 {
+				valueW = 60
+			}
+			stringRows := navigator.NodeToRows(m.Node)
+			m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
+			m.AllRowKeys = extractRowKeys(stringRows)
+		}
 		m.SyncTableState()
 		return
 	}
 
 	// Deep search mode (/ key): only execute search when committed (Enter pressed)
-	// No real-time filtering while typing - just show the query
+	// Keep the current table visible while typing until Enter commits the search.
 	if !m.AdvancedSearchCommitted {
-		// User is still typing - don't search yet, just update UI to show query
-		// Keep previous results visible (or empty if none)
 		m.SyncTableState()
 		return
 	}
@@ -6068,8 +5927,12 @@ func (m *Model) applyAdvancedSearch() {
 	// Sync table state (will generate rows from search results)
 	// Reset cursor to 0 when search results first appear
 	if len(m.AdvancedSearchResults) > 0 {
+		m.clearErrorUnlessSticky()
 		// Recompute layout so key/value widths fit the search results immediately.
 		m.applyLayout(true)
+	} else {
+		m.ErrMsg = fmt.Sprintf("No matches for %q", m.AdvancedSearchQuery)
+		m.StatusType = ""
 	}
 	m.SyncTableState(true)
 
@@ -6081,16 +5944,9 @@ func (m *Model) applyAdvancedSearch() {
 	}
 }
 
-// applyMapFilter filters the current map's keys based on MapFilterQuery.
-// This is real-time filtering - updates as user types.
-// Only works on maps - does nothing for arrays.
+// applyMapFilter filters the current map or array in real time using
+// case-insensitive substring matching based on MapFilterQuery.
 func (m *Model) applyMapFilter() {
-	// Only works on maps
-	mapNode, isMap := m.Node.(map[string]interface{})
-	if !isMap {
-		return
-	}
-
 	keyW := m.KeyColWidth
 	if keyW <= 0 {
 		keyW = 30
@@ -6100,58 +5956,106 @@ func (m *Model) applyMapFilter() {
 		valueW = 60
 	}
 
-	// If query is empty, show all keys
-	if m.MapFilterQuery == "" {
-		// Regenerate rows from the current node
-		stringRows := navigator.NodeToRows(mapNode)
-		m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
-		m.AllRowKeys = extractRowKeys(stringRows)
-		m.SyncTableState(true)
-		m.syncPathInputWithCursor()
-		return
+	truncateCell := func(s string, maxW int) string {
+		if maxW <= 0 || runewidth.StringWidth(s) <= maxW {
+			return s
+		}
+		if maxW <= 3 {
+			return runewidth.Truncate(s, maxW, "")
+		}
+		return runewidth.Truncate(s, maxW, "...")
 	}
 
-	// Filter map keys (case-insensitive substring match on keys and values)
-	queryLower := strings.ToLower(m.MapFilterQuery)
-	var filteredRows []table.Row
-	var filteredKeys []string
+	switch node := m.Node.(type) {
+	case map[string]interface{}:
+		if m.MapFilterQuery == "" {
+			stringRows := navigator.NodeToRows(node)
+			m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
+			m.AllRowKeys = extractRowKeys(stringRows)
+			m.clearErrorUnlessSticky()
+			m.SyncTableState(true)
+			m.syncPathInputWithCursor()
+			return
+		}
 
-	// Get sorted keys for deterministic order
-	keys := make([]string, 0, len(mapNode))
-	for k := range mapNode {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
+		queryLower := strings.ToLower(m.MapFilterQuery)
+		var filteredRows []table.Row
+		var filteredKeys []string
 
-	for _, k := range keys {
-		v := mapNode[k]
-		valueStr := formatter.Stringify(v)
+		keys := make([]string, 0, len(node))
+		for k := range node {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
 
-		// Check if key starts with the query (prefix match)
-		keyMatches := strings.HasPrefix(strings.ToLower(k), queryLower)
-
-		if keyMatches {
-			// Display key with bracket notation if needed
+		for _, k := range keys {
+			if !strings.Contains(strings.ToLower(k), queryLower) {
+				continue
+			}
+			v := node[k]
+			valueStr := formatter.Stringify(v)
 			displayKey := k
 			if needsBracketNotation(k) {
 				displayKey = bracketQuoteKey(k)
 			}
-			// Truncate key and value to fit column widths
-			if len(displayKey) > keyW {
-				displayKey = displayKey[:keyW-3] + "..."
-			}
-			if len(valueStr) > valueW {
-				valueStr = valueStr[:valueW-3] + "..."
-			}
-			filteredRows = append(filteredRows, table.Row{displayKey, valueStr})
+			filteredRows = append(filteredRows, table.Row{
+				truncateCell(displayKey, keyW),
+				truncateCell(valueStr, valueW),
+			})
 			filteredKeys = append(filteredKeys, k)
 		}
-	}
 
-	m.AllRows = filteredRows
-	m.AllRowKeys = filteredKeys
-	m.SyncTableState(true)
-	m.syncPathInputWithCursor()
+		m.AllRows = filteredRows
+		m.AllRowKeys = filteredKeys
+		if len(filteredKeys) == 0 {
+			m.ErrMsg = fmt.Sprintf("No matches for %q", m.MapFilterQuery)
+			m.StatusType = ""
+		} else {
+			m.clearErrorUnlessSticky()
+		}
+		m.SyncTableState(true)
+		m.syncPathInputWithCursor()
+
+	case []interface{}:
+		if m.MapFilterQuery == "" {
+			stringRows := navigator.NodeToRows(node)
+			m.AllRows = styleRowsWithWidths(stringRows, keyW, valueW)
+			m.AllRowKeys = extractRowKeys(stringRows)
+			m.clearErrorUnlessSticky()
+			m.SyncTableState(true)
+			m.syncPathInputWithCursor()
+			return
+		}
+
+		queryLower := strings.ToLower(m.MapFilterQuery)
+		var filteredRows []table.Row
+		var filteredKeys []string
+
+		for i, v := range node {
+			displayKey := arrayElementDisplayKey(i, v)
+			valueStr := formatter.Stringify(v)
+			if !strings.Contains(strings.ToLower(displayKey), queryLower) &&
+				!strings.Contains(strings.ToLower(valueStr), queryLower) {
+				continue
+			}
+			filteredRows = append(filteredRows, table.Row{
+				truncateCell(displayKey, keyW),
+				truncateCell(valueStr, valueW),
+			})
+			filteredKeys = append(filteredKeys, fmt.Sprintf("[%d]", i))
+		}
+
+		m.AllRows = filteredRows
+		m.AllRowKeys = filteredKeys
+		if len(filteredKeys) == 0 {
+			m.ErrMsg = fmt.Sprintf("No matches for %q", m.MapFilterQuery)
+			m.StatusType = ""
+		} else {
+			m.clearErrorUnlessSticky()
+		}
+		m.SyncTableState(true)
+		m.syncPathInputWithCursor()
+	}
 }
 
 // viewSnapshot holds the pre-rendered pieces of the TUI for pure rendering.
@@ -6673,7 +6577,7 @@ func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, sh
 	}
 
 	var parts []string
-	actionOrder := []string{"help", "search", "filter", "copy", "copy_value", "view_toggle", "split_toggle", "expr", "quit"}
+	actionOrder := []string{"help", "search", "filter", "copy", "copy_value", "view_toggle", "split_toggle", "expr", "print", "quit"}
 	menu := CurrentMenuConfig()
 
 	// Build parts from menu config for all key modes
@@ -6755,6 +6659,7 @@ func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, sh
 				renderKey("f") + " filter",
 				renderKey("y") + " copy",
 				renderKey(":") + " expr",
+				renderKey("p") + " print",
 				renderKey("q") + " quit",
 			}
 		case KeyModeEmacs:
@@ -6764,6 +6669,7 @@ func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, sh
 				renderKey("C-l") + " filter",
 				renderKey("M-w") + " copy",
 				renderKey("M-x") + " expr",
+				renderKey("M-p") + " print",
 				renderKey("C-q") + " quit",
 			}
 		case KeyModeFunction:
@@ -6773,12 +6679,38 @@ func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, sh
 				renderKey("F4") + " filter",
 				renderKey("F5") + " copy",
 				renderKey("F6") + " expr",
+				renderKey("F11") + " print",
 				renderKey("F10") + " quit",
 			}
 		}
 	}
 
-	return fitFooterParts(parts, maxWidth)
+	return fitFooterPartsPinLast(parts, maxWidth)
+}
+
+// fitFooterPartsPinLast joins footer entries fitting within width while keeping
+// the final entry (quit) visible when intermediate entries must be dropped.
+func fitFooterPartsPinLast(entries []string, width int) string {
+	if width <= 0 || len(entries) <= 1 {
+		return fitFooterParts(entries, width)
+	}
+	if ansiVisibleWidth(strings.Join(entries, " ")) <= width {
+		return strings.Join(entries, " ")
+	}
+	last := entries[len(entries)-1]
+	lastWidth := ansiVisibleWidth(last)
+	if lastWidth >= width {
+		return fitFooterParts(entries, width)
+	}
+	prefixBudget := width - lastWidth - 1
+	if prefixBudget <= 0 {
+		return last
+	}
+	prefix := fitFooterParts(entries[:len(entries)-1], prefixBudget)
+	if prefix == "" {
+		return last
+	}
+	return prefix + " " + last
 }
 
 // fitFooterParts joins footer entries fitting within the given width.
@@ -7167,8 +7099,14 @@ func (m *Model) handleMenuKey(keyStr string) (bool, tea.Cmd) {
 	if item == nil || !item.Enabled {
 		return false, nil
 	}
-	if item.Action == "expr_toggle" && (!m.AllowEditInput || (m.DisplaySchema.HasCustomView() && !m.ShowRawView)) {
-		return true, nil
+	if item.Action == "expr_toggle" {
+		if !m.AllowEditInput {
+			return true, nil
+		}
+		if m.DisplaySchema.HasCustomView() && !m.ShowRawView {
+			m.setExprUnavailableHint()
+			return true, nil
+		}
 	}
 	if item.Action == "view_toggle" && !m.schemaViewApplies() {
 		// In status views, fall through so handleStatusViewKey can dispatch
@@ -7433,6 +7371,7 @@ func menuActionToggleView(m *Model) tea.Cmd {
 			m.PathInput.Blur()
 		}
 	}
+	m.CustomViewHint = ""
 	m.updateViewMode(m.Node)
 	if !m.ShowRawView {
 		m.restoreSchemaViewState()
@@ -7563,9 +7502,9 @@ func menuActionExprToggle(m *Model) tea.Cmd {
 		return nil
 	}
 	// Disable expression mode when a display schema is driving the view;
-	// once the user has flipped to the raw table with `v`, expression
-	// editing works exactly as it does without a schema.
+	// show a clear hint so users know how to switch to raw table mode.
 	if m.DisplaySchema.HasCustomView() && !m.ShowRawView {
+		m.setExprUnavailableHint()
 		return nil
 	}
 	// Sync expr bar to current selection when entering expression mode from table mode.
@@ -7630,18 +7569,15 @@ func menuActionSearch(m *Model) tea.Cmd {
 	// Activate search mode
 	m.clearSearchState()
 	m.AdvancedSearchActive = true
-	m.AdvancedSearchCommitted = false // Start with top-level filter, Enter commits to deep search
+	m.AdvancedSearchCommitted = false // Deep search executes when Enter is pressed
 	m.AdvancedSearchBasePath = m.Path // Store current path as base for search results
 	m.FilterActive = false            // Clear type-ahead filter
 	m.FilterBuffer = ""
 
-	// Clear table initially (empty query shows no results)
-	m.AllRows = []table.Row{}
-	m.AllRowKeys = nil
-	m.AllRowKeys = nil
+	// Keep existing rows visible while the user types until Enter commits the search.
 	m.SyncTableState()
 	m.clearErrorUnlessSticky()
-	m.logEvent("search-cleared")
+	m.logEvent("search-opened")
 	m.SearchInput.SetValue("")
 	m.SearchInput.SetCursor(0)
 	return m.SearchInput.Focus()
@@ -7652,8 +7588,10 @@ func menuActionFilter(m *Model) tea.Cmd {
 	if m.InputFocused || m.AdvancedSearchActive || m.MapFilterActive {
 		return nil
 	}
-	// Filter only works on maps
-	if _, isMap := m.Node.(map[string]interface{}); !isMap {
+	// Filter works on maps and arrays
+	if !isCompositeNode(m.Node) {
+		m.ErrMsg = "Filter is only available on maps and arrays"
+		m.StatusType = ""
 		return nil
 	}
 	m.logEvent("enter-filter:f4")
@@ -7735,7 +7673,7 @@ func (m *Model) resolveCopyValue() (interface{}, error) {
 		return m.evaluateExpression(expr, m.Root)
 	}
 	selectedKey, ok := m.selectedRowKey()
-	if ok && selectedKey == navigator.ScalarValueKey {
+	if ok && m.isSyntheticScalarRowKey(selectedKey) {
 		return m.Node, nil
 	}
 	path := strings.TrimSpace(m.selectedRowPath())
@@ -7797,6 +7735,91 @@ func menuActionQuit(m *Model) tea.Cmd {
 		m.FormPreviewReturnState = nil
 		return tea.Quit
 	}
+	// Clean silent quit: clear any pending stdout payload so q / F10 never dumps to stdout.
+	m.PendingCLIExpr = ""
+	m.PendingCLIUseProjection = false
+	m.PendingCLINode = nil
+	m.HasPendingCLINode = false
+	return tea.Quit
+}
+
+// filteredCurrentNode returns the current node filtered by the active map/array
+// filter (f) or type-ahead filter, or (nil, false) when no filter applies to
+// the active view (for example, while advanced search results are shown).
+func (m *Model) filteredCurrentNode() (interface{}, bool) {
+	if m.AdvancedSearchActive {
+		return nil, false
+	}
+	if m.MapFilterActive && m.MapFilterQuery != "" {
+		queryLower := strings.ToLower(m.MapFilterQuery)
+		switch node := m.Node.(type) {
+		case map[string]interface{}:
+			filtered := make(map[string]interface{})
+			for k, v := range node {
+				if strings.Contains(strings.ToLower(k), queryLower) {
+					filtered[k] = v
+				}
+			}
+			return filtered, true
+		case []interface{}:
+			filtered := make([]interface{}, 0)
+			for i, v := range node {
+				displayKey := arrayElementDisplayKey(i, v)
+				valueStr := formatter.Stringify(v)
+				if strings.Contains(strings.ToLower(displayKey), queryLower) ||
+					strings.Contains(strings.ToLower(valueStr), queryLower) {
+					filtered = append(filtered, v)
+				}
+			}
+			return filtered, true
+		}
+	}
+	if m.FilterActive && m.FilterBuffer != "" && !m.SuggestionFilterActive {
+		filterLower := strings.ToLower(m.FilterBuffer)
+		switch node := m.Node.(type) {
+		case map[string]interface{}:
+			filtered := make(map[string]interface{})
+			for k, v := range node {
+				cand := k
+				if strings.HasPrefix(cand, "[") && strings.HasSuffix(cand, "]") {
+					cand = cand[1 : len(cand)-1]
+				}
+				if strings.HasPrefix(strings.ToLower(cand), filterLower) {
+					filtered[k] = v
+				}
+			}
+			return filtered, true
+		case []interface{}:
+			filtered := make([]interface{}, 0)
+			for i, v := range node {
+				if strings.HasPrefix(strconv.Itoa(i), filterLower) {
+					filtered = append(filtered, v)
+				}
+			}
+			return filtered, true
+		}
+	}
+	return nil, false
+}
+
+func menuActionPrint(m *Model) tea.Cmd {
+	if m.ViewMode == "status" || m.ViewMode == "form" || m.FormPreviewReturnState != nil {
+		return nil
+	}
+	// When an interactive filter is active outside expression or search mode,
+	// print the filtered collection rather than only the single highlighted row.
+	if !m.InputFocused && !m.AdvancedSearchActive {
+		if filtered, ok := m.filteredCurrentNode(); ok {
+			m.PendingCLINode = filtered
+			m.HasPendingCLINode = true
+			m.PendingCLIExpr = ""
+			m.PendingCLIUseProjection = false
+			m.PrintedInTUI = false
+			return tea.Quit
+		}
+	}
+	m.PendingCLINode = nil
+	m.HasPendingCLINode = false
 	// Both expr and table modes use the PathInput value
 	evalExpr := strings.TrimSpace(m.PathInput.Value())
 	if evalExpr == "" {
@@ -7811,6 +7834,294 @@ func menuActionQuit(m *Model) tea.Cmd {
 	}
 	m.PendingCLIUseProjection = preferProjection
 	return m.printCLIOutput(evalExpr)
+}
+
+// isSyntheticScalarRowKey reports whether selectedKey is the synthetic "(value)"
+// placeholder emitted for scalars and empty collections, rather than a real map
+// entry whose literal key happens to be "(value)".
+func (m *Model) isSyntheticScalarRowKey(selectedKey string) bool {
+	if selectedKey != navigator.ScalarValueKey {
+		return false
+	}
+	if mp, ok := m.Node.(map[string]interface{}); ok {
+		if _, exists := mp[navigator.ScalarValueKey]; exists {
+			return false
+		}
+	}
+	return true
+}
+
+// cloneExprResultModel builds a fresh model for an expression evaluation result
+// while preserving session configuration, embedder settings, and CursorByPath memory.
+func (m *Model) cloneExprResultModel(node interface{}) Model {
+	nm := InitialModel(node)
+	nm.Root = m.Root
+	nm.ColumnHints = m.ColumnHints
+	m.copySplitConfigTo(&nm)
+	nm.DebugMode = m.DebugMode
+	nm.DebugEvents = m.DebugEvents
+	nm.NoColor = m.NoColor
+	nm.WinWidth = m.WinWidth
+	nm.WinHeight = m.WinHeight
+	nm.DesiredWinWidth = m.DesiredWinWidth
+	nm.DesiredWinHeight = m.DesiredWinHeight
+	nm.ForceWindowSize = m.ForceWindowSize
+	nm.ConfiguredKeyColWidth = m.ConfiguredKeyColWidth
+	nm.ConfiguredValueColWidth = m.ConfiguredValueColWidth
+	nm.TruncateTableCells = m.TruncateTableCells
+	nm.SearchResultLimit = m.SearchResultLimit
+	nm.SearchDebounceMs = m.SearchDebounceMs
+	nm.AppName = m.AppName
+	nm.HelpTitle = m.HelpTitle
+	nm.HelpText = m.HelpText
+	nm.HelpNavigationDescriptions = m.HelpNavigationDescriptions
+	nm.SummaryFooter = m.SummaryFooter
+	nm.KeyMode = m.KeyMode
+	nm.ExprProvider = m.ExprProvider
+	nm.DisplaySchema = m.DisplaySchema
+	nm.ShowRawView = m.ShowRawView
+	nm.PreRawViewMode = m.PreRawViewMode
+	nm.preRawListSelected = m.preRawListSelected
+	nm.preRawListScrollTop = m.preRawListScrollTop
+	nm.preRawListFilter = m.preRawListFilter
+	nm.preRawListSearchQuery = m.preRawListSearchQuery
+	nm.preRawDetailScrollTop = m.preRawDetailScrollTop
+	nm.preRawDetailFilter = m.preRawDetailFilter
+	nm.preRawDetailSearchQuery = m.preRawDetailSearchQuery
+	nm.preRawDetailCollapsed = m.preRawDetailCollapsed
+	nm.preRawDiffSelected = m.preRawDiffSelected
+	nm.preRawDiffScrollTop = m.preRawDiffScrollTop
+	nm.preRawDiffDetailScroll = m.preRawDiffDetailScroll
+	nm.preRawDiffKindFilter = m.preRawDiffKindFilter
+	nm.preRawDiffFilter = m.preRawDiffFilter
+	nm.preRawDiffSearchQuery = m.preRawDiffSearchQuery
+	nm.preRawGraphSelectedID = m.preRawGraphSelectedID
+	nm.preRawGraphScrollTop = m.preRawGraphScrollTop
+	nm.preRawGraphFilter = m.preRawGraphFilter
+	nm.preRawGraphSearchQuery = m.preRawGraphSearchQuery
+	nm.preRawPlanSelectedID = m.preRawPlanSelectedID
+	nm.preRawPlanScrollTop = m.preRawPlanScrollTop
+	nm.preRawPlanFilter = m.preRawPlanFilter
+	nm.preRawPlanSearchQuery = m.preRawPlanSearchQuery
+	nm.AllowDecode = m.AllowDecode
+	nm.AutoDecode = m.AutoDecode
+	nm.AllowEditInput = m.AllowEditInput
+	nm.AllowFilter = m.AllowFilter
+	nm.AllowSuggestions = m.AllowSuggestions
+	nm.AllowIntellisense = m.AllowIntellisense
+	nm.FunctionHelpOverrides = m.FunctionHelpOverrides
+	nm.FunctionExamples = m.FunctionExamples
+	nm.Suggestions = m.Suggestions
+	nm.CompletionEngine = m.CompletionEngine
+	nm.FunctionPalette = m.FunctionPalette
+	nm.UpdatesChan = m.UpdatesChan
+	nm.UpdatesStop = m.UpdatesStop
+	if len(m.CursorByPath) > 0 {
+		nm.CursorByPath = maps.Clone(m.CursorByPath)
+	}
+	return nm
+}
+
+// isHelpToggleKey reports whether keyStr is bound to the help action in the active key mode.
+func (m *Model) isHelpToggleKey(keyStr string) bool {
+	switch m.KeyMode {
+	case KeyModeVim:
+		return VimKeyBindings[keyStr] == VimActionHelp
+	case KeyModeEmacs:
+		return EmacsKeyBindings[keyStr] == VimActionHelp
+	case KeyModeFunction:
+		return GetActionForKey(KeyModeFunction, keyStr) == "help"
+	default:
+		return false
+	}
+}
+
+// setExprUnavailableHint records a transient status hint explaining how to
+// switch to raw table view when expression mode is invoked from a custom view.
+func (m *Model) setExprUnavailableHint() {
+	var msg string
+	if !m.schemaViewApplies() {
+		msg = "Expression mode is unavailable in this view"
+	} else {
+		toggleKey := "v"
+		switch m.KeyMode {
+		case KeyModeVim:
+			toggleKey = "v"
+		case KeyModeEmacs:
+			toggleKey = "M-v"
+		case KeyModeFunction:
+			toggleKey = "F2"
+		}
+		msg = fmt.Sprintf("Expression mode requires raw view (press %s to switch)", toggleKey)
+	}
+	if m.activeCustomView() != nil {
+		m.CustomViewHint = msg
+		return
+	}
+	m.ErrMsg = msg
+	m.StatusType = ""
+}
+
+// isFullScreenScalarView reports whether the default explorer is currently
+// rendering a scrollable full-screen scalar view.
+func (m *Model) isFullScreenScalarView() bool {
+	return m != nil &&
+		m.ViewMode == "" &&
+		!m.InputFocused &&
+		!m.AdvancedSearchActive &&
+		!m.MapFilterActive &&
+		!isCompositeNode(m.Node)
+}
+
+// scalarViewportMetrics computes the visible body line count and maximum
+// vertical scroll offset for the current full-screen scalar view.
+func (m *Model) scalarViewportMetrics() (bodyHeight, maxScroll int) {
+	state := panelLayoutStateFromModel(m, PanelLayoutModelOptions{
+		AppName:      m.AppName,
+		HelpTitle:    m.HelpTitle,
+		HelpText:     m.HelpText,
+		InputVisible: m.InputFocused || m.AdvancedSearchActive || m.MapFilterActive,
+	})
+	metrics := computePanelLayoutMetrics(state)
+	width := metrics.panelWidth - 2
+	if width < 1 {
+		width = 1
+	}
+	bodyHeight = metrics.dataPanelHeight - 3 // 2 border lines + 1 "VALUE" header line
+	if bodyHeight < 1 {
+		bodyHeight = 1
+	}
+	bodyLines := renderScalarBodyLines(m.Node, width, m.NoColor)
+	maxScroll = len(bodyLines) - bodyHeight
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	return bodyHeight, maxScroll
+}
+
+// scrollScalarBy adjusts ScalarScroll by delta within [0, maxScroll], clamping
+// the starting offset first so resize or banner dismissal never stalls reverse scroll.
+func (m *Model) scrollScalarBy(delta int) {
+	_, maxScroll := m.scalarViewportMetrics()
+	cur := m.ScalarScroll
+	if cur < 0 {
+		cur = 0
+	}
+	if cur > maxScroll {
+		cur = maxScroll
+	}
+	next := cur + delta
+	if next < 0 {
+		next = 0
+	}
+	if next > maxScroll {
+		next = maxScroll
+	}
+	m.ScalarScroll = next
+}
+
+// handleScalarScrollKey handles vertical scroll keys when viewing a full-screen scalar.
+func (m *Model) handleScalarScrollKey(msg tea.KeyPressMsg, keyStr string) bool {
+	if !m.isFullScreenScalarView() {
+		return false
+	}
+
+	if msg.Key().Code == tea.KeyPgDown || keyStr == "pgdown" || keyStr == "pagedown" || keyStr == "ctrl+d" {
+		m.PendingVimKey = ""
+		m.clearErrorUnlessSticky()
+		bodyHeight, _ := m.scalarViewportMetrics()
+		page := bodyHeight - 1
+		if page < 1 {
+			page = 1
+		}
+		m.scrollScalarBy(page)
+		return true
+	}
+	if msg.Key().Code == tea.KeyPgUp || keyStr == "pgup" || keyStr == "pageup" || keyStr == "ctrl+u" {
+		m.PendingVimKey = ""
+		m.clearErrorUnlessSticky()
+		bodyHeight, _ := m.scalarViewportMetrics()
+		page := bodyHeight - 1
+		if page < 1 {
+			page = 1
+		}
+		m.scrollScalarBy(-page)
+		return true
+	}
+
+	switch keyStr {
+	case "down":
+		m.PendingVimKey = ""
+		m.clearErrorUnlessSticky()
+		m.scrollScalarBy(1)
+		return true
+	case "up":
+		m.PendingVimKey = ""
+		m.clearErrorUnlessSticky()
+		m.scrollScalarBy(-1)
+		return true
+	case "home":
+		m.PendingVimKey = ""
+		m.clearErrorUnlessSticky()
+		m.ScalarScroll = 0
+		return true
+	case "end":
+		m.PendingVimKey = ""
+		m.clearErrorUnlessSticky()
+		_, maxScroll := m.scalarViewportMetrics()
+		m.ScalarScroll = maxScroll
+		return true
+	}
+
+	if m.KeyMode == KeyModeVim {
+		switch keyStr {
+		case "j":
+			m.PendingVimKey = ""
+			m.clearErrorUnlessSticky()
+			m.scrollScalarBy(1)
+			return true
+		case "k":
+			m.PendingVimKey = ""
+			m.clearErrorUnlessSticky()
+			m.scrollScalarBy(-1)
+			return true
+		case "g":
+			m.PendingVimKey = ""
+			m.clearErrorUnlessSticky()
+			m.ScalarScroll = 0
+			return true
+		case "G":
+			m.PendingVimKey = ""
+			m.clearErrorUnlessSticky()
+			_, maxScroll := m.scalarViewportMetrics()
+			m.ScalarScroll = maxScroll
+			return true
+		}
+	}
+
+	if m.KeyMode == KeyModeEmacs {
+		switch keyStr {
+		case "ctrl+n":
+			m.clearErrorUnlessSticky()
+			m.scrollScalarBy(1)
+			return true
+		case "ctrl+p":
+			m.clearErrorUnlessSticky()
+			m.scrollScalarBy(-1)
+			return true
+		case "alt+<":
+			m.clearErrorUnlessSticky()
+			m.ScalarScroll = 0
+			return true
+		case "alt+>":
+			m.clearErrorUnlessSticky()
+			_, maxScroll := m.scalarViewportMetrics()
+			m.ScalarScroll = maxScroll
+			return true
+		}
+	}
+
+	return false
 }
 
 // Custom action hook (no-op by default, can be overridden via RegisterMenuAction).

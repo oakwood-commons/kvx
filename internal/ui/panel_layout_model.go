@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
 	"github.com/oakwood-commons/kvx/internal/formatter"
@@ -24,8 +25,9 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		return PanelLayoutState{}
 	}
 
+	showSearchResults := m.AdvancedSearchActive && (m.AdvancedSearchCommitted || len(m.AdvancedSearchResults) > 0)
 	rowCount := len(m.AllRows)
-	if m.AdvancedSearchActive && len(m.AdvancedSearchResults) > 0 {
+	if showSearchResults {
 		rowCount = len(m.AdvancedSearchResults)
 	} else if rowCount == 0 && len(m.Tbl.Rows()) > 0 {
 		rowCount = len(m.Tbl.Rows())
@@ -38,37 +40,73 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 
 	displayNode := m.Node
 	filteredCount := -1
-	if !m.AdvancedSearchActive && m.FilterActive && strings.TrimSpace(m.FilterBuffer) != "" {
-		if cur, ok := m.Node.(map[string]interface{}); ok {
+	var filteredRows [][]string
+	useFilteredRows := false
+	if !m.AdvancedSearchActive && !m.SuggestionFilterActive && m.FilterActive && m.FilterBuffer != "" {
+		filterLower := strings.ToLower(m.FilterBuffer)
+		switch cur := m.Node.(type) {
+		case map[string]interface{}:
 			filtered := map[string]interface{}{}
-			filterLower := strings.ToLower(strings.TrimSpace(m.FilterBuffer))
 			for k, v := range cur {
-				if strings.HasPrefix(strings.ToLower(k), filterLower) {
+				cand := k
+				if strings.HasPrefix(cand, "[") && strings.HasSuffix(cand, "]") {
+					cand = cand[1 : len(cand)-1]
+				}
+				if strings.HasPrefix(strings.ToLower(cand), filterLower) {
 					filtered[k] = v
 				}
 			}
 			displayNode = filtered
 			filteredCount = len(filtered)
+		case []interface{}:
+			filteredRows = make([][]string, 0, len(cur))
+			for i, elem := range cur {
+				if strings.HasPrefix(strconv.Itoa(i), filterLower) {
+					filteredRows = append(filteredRows, []string{
+						arrayElementDisplayKey(i, elem),
+						formatter.StringifyPreserveNewlines(elem),
+					})
+				}
+			}
+			useFilteredRows = true
+			filteredCount = len(filteredRows)
 		}
 	}
-	// Handle 'f' key map filter mode
+	// Handle 'f' key filter mode for maps and arrays
 	if !m.AdvancedSearchActive && m.MapFilterActive {
-		if cur, ok := m.Node.(map[string]interface{}); ok {
+		switch cur := m.Node.(type) {
+		case map[string]interface{}:
 			if m.MapFilterQuery == "" {
-				// Empty query shows all keys
 				displayNode = cur
 				filteredCount = len(cur)
 			} else {
 				filtered := map[string]interface{}{}
 				queryLower := strings.ToLower(m.MapFilterQuery)
 				for k := range cur {
-					// Match key prefix (same logic as applyMapFilter)
-					if strings.HasPrefix(strings.ToLower(k), queryLower) {
+					if strings.Contains(strings.ToLower(k), queryLower) {
 						filtered[k] = cur[k]
 					}
 				}
 				displayNode = filtered
 				filteredCount = len(filtered)
+			}
+		case []interface{}:
+			if m.MapFilterQuery == "" {
+				displayNode = cur
+				filteredCount = len(cur)
+			} else {
+				queryLower := strings.ToLower(m.MapFilterQuery)
+				filteredRows = make([][]string, 0, len(cur))
+				for i, elem := range cur {
+					displayKey := arrayElementDisplayKey(i, elem)
+					valStr := formatter.Stringify(elem)
+					if strings.Contains(strings.ToLower(displayKey), queryLower) ||
+						strings.Contains(strings.ToLower(valStr), queryLower) {
+						filteredRows = append(filteredRows, []string{displayKey, formatter.StringifyPreserveNewlines(elem)})
+					}
+				}
+				useFilteredRows = true
+				filteredCount = len(filteredRows)
 			}
 		}
 	}
@@ -133,6 +171,8 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		if flash, isErr := cv.FlashMessage(); flash != "" {
 			infoMessage = flash
 			infoError = isErr
+		} else if strings.TrimSpace(m.CustomViewHint) != "" {
+			infoMessage = m.CustomViewHint
 		}
 	}
 	if infoMessage == "" && m.activeCustomView() == nil {
@@ -166,42 +206,46 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 
 	schemaActive := m.DisplaySchema.HasCustomView() && !m.ShowRawView
 	state := PanelLayoutState{
-		WinWidth:        m.WinWidth,
-		WinHeight:       m.WinHeight,
-		NoColor:         m.NoColor,
-		SnapshotHeader:  opts.SnapshotHeader,
-		DebugEnabled:    m.DebugMode,
-		AllowEditInput:  m.AllowEditInput && !schemaActive,
-		HideCopy:        schemaActive,
-		ShowViewToggle:  m.schemaViewApplies(),
-		ShowSplitToggle: m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth,
-		HideFooter:      opts.HideFooter,
-		KeyMode:         m.KeyMode,
-		HelpVisible:     m.HelpVisible,
-		HelpTitle:       opts.HelpTitle,
-		HelpText:        helpText,
-		Title:           title,
-		InfoMessage:     infoMessage,
-		InfoError:       infoError,
-		InfoPopupText:   infoPopupText(m),
-		HelpPopupText:   popupText,
-		InputVisible:    opts.InputVisible,
-		Input:           inputRef,
-		InputPreferHead: false,
-		ExprMode:        m.InputFocused,
-		ExprType:        m.ExprType,
-		SearchActive:    m.AdvancedSearchActive,
-		SearchTitle:     m.customSearchTitle(),
-		SearchResults:   searchResults,
-		MapFilterActive: m.MapFilterActive,
-		PaletteContent:  paletteContent(m),
-		DisplayNode:     displayNode,
-		Node:            m.Node,
-		RowCount:        rowCount,
-		SelectedRow:     selected,
-		PathLabel:       pathLabel,
-		KeyColWidth:     m.KeyColWidth,
-		ColumnHints:     colHints,
+		WinWidth:          m.WinWidth,
+		WinHeight:         m.WinHeight,
+		NoColor:           m.NoColor,
+		SnapshotHeader:    opts.SnapshotHeader,
+		DebugEnabled:      m.DebugMode,
+		AllowEditInput:    m.AllowEditInput && !schemaActive,
+		HideCopy:          schemaActive,
+		ShowViewToggle:    m.schemaViewApplies(),
+		ShowSplitToggle:   m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth,
+		HideFooter:        opts.HideFooter,
+		KeyMode:           m.KeyMode,
+		HelpVisible:       m.HelpVisible,
+		HelpTitle:         opts.HelpTitle,
+		HelpText:          helpText,
+		Title:             title,
+		InfoMessage:       infoMessage,
+		InfoError:         infoError,
+		InfoPopupText:     infoPopupText(m),
+		HelpPopupText:     popupText,
+		InputVisible:      opts.InputVisible,
+		Input:             inputRef,
+		InputPreferHead:   false,
+		ExprMode:          m.InputFocused,
+		ExprType:          m.ExprType,
+		SearchActive:      m.AdvancedSearchActive,
+		ShowSearchResults: showSearchResults,
+		SearchTitle:       m.customSearchTitle(),
+		SearchResults:     searchResults,
+		MapFilterActive:   m.MapFilterActive,
+		UseFilteredRows:   useFilteredRows,
+		FilteredRows:      filteredRows,
+		ScalarScroll:      m.ScalarScroll,
+		PaletteContent:    paletteContent(m),
+		DisplayNode:       displayNode,
+		Node:              m.Node,
+		RowCount:          rowCount,
+		SelectedRow:       selected,
+		PathLabel:         pathLabel,
+		KeyColWidth:       m.KeyColWidth,
+		ColumnHints:       colHints,
 	}
 
 	if m.isSplitPreviewActive() {
