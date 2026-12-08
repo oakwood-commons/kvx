@@ -1,24 +1,24 @@
 ╭[m────────────────────────────────────[m kvx [m─────────────────────────────────────[m╮[m
-│KEY     [m  VALUE                                                               [m│
-│────────  ────────────────────────────────────────────────────────────────────│
-│[7mitems     [{"available":true,"name":"chamomile","origin":"egypt","price":12...[m│
-│[0]       {"available":true,"name":"chamomile","origin":"egypt","price":12....│
-│(value)   chamomile                                                           │
-│vendor    {"contact":"vendor@egyptteas.com","name":"Egypt Premium Teas","ra...│
-│(value)   Egypt Premium Teas                                                  │
-│[1]       {"available":true,"name":"earl-grey","origin":"england","price":1...│
-│(value)   earl-grey                                                           │
-│vendor    {"contact":"sales@britishtea.co.uk","name":"British Tea Co","rati...│
-│(value)   British Tea Co                                                      │
-│[2]       {"available":false,"name":"matcha","origin":"japan","price":25.5,...│
-│(value)   matcha                                                              │
-│vendor    {"contact":"info@matcahouse.jp","name":"Tokyo Matcha House","rati...│
-│(value)   Tokyo Matcha House                                                  │
-│(value)   kvx-catalog                                                         │
+│KEY                 [m  VALUE                                                   [m│
+│────────────────────  ────────────────────────────────────────────────────────│
+│[7mitems                 [{"available":true,"name":"chamomile","origin":"egypt...[m│
+│items[0]              {"available":true,"name":"chamomile","origin":"egypt"...│
+│items[0].name         chamomile                                               │
+│items[0].vendor       {"contact":"vendor@egyptteas.com","name":"Egypt Premi...│
+│items[0].vendor.name  Egypt Premium Teas                                      │
+│items[1]              {"available":true,"name":"earl-grey","origin":"englan...│
+│items[1].name         earl-grey                                               │
+│items[1].vendor       {"contact":"sales@britishtea.co.uk","name":"British T...│
+│items[1].vendor.name  British Tea Co                                          │
+│items[2]              {"available":false,"name":"matcha","origin":"japan","...│
+│items[2].name         matcha                                                  │
+│items[2].vendor       {"contact":"info@matcahouse.jp","name":"Tokyo Matcha ...│
+│items[2].vendor.name  Tokyo Matcha House                                      │
+│name                  kvx-catalog                                             │
 │                                                                              │
 │                                                                              │
 ╰[m _.items [m──────────────────────────────────────────────────────────[m map: 1/14 [m╯[m
 ╭[m───────────────────────────────────[m Search [m───────────────────────────────────[m╮[m
 │🔍 name                                                                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-? help / search f filter y copy Y copy value : expr q quit                      
+? help / search f filter y copy Y copy value : expr p print q quit              

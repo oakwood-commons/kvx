@@ -655,7 +655,7 @@ ui:
     filter:
       label: filter
       enabled: true
-      help_text: Filter current map keys
+      help_text: Filter current map or array
       keys:
         function: f4
         vim: f
@@ -705,6 +705,15 @@ ui:
         function: f6
         vim: ":"
         emacs: alt+x
+
+    print:
+      label: print
+      enabled: true
+      help_text: Print current view to stdout and exit
+      keys:
+        function: f11
+        vim: p
+        emacs: alt+p
 
     quit:
       label: quit

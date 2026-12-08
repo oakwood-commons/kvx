@@ -1,7 +1,7 @@
-╭──────────────────────────────────── kvx ─────────────────────────────────────╮
+╭[m────────────────────────────────────[m kvx [m─────────────────────────────────────[m╮[m
 │KEY          VALUE                                                            │
 │──────────────────────────────────────────────────────────────────────────────│
-│active       true                                                             │
+│[7mactive       true                                                             [m│
 │description  A comprehensive kvx catalog with detailed metadata               │
 │items        [{"available":true,"name":"chamomile","origin":"egypt","price"...│
 │metadata     {"author":"abaker9","bad-key":null,"created":"2025-12-10","dat...│
@@ -26,5 +26,5 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-╰ _.active ────────────────────────────────────────────────────────── map: 1/8 ╯
-? help / search f filter y copy : expr q quit                                   
+╰[m _.active [m──────────────────────────────────────────────────────────[m map: 1/8 [m╯[m
+? help / search f filter y copy Y copy value : expr p print q quit              

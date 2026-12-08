@@ -1,30 +1,30 @@
-╭──────────── Help ────────────────╮
-│Navigation                        │
-│j/k  navigate up/down             │
-│h/l  navigate back/forward        │
-│/  search/filter                  │
-│n/N  next/prev match              │
-│gg/G  go to top/bottom            │
-│:  expression mode                │
-│y  copy path                      │
-│?  toggle help                    │
-│q  quit                           │
-│                                  │
-│Expressions                       │
-│Enter  go to key (resets context) │
-│Tab / Shift+Tab  cycle suggestions│
-│.  keys + CEL functions           │
-│[  array indices                  │
-│Ctrl+C  quit                      │
-╰──────────────────────────────────╯
-╭──────────────────────────────────── kvx ─────────────────────────────────────╮
+╭[m────────────────────[m Help [m─────────────────────────[m╮[m
+│Navigation[m                                         │
+│j/k [m navigate up/down[m                              │
+│h/l [m navigate back/forward[m                         │
+│Enter/l [m open scalar / decode[m                      │
+│/ / f [m search / filter current view[m                │
+│n/N [m next/prev match[m                               │
+│gg/G, PgUp/PgDn [m top/bottom, page scroll[m           │
+│: [m expression mode[m                                 │
+│y/Y [m copy path/value[m                               │
+│v / Space [m toggle view / fold section[m              │
+│s / Tab [m toggle/focus split preview[m                │
+│? [m toggle help[m                                     │
+│p / q [m print & exit / quit[m                         │
+│                                                   │
+│Expressions[m                                        │
+│Enter [m go to key (resets context)[m                  │
+│Tab / Shift+Tab [m cycle suggestions[m                 │
+│. [m keys + CEL functions[m                            │
+│[ [m array indices[m                                   │
+│Ctrl+Space [m function palette[m                       │
+│Ctrl+C [m quit[m                                       │
+│                                                   │
+│Mode: vim (switch with --keymap vim|emacs|function)[m│
+╰───────────────────────────────────────────────────╯
+╭[m────────────────────────────────────[m kvx [m─────────────────────────────────────[m╮[m
 │KEY          VALUE                                                            │
 │──────────────────────────────────────────────────────────────────────────────│
-│active       true                                                             │
-│description  A comprehensive kvx catalog with detailed metadata               │
-│items        [{"available":true,"name":"chamomile","origin":"egypt","price"...│
-│metadata     {"author":"abaker9","bad-key":null,"created":"2025-12-10","dat...│
-│name         kvx-catalog                                                      │
-│rating       4.8                                                              │
-╰ _.active ────────────────────────────────────────────────────────── map: 1/8 ╯
-? help / search f filter y copy : expr q quit                                   
+╰[m _.active [m──────────────────────────────────────────────────────────[m map: 1/8 [m╯[m
+? help / search f filter y copy Y copy value : expr p print q quit              

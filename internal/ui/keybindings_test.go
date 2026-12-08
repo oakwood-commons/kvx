@@ -49,6 +49,7 @@ func TestHandleVimKey_Navigation(t *testing.T) {
 		{"y copies", "y", VimActionCopy},
 		{"Y copies value", "Y", VimActionCopyValue},
 		{": opens expr", ":", VimActionExpr},
+		{"p prints and exits", "p", VimActionPrint},
 		{"q quits", "q", VimActionQuit},
 		{"enter goes forward", "enter", VimActionEnter},
 	}
@@ -146,6 +147,7 @@ func TestHandleEmacsKey_Navigation(t *testing.T) {
 		{"alt+w", VimActionCopy, "alt+w copies"},
 		{"alt+W", VimActionCopyValue, "alt+W copies value"},
 		{"alt+x", VimActionExpr, "alt+x opens expr"},
+		{"alt+p", VimActionPrint, "alt+p prints and exits"},
 		{"ctrl+g", VimActionClearSearch, "ctrl+g clears search"},
 		{"ctrl+q", VimActionQuit, "ctrl+q quits"},
 		{"enter", VimActionEnter, "enter goes forward"},
@@ -596,8 +598,28 @@ func TestVimEnterMapFilter_ActivatesFilterOnMap(t *testing.T) {
 	}
 }
 
-func TestVimEnterMapFilter_NoOpOnNonMap(t *testing.T) {
-	root := []any{"a", "b", "c"}
+func TestVimEnterMapFilter_ActivatesFilterOnArray(t *testing.T) {
+	root := []any{"alpha", "beta", "gamma"}
+	m := InitialModel(root)
+	m.Root = root
+	m.KeyMode = KeyModeVim
+	m.WinWidth = 80
+	m.WinHeight = 24
+	m.Tbl.Focus()
+	m.applyLayout(true)
+
+	_, cmd := m.vimEnterMapFilter()
+
+	if !m.MapFilterActive {
+		t.Error("expected MapFilterActive=true when node is an array")
+	}
+	if cmd == nil {
+		t.Error("expected non-nil focus cmd when filter activates on an array")
+	}
+}
+
+func TestVimEnterMapFilter_NoOpOnScalar(t *testing.T) {
+	root := "plain-scalar"
 	m := InitialModel(root)
 	m.Root = root
 	m.KeyMode = KeyModeVim
@@ -609,10 +631,13 @@ func TestVimEnterMapFilter_NoOpOnNonMap(t *testing.T) {
 	_, cmd := m.vimEnterMapFilter()
 
 	if m.MapFilterActive {
-		t.Error("expected MapFilterActive=false when node is not a map")
+		t.Error("expected MapFilterActive=false when node is a scalar")
 	}
 	if cmd != nil {
-		t.Error("expected nil cmd when filter cannot activate")
+		t.Error("expected nil cmd when filter cannot activate on a scalar")
+	}
+	if m.ErrMsg == "" {
+		t.Error("expected status hint when filter is invoked on a scalar")
 	}
 }
 

@@ -3,6 +3,7 @@ package tui
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/cel-go/cel"
 
 	"github.com/oakwood-commons/kvx/internal/ui"
+	"github.com/oakwood-commons/kvx/pkg/core"
 )
 
 func TestDefaultExpressionProvider_ReturnsNonNil(t *testing.T) {
@@ -569,5 +571,81 @@ func TestRenderSnapshot_SplitPreviewAndStartKeys(t *testing.T) {
 	runes := []rune(plainTop)
 	if len(runes) <= 30 || (runes[30] != '┌' && runes[30] != '╭') {
 		t.Fatalf("expected SplitRatio=0.25 to place right pane border at col 30, got top border: %q", plainTop)
+	}
+}
+
+func TestRenderSnapshot_DefaultExplorerPolish(t *testing.T) {
+	var logLines []string
+	for i := 1; i <= 35; i++ {
+		logLines = append(logLines, fmt.Sprintf("entry-%02d: payload line", i))
+	}
+	raw := map[string]any{
+		"items": []map[string]any{
+			{"name": "chamomile", "origin": "egypt"},
+			{"name": "earl-grey", "origin": "england"},
+			{"name": "matcha", "origin": "japan"},
+		},
+		"longLog": strings.Join(logLines, "\n"),
+		"meta":    "info",
+	}
+	data, err := core.LoadObject(raw)
+	if err != nil {
+		t.Fatalf("core.LoadObject failed: %v", err)
+	}
+
+	baseCfg := func(keys ...string) Config {
+		cfg := DefaultConfig()
+		cfg.Width = 80
+		cfg.Height = 16
+		cfg.NoColor = true
+		cfg.StartKeys = keys
+		return cfg
+	}
+
+	// 1. Typing in '/' keeps the table visible and footer advertises 'p print' and 'q quit'.
+	typingSnap := RenderSnapshot(data, baseCfg("/mat"))
+	if !strings.Contains(typingSnap, "items") || !strings.Contains(typingSnap, "longLog") {
+		t.Fatalf("expected table rows to remain visible while typing search query, got:\n%s", typingSnap)
+	}
+	if !strings.Contains(typingSnap, "p print") || !strings.Contains(typingSnap, "q quit") {
+		t.Fatalf("expected footer to advertise 'p print' and 'q quit', got:\n%s", typingSnap)
+	}
+
+	// 2. Committed search shows real paths (items[2].name) instead of (value).
+	searchSnap := RenderSnapshot(data, baseCfg("/matcha<Enter>"))
+	if !strings.Contains(searchSnap, "items[2].name") {
+		t.Fatalf("expected real path in search results KEY column, got:\n%s", searchSnap)
+	}
+	if strings.Contains(searchSnap, "(value)") {
+		t.Fatalf("search results must not overwrite scalar keys with (value), got:\n%s", searchSnap)
+	}
+
+	// 3. Raw array view shows '[0] chamomile' summaries and 'f' filters preserving original index '[2] matcha'.
+	arrSnap := RenderSnapshot(data, baseCfg("<Enter>"))
+	if !strings.Contains(arrSnap, "[0] chamomile") || !strings.Contains(arrSnap, "[2] matcha") {
+		t.Fatalf("expected array row summaries in raw mode, got:\n%s", arrSnap)
+	}
+	arrFilterSnap := RenderSnapshot(data, baseCfg("<Enter>fmatcha"))
+	if !strings.Contains(arrFilterSnap, "[2] matcha") || strings.Contains(arrFilterSnap, "[0] chamomile") {
+		t.Fatalf("expected filtered array to preserve index [2] matcha, got:\n%s", arrFilterSnap)
+	}
+
+	// 4. Opening long string row (items -> j -> longLog -> Enter) and pressing G scrolls to the bottom.
+	scalarSnap := RenderSnapshot(data, baseCfg("j<Enter>G"))
+	if !strings.Contains(scalarSnap, "entry-35:") || strings.Contains(scalarSnap, "entry-01:") {
+		t.Fatalf("expected scalar view scrolled to bottom with G, got:\n%s", scalarSnap)
+	}
+
+	// 5. '?' toggles help open and second '?' closes it again.
+	helpCfg := baseCfg("?")
+	helpCfg.Height = 24
+	helpOpenSnap := RenderSnapshot(data, helpCfg)
+	if !strings.Contains(helpOpenSnap, "Help") || !strings.Contains(helpOpenSnap, "p / q") {
+		t.Fatalf("expected help overlay on first '?', got:\n%s", helpOpenSnap)
+	}
+	helpCfg.StartKeys = []string{"??"}
+	helpClosedSnap := RenderSnapshot(data, helpCfg)
+	if strings.Contains(helpClosedSnap, "p / q") || !strings.Contains(helpClosedSnap, "longLog") {
+		t.Fatalf("expected second '?' to close help overlay, got:\n%s", helpClosedSnap)
 	}
 }

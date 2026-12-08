@@ -1615,91 +1615,102 @@ func TestBackspaceToEmptyThenArrow(t *testing.T) {
 // TestDoubleEnterPrintsCLIOutput ensures that after copying a scalar path,
 // pressing Enter again prints CLI-style output and exits.
 func TestDoubleEnterPrintsCLIOutput(_ *testing.T) {
-	// Replaced by F10 run behavior; see TestF10PrintsCLIOutput.
+	// Replaced by print-and-exit behavior; see TestPrintKeyOutputsCLIOutput.
 }
 
-// TestF10PrintsCLIOutput ensures F10 evaluates the expression, sets pending output, and quits.
-func TestF10PrintsCLIOutput(t *testing.T) {
+// TestPrintKeyOutputsCLIOutput ensures F11 (and alt+p) in expr mode evaluates the expression, sets pending output, and quits.
+func TestPrintKeyOutputsCLIOutput(t *testing.T) {
 	// Use fixture data where vendor.contact is a scalar string
 	root := loadYAMLFixture(t)
 	m := focusedModel()
 	m.Root = root
 
-	// Type a scalar path and press F10 to run and quit
+	// Type a scalar path and press F11 to print and quit
 	m.PathInput.SetValue("_.items[0].vendor.contact")
 	m.filterSuggestions()
 
-	// Execute F10
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF10})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF11})
 	if cmd == nil {
-		t.Fatalf("expected a quit command to be returned on F10")
+		t.Fatalf("expected a quit command to be returned on F11")
 	}
-	// Execute the command (should return tea.Quit)
 	_ = cmd()
 
-	// Verify the expression was normalized and stored for post-exit printing
 	if m.PendingCLIExpr != "_.items[0].vendor.contact" {
 		t.Fatalf("expected PendingCLIExpr to be '_.items[0].vendor.contact', got %q", m.PendingCLIExpr)
 	}
 }
 
-// TestF10ArrayLiteralPrintsCLIOutput ensures F10 respects CEL literals (arrays)
-// and does not auto-prefix with '_.' so evaluation succeeds post-exit.
-func TestF10ArrayLiteralPrintsCLIOutput(t *testing.T) {
+// TestF10SilentQuitInExprMode ensures F10 in expr mode quits cleanly without printing to stdout.
+func TestF10SilentQuitInExprMode(t *testing.T) {
+	root := loadYAMLFixture(t)
 	m := focusedModel()
-	// No root needed; array literal should be evaluated as CEL directly
-	m.PathInput.SetValue("[1,2][0]")
+	m.Root = root
+	m.PathInput.SetValue("_.items[0].vendor.contact")
 	m.filterSuggestions()
 
-	// Execute F10
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF10})
 	if cmd == nil {
 		t.Fatalf("expected a quit command to be returned on F10")
 	}
 	_ = cmd()
 
-	// Verify the expression was not prefixed with '_.'
+	if m.PendingCLIExpr != "" {
+		t.Fatalf("expected empty PendingCLIExpr on silent F10 quit, got %q", m.PendingCLIExpr)
+	}
+}
+
+// TestPrintArrayLiteralPrintsCLIOutput ensures print-and-exit respects CEL literals (arrays)
+// and does not auto-prefix with '_.' so evaluation succeeds post-exit.
+func TestPrintArrayLiteralPrintsCLIOutput(t *testing.T) {
+	m := focusedModel()
+	m.PathInput.SetValue("[1,2][0]")
+	m.filterSuggestions()
+
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF11})
+	if cmd == nil {
+		t.Fatalf("expected a quit command to be returned on F11")
+	}
+	_ = cmd()
+
 	if m.PendingCLIExpr != "[1,2][0]" {
 		t.Fatalf("expected PendingCLIExpr to be '[1,2][0]', got %q", m.PendingCLIExpr)
 	}
 }
 
-// TestF10QuotedStringLiteralPrintsCLIOutput ensures F10 respects quoted string CEL literals
+// TestPrintQuotedStringLiteralPrintsCLIOutput ensures print-and-exit respects quoted string CEL literals
 // and does not auto-prefix with '_.' so evaluation succeeds post-exit.
-func TestF10QuotedStringLiteralPrintsCLIOutput(t *testing.T) {
+func TestPrintQuotedStringLiteralPrintsCLIOutput(t *testing.T) {
 	m := focusedModel()
 	m.PathInput.SetValue("\"hi\".size()")
 	m.filterSuggestions()
 
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF10})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF11})
 	if cmd == nil {
-		t.Fatalf("expected a quit command to be returned on F10")
+		t.Fatalf("expected a quit command to be returned on F11")
 	}
 	_ = cmd()
 
 	if m.PendingCLIExpr != "\"hi\".size()" {
-		t.Fatalf("expected PendingCLIExpr to be '"+"\"hi\".size()"+"', got %q", m.PendingCLIExpr)
+		t.Fatalf("expected PendingCLIExpr to be '\"hi\".size()', got %q", m.PendingCLIExpr)
 	}
 }
 
-// TestF10FunctionCallPrintsCLIOutput ensures F10 respects function calls like string(...)
+// TestPrintFunctionCallPrintsCLIOutput ensures print-and-exit respects function calls like string(...)
 // and does not auto-prefix with '_.' so the function name isn't treated as a path.
-func TestF10FunctionCallPrintsCLIOutput(t *testing.T) {
+func TestPrintFunctionCallPrintsCLIOutput(t *testing.T) {
 	root := loadYAMLFixture(t)
 	m := focusedModel()
 	m.Root = root
 
-	// Type a function call expression
 	m.PathInput.SetValue("string(_.items[0].available)")
 	m.filterSuggestions()
 
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF10})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF11})
 	if cmd == nil {
-		t.Fatalf("expected a quit command to be returned on F10")
+		t.Fatalf("expected a quit command to be returned on F11")
 	}
 	_ = cmd()
 
-	// Verify the expression was not prefixed with '_.'
 	if m.PendingCLIExpr != "string(_.items[0].available)" {
 		t.Fatalf("expected PendingCLIExpr to be 'string(_.items[0].available)', got %q", m.PendingCLIExpr)
 	}
@@ -1741,8 +1752,9 @@ func TestF6PreservesExpressionFromCLI(t *testing.T) {
 	}
 }
 
-// TestF10InTableModeWithCELExpression validates F10 in table mode uses current PathInput expression
-func TestF10InTableModeWithCELExpression(t *testing.T) {
+// TestPrintInTableModeWithCELExpression validates 'p' in table mode uses current PathInput expression
+// while 'q' and F10 quit cleanly without printing to stdout.
+func TestPrintInTableModeWithCELExpression(t *testing.T) {
 	root := loadYAMLFixture(t)
 	m := InitialModel(root)
 	m.Root = root
@@ -1751,10 +1763,10 @@ func TestF10InTableModeWithCELExpression(t *testing.T) {
 	// Sync path input with a CEL expression (as if user navigated then typed in expr mode)
 	m.PathInput.SetValue("_.items.filter(x, x.available)")
 
-	// Press F10 to evaluate and quit
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF10})
+	// Press 'p' to evaluate, print, and quit
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
 	if cmd == nil {
-		t.Fatalf("expected a quit command to be returned on F10")
+		t.Fatalf("expected a quit command to be returned on 'p'")
 	}
 	_ = cmd()
 
@@ -1762,21 +1774,41 @@ func TestF10InTableModeWithCELExpression(t *testing.T) {
 	if m.PendingCLIExpr != "_.items.filter(x, x.available)" {
 		t.Fatalf("expected PendingCLIExpr to be '_.items.filter(x, x.available)', got %q", m.PendingCLIExpr)
 	}
+
+	// Verify 'q' and F10 exit silently without setting PendingCLIExpr
+	for _, msg := range []tea.KeyPressMsg{
+		{Code: 'q', Text: "q"},
+		{Code: tea.KeyF10},
+	} {
+		mSilent := InitialModel(root)
+		mSilent.Root = root
+		mSilent.InputFocused = false
+		mSilent.Tbl.Focus()
+		mSilent.PathInput.SetValue("_.items.filter(x, x.available)")
+
+		_, quitCmd := mSilent.Update(msg)
+		if quitCmd == nil {
+			t.Fatalf("expected quit cmd for %q", msg.String())
+		}
+		_ = quitCmd()
+		if mSilent.PendingCLIExpr != "" {
+			t.Fatalf("expected empty PendingCLIExpr on silent quit %q, got %q", msg.String(), mSilent.PendingCLIExpr)
+		}
+	}
 }
 
-// TestF10MapLiteralPrintsCLIOutput ensures F10 respects map literals
-func TestF10MapLiteralPrintsCLIOutput(t *testing.T) {
+// TestPrintMapLiteralPrintsCLIOutput ensures print-and-exit respects map literals
+func TestPrintMapLiteralPrintsCLIOutput(t *testing.T) {
 	m := focusedModel()
 	m.PathInput.SetValue("{\"a\":1}.a")
 	m.filterSuggestions()
 
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF10})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF11})
 	if cmd == nil {
-		t.Fatalf("expected a quit command to be returned on F10")
+		t.Fatalf("expected a quit command to be returned on F11")
 	}
 	_ = cmd()
 
-	// Verify the expression was not prefixed with '_.'
 	if m.PendingCLIExpr != "{\"a\":1}.a" {
 		t.Fatalf("expected PendingCLIExpr to be '{\"a\":1}.a', got %q", m.PendingCLIExpr)
 	}

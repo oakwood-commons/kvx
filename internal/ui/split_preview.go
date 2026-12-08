@@ -472,7 +472,7 @@ func (m *Model) resolveSplitSelectedItem() (item any, label string, idx int, ok 
 				return val, label, m.Tbl.Cursor(), true
 			}
 		}
-		if selectedKey != "" && selectedKey != navigator.ScalarValueKey {
+		if selectedKey != "" && !m.isSyntheticScalarRowKey(selectedKey) {
 			rawKey, arrIdx, isIdx := unquoteSelectedTableKey(selectedKey)
 			switch container := m.Node.(type) {
 			case []interface{}:
@@ -989,7 +989,7 @@ func (m *Model) handleSplitRightFocusKey(msg tea.KeyPressMsg, keyStr string) boo
 		m.SplitFocusedRight = false
 		m.PendingVimKey = ""
 		return false
-	case VimActionHelp, VimActionQuit, VimActionCopy, VimActionCopyValue:
+	case VimActionHelp, VimActionPrint, VimActionQuit, VimActionCopy, VimActionCopyValue:
 		return false
 	}
 

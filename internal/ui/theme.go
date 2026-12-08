@@ -628,6 +628,7 @@ type MenuConfigYAML struct {
 	ViewToggle  MenuItemConfig `yaml:"view_toggle,omitempty" yamlcomment:"Toggle between schema view and raw table"`
 	SplitToggle MenuItemConfig `yaml:"split_toggle,omitempty" yamlcomment:"Toggle master-detail split preview"`
 	Expr        MenuItemConfig `yaml:"expr,omitempty" yamlcomment:"Expression toggle action"`
+	Print       MenuItemConfig `yaml:"print,omitempty" yamlcomment:"Print current view and exit action"`
 	Quit        MenuItemConfig `yaml:"quit,omitempty" yamlcomment:"Quit action"`
 	Custom      MenuItemConfig `yaml:"custom,omitempty" yamlcomment:"Custom action"`
 

@@ -126,12 +126,13 @@ func fallbackDefaultMenuConfig() MenuConfig {
 		},
 	}
 	searchItem := MenuItem{Label: "search", Action: "search", Enabled: true, HelpText: "Start search", Keys: MenuKeyBindings{Function: "f3", Vim: "/", Emacs: "ctrl+s"}}
-	filterItem := MenuItem{Label: "filter", Action: "filter", Enabled: true, HelpText: "Filter map keys", Keys: MenuKeyBindings{Function: "f4", Vim: "f", Emacs: "ctrl+l"}}
+	filterItem := MenuItem{Label: "filter", Action: "filter", Enabled: true, HelpText: "Filter current map or array", Keys: MenuKeyBindings{Function: "f4", Vim: "f", Emacs: "ctrl+l"}}
 	copyItem := MenuItem{Label: "copy", Action: "copy", Enabled: true, HelpText: "Copy current path/expression", Keys: MenuKeyBindings{Function: "f5", Vim: "y", Emacs: "alt+w"}}
 	copyValueItem := MenuItem{Label: "copy value", Action: "copy_value", Enabled: true, HelpText: "Copy current value (raw scalar or pretty JSON)", Keys: MenuKeyBindings{Vim: "Y", Emacs: "alt+W"}}
 	viewToggleItem := MenuItem{Label: "view", Action: "view_toggle", Enabled: true, HelpText: "Toggle between schema view and raw table", Keys: MenuKeyBindings{Function: "f2", Vim: "v", Emacs: "alt+v"}}
 	splitToggleItem := MenuItem{Label: "split", Action: "split_toggle", Enabled: true, HelpText: "Toggle master-detail split preview", Keys: MenuKeyBindings{Function: "f7", Vim: "s", Emacs: "alt+s"}}
 	exprItem := MenuItem{Label: "expr", Action: "expr_toggle", Enabled: true, HelpText: "Toggle expression input", Keys: MenuKeyBindings{Function: "f6", Vim: ":", Emacs: "alt+x"}}
+	printItem := MenuItem{Label: "print", Action: "print", Enabled: true, HelpText: "Print current view to stdout and exit", Keys: MenuKeyBindings{Function: "f11", Vim: "p", Emacs: "alt+p"}}
 	quitItem := MenuItem{Label: "quit", Action: "quit", Enabled: true, HelpText: "Quit", Keys: MenuKeyBindings{Function: "f10", Vim: "q", Emacs: "ctrl+q"}}
 
 	menu := MenuConfig{
@@ -145,7 +146,7 @@ func fallbackDefaultMenuConfig() MenuConfig {
 		F8:  MenuItem{},
 		F9:  MenuItem{},
 		F10: quitItem,
-		F11: MenuItem{},
+		F11: printItem,
 		F12: MenuItem{},
 		Items: map[string]MenuItem{
 			"help":         helpItem,
@@ -156,6 +157,7 @@ func fallbackDefaultMenuConfig() MenuConfig {
 			"view_toggle":  viewToggleItem,
 			"split_toggle": splitToggleItem,
 			"expr":         exprItem,
+			"print":        printItem,
 			"quit":         quitItem,
 		},
 	}
@@ -193,6 +195,7 @@ func defaultMenuActions() map[string]MenuAction {
 		"copy_value":   menuActionCopyValue,
 		"view_toggle":  menuActionToggleView,
 		"split_toggle": menuActionToggleSplit,
+		"print":        menuActionPrint,
 		"quit":         menuActionQuit,
 		"custom":       menuActionCustom,
 		"noop":         func(_ *Model) tea.Cmd { return nil },
@@ -301,6 +304,7 @@ func MenuFromConfig(cfg MenuConfigYAML, allowEditInput *bool) MenuConfig {
 		{"view_toggle", cfg.ViewToggle},
 		{"split_toggle", cfg.SplitToggle},
 		{"expr", cfg.Expr},
+		{"print", cfg.Print},
 		{"quit", cfg.Quit},
 		{"custom", cfg.Custom},
 	}

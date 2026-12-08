@@ -495,7 +495,7 @@ func processTemplateString(text string, data map[string]interface{}) string {
 func menuHasData(menu ui.MenuConfigYAML) bool {
 	// Check action-based menu items (new format)
 	actionItems := []ui.MenuItemConfig{
-		menu.Help, menu.Search, menu.Filter, menu.Copy, menu.CopyValue, menu.ViewToggle, menu.SplitToggle, menu.Expr, menu.Quit, menu.Custom,
+		menu.Help, menu.Search, menu.Filter, menu.Copy, menu.CopyValue, menu.ViewToggle, menu.SplitToggle, menu.Expr, menu.Print, menu.Quit, menu.Custom,
 	}
 	for _, it := range actionItems {
 		if it.Label != "" || it.Action != "" || it.Enabled != nil || it.PopupText != "" || ui.InfoPopupHasData(it.Popup) || it.Keys.Function != "" || it.Keys.Vim != "" || it.Keys.Emacs != "" {
@@ -584,6 +584,7 @@ func mergeMenuConfig(base, override ui.MenuConfigYAML) ui.MenuConfigYAML {
 	apply(override.ViewToggle, &out.ViewToggle)
 	apply(override.SplitToggle, &out.SplitToggle)
 	apply(override.Expr, &out.Expr)
+	apply(override.Print, &out.Print)
 	apply(override.Quit, &out.Quit)
 	apply(override.Custom, &out.Custom)
 	// Legacy F-key based items

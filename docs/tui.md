@@ -30,22 +30,24 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | Action | Vim (`default`) | Emacs | Function |
 |--------|-----------------|-------|----------|
 | Move down / up | `j` / `k`, `Down` / `Up` | `Ctrl+N` / `Ctrl+P`, `Down` / `Up` | `Down` / `Up` |
-| Drill into child / decode scalar | `l`, `Enter`, `Right` | `Ctrl+F`, `Enter`, `Right` | `Enter`, `Right` |
+| Drill into child / open or decode scalar | `l`, `Enter`, `Right` | `Ctrl+F`, `Enter`, `Right` | `Enter`, `Right` |
 | Ascend to parent | `h`, `Left` | `Ctrl+B`, `Left` | `Left` |
 | Top / bottom row | `gg` / `G`, `Home` / `End` | `Alt+<` / `Alt+>`, `Home` / `End` | `Home` / `End` |
+| Scroll scalar / focused split pane | `j` / `k`, `PgUp` / `PgDn`, `g` / `G` | `Ctrl+N` / `Ctrl+P`, `PgUp` / `PgDn`, `Alt+<` / `Alt+>` | `Up` / `Down`, `PgUp` / `PgDn`, `Home` / `End` |
 | Toggle help modal | `?`, `F1` | `F1` | `F1` |
 | Toggle schema view vs raw table | `v` | `Alt+v` | `F2` |
 | Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
 | Switch left/right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
 | Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` | `F3` |
-| Filter current map keys / schema view | `f` | `Ctrl+L` | `F4` |
+| Filter current map, array, or schema view | `f` | `Ctrl+L` | `F4` |
 | Fold / expand schema subtrees | `Space` *(in schema detail)* | `Space` *(in schema detail)* | `Space` *(in schema detail)* |
 | Copy current path or expression | `y` | `Alt+w` | `F5` |
 | Copy current value (raw or JSON) | `Y` | `Alt+W` | *(unbound; set via `ui.menu.copy_value`)* |
 | Toggle CEL Expression mode | `:` | `Alt+x` | `F6` |
 | Toggle CEL Function Palette | `Ctrl+Space` *(in expr mode)* | `Ctrl+Space` *(in expr mode)* | `Ctrl+Space` *(in expr mode)* |
 | Close input / popup / search | `Esc` | `Esc`, `Ctrl+G` | `Esc` |
-| Quit | `q`, `Ctrl+C` | `Ctrl+Q`, `Ctrl+C` | `F10`, `Ctrl+C` |
+| Print current view to stdout & exit | `p` | `Alt+p` | `F11` |
+| Quit silently (no stdout dump) | `q`, `Ctrl+C` | `Ctrl+Q`, `Ctrl+C` | `F10`, `Ctrl+C` |
 
 ## Modes & Workflows
 
@@ -54,8 +56,8 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 - `Backspace` edits; `Esc` clears; drilling or ascending resets the filter automatically.
 
 ### Deep Search (`/`)
-- Searches nested keys and values recursively from the current node when you press `Enter`.
-- `Up` / `Down` move through matching paths; `Right` drills into a result while keeping search active; `Left` backs up to the search base path; `Esc` restores the prior node.
+- Keeps the current table visible while you type, then searches nested keys and values recursively from the current node when you press `Enter`.
+- Results display each match's key/relative path in `KEY`. Use `Up` / `Down` or `n` / `N` to move through matches; `Right` drills into a result while preserving search context so `n` / `N` jump directly between matches; `Left` backs up to the search results; `Esc` restores the prior node.
 
 ### CEL Expression Mode (`:`) & Function Palette (`Ctrl+Space`)
 - Prefills the current `_`-rooted path (`dotted.path` shorthand also works interactively).
@@ -63,7 +65,8 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 - `Ctrl+Space` opens the categorized Function Palette (`Tab` switches categories, typing filters across all categories, `Enter` inserts the selected function or method).
 - `Enter` evaluates live in the Data panel; `F5` copies the expression string while focused; `Esc` closes the input bar so `y` / `Y` act on the resulting table (falling back to the prior path if the result is non-navigable).
 
-### Serialized Scalar Decoding (`Enter` and `--auto-decode`)
+### Scalar Inspection & Serialized Decoding (`Enter` and `--auto-decode`)
+- Pressing `Enter` or `l` on any string row opens a full-screen, line-wrapped scalar viewer with vertical scrolling (`j` / `k`, `Up` / `Down`, `PgUp` / `PgDn`, `Ctrl+d` / `Ctrl+u`, `g` / `G`, `Home` / `End`).
 - Pressing `Enter` or `l` on a string leaf containing JSON, YAML, TOML, NDJSON, or a `Bearer` JWT decodes it in place (`decoded` status badge) so you can navigate its inner structure.
 - On the CLI or at startup, `--auto-decode lazy` decodes target scalar results on navigation, and `--auto-decode eager` recursively decodes all string leaves (up to depth 20) before `--where` and `--expression` run.
 
