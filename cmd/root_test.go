@@ -28,6 +28,7 @@ import (
 	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/oakwood-commons/kvx/internal/navigator"
 	ui "github.com/oakwood-commons/kvx/internal/ui"
+	"github.com/oakwood-commons/kvx/pkg/tui"
 )
 
 //nolint:gochecknoinits // test setup to initialize theme presets
@@ -154,7 +155,12 @@ func resetRootCmdState() {
 	rootCmd.SetArgs(nil)
 	rootCmd.Flags().VisitAll(func(f *pflag.Flag) {
 		_ = f.Value.Set(f.DefValue)
+		f.Changed = false
 	})
+	if f := configGetCmd.Flags().Lookup("interactive"); f != nil {
+		_ = f.Value.Set(f.DefValue)
+		f.Changed = false
+	}
 	// StringSliceVar flags reset to "[]" which cobra parses as []string{"[]"};
 	// explicitly clear slice vars after VisitAll.
 	columnOrder = nil
@@ -503,9 +509,9 @@ func TestCLI_SchemaAppliesColumnHints(t *testing.T) {
 }
 
 func TestGetProgramOptions_PipedUsesTTYAndCleansUp(t *testing.T) {
-	origIsPiped := stdinIsPiped
+	origIsTerm := isTerminalFn
 	origOpenTTY := openTerminalIOFn
-	stdinIsPiped = func() bool { return true }
+	isTerminalFn = func(f *os.File) bool { return f == os.Stdout }
 
 	// Create distinct temp files to stand in for CONIN$/CONOUT$
 	inFile, err := os.CreateTemp(t.TempDir(), "tty-in-*")
@@ -518,7 +524,7 @@ func TestGetProgramOptions_PipedUsesTTYAndCleansUp(t *testing.T) {
 	}
 
 	defer func() {
-		stdinIsPiped = origIsPiped
+		isTerminalFn = origIsTerm
 		openTerminalIOFn = origOpenTTY
 	}()
 
@@ -533,14 +539,14 @@ func TestGetProgramOptions_PipedUsesTTYAndCleansUp(t *testing.T) {
 }
 
 func TestGetProgramOptions_NotPipedUsesDefaults(t *testing.T) {
-	origIsPiped := stdinIsPiped
+	origIsTerm := isTerminalFn
 	origOpenTTY := openTerminalIOFn
-	stdinIsPiped = func() bool { return false }
+	isTerminalFn = func(f *os.File) bool { return f == os.Stdin || f == os.Stdout }
 	openTerminalIOFn = func() (*os.File, *os.File, error) {
 		return nil, nil, fmt.Errorf("should not be called")
 	}
 	defer func() {
-		stdinIsPiped = origIsPiped
+		isTerminalFn = origIsTerm
 		openTerminalIOFn = origOpenTTY
 	}()
 
@@ -550,6 +556,149 @@ func TestGetProgramOptions_NotPipedUsesDefaults(t *testing.T) {
 
 	// Cleanup should be a no-op
 	require.NotPanics(t, cleanup)
+}
+
+func TestEnsureInteractiveTerminal(t *testing.T) {
+	origIsTerm := isTerminalFn
+	t.Cleanup(func() { isTerminalFn = origIsTerm })
+
+	t.Run("fails with actionable ErrNonInteractive when neither stream is a TTY", func(t *testing.T) {
+		isTerminalFn = func(_ *os.File) bool { return false }
+		err := ensureInteractiveTerminal(nil)
+		require.ErrorIs(t, err, tui.ErrNonInteractive)
+		assert.Contains(t, err.Error(), "-i")
+		assert.Contains(t, err.Error(), "--snapshot")
+	})
+
+	t.Run("fails when stdout is piped even if stdin is a TTY", func(t *testing.T) {
+		isTerminalFn = func(f *os.File) bool { return f == os.Stdin }
+		err := ensureInteractiveTerminal(nil)
+		require.ErrorIs(t, err, tui.ErrNonInteractive)
+	})
+
+	t.Run("fails when stdin is not a TTY and no custom tty options were opened", func(t *testing.T) {
+		isTerminalFn = func(f *os.File) bool { return f == os.Stdout }
+		err := ensureInteractiveTerminal(nil)
+		require.ErrorIs(t, err, tui.ErrNonInteractive)
+	})
+
+	t.Run("nil option slice element does not bypass check", func(t *testing.T) {
+		isTerminalFn = func(_ *os.File) bool { return false }
+		err := ensureInteractiveTerminal([]tea.ProgramOption{nil})
+		require.ErrorIs(t, err, tui.ErrNonInteractive)
+	})
+
+	t.Run("succeeds when both stdin and stdout are TTYs", func(t *testing.T) {
+		isTerminalFn = func(f *os.File) bool { return f == os.Stdin || f == os.Stdout }
+		require.NoError(t, ensureInteractiveTerminal(nil))
+	})
+
+	t.Run("succeeds when non-TTY stdin opened controlling TTY options", func(t *testing.T) {
+		origOpenTTY := openTerminalIOFn
+		t.Cleanup(func() { openTerminalIOFn = origOpenTTY })
+
+		inFile, err := os.CreateTemp(t.TempDir(), "tty-in-*")
+		require.NoError(t, err)
+		outFile, err := os.CreateTemp(t.TempDir(), "tty-out-*")
+		require.NoError(t, err)
+
+		isTerminalFn = func(f *os.File) bool { return f == os.Stdout }
+		openTerminalIOFn = func() (*os.File, *os.File, error) { return inFile, outFile, nil }
+
+		opts, cleanup := getProgramOptions()
+		defer cleanup()
+		require.NotEmpty(t, opts)
+		require.NoError(t, ensureInteractiveTerminal(opts))
+	})
+
+	t.Run("fails cleanly when non-TTY stdin cannot open controlling TTY", func(t *testing.T) {
+		origOpenTTY := openTerminalIOFn
+		t.Cleanup(func() { openTerminalIOFn = origOpenTTY })
+
+		isTerminalFn = func(f *os.File) bool { return f == os.Stdout }
+		openTerminalIOFn = func() (*os.File, *os.File, error) { return nil, nil, errors.New("no tty") }
+
+		opts, cleanup := getProgramOptions()
+		defer cleanup()
+		err := ensureInteractiveTerminal(opts)
+		require.ErrorIs(t, err, tui.ErrNonInteractive)
+	})
+
+	t.Run("fails cleanly without opening /dev/tty when both stdin and stdout are non-TTY", func(t *testing.T) {
+		origOpenTTY := openTerminalIOFn
+		t.Cleanup(func() { openTerminalIOFn = origOpenTTY })
+
+		openCalls := 0
+		isTerminalFn = func(_ *os.File) bool { return false }
+		openTerminalIOFn = func() (*os.File, *os.File, error) {
+			openCalls++
+			return nil, nil, errors.New("should not be called when stdout is not a TTY")
+		}
+
+		opts, cleanup := getProgramOptions()
+		defer cleanup()
+		assert.Zero(t, openCalls)
+		assert.Nil(t, opts)
+		err := ensureInteractiveTerminal(opts)
+		require.ErrorIs(t, err, tui.ErrNonInteractive)
+	})
+
+	t.Run("preflight runs for standalone form with lone F10 but skips non-form F10 and snapshot", func(t *testing.T) {
+		standaloneForm := &tui.DisplaySchema{
+			Form: &tui.FormDisplayConfig{Title: "Deploy"},
+		}
+		assert.True(t, shouldPreflightInteractiveTerminal(true, false, nil, nil))
+		assert.False(t, shouldPreflightInteractiveTerminal(true, true, nil, standaloneForm))
+		assert.False(t, shouldPreflightInteractiveTerminal(false, false, nil, standaloneForm))
+		assert.False(t, shouldPreflightInteractiveTerminal(true, false, []string{"<F10>"}, nil))
+		assert.True(t, shouldPreflightInteractiveTerminal(true, false, []string{"<F10>"}, standaloneForm))
+	})
+}
+
+func TestCLI_ConfigGetAndDiffInteractiveNonTTYError(t *testing.T) {
+	origIsTerm := isTerminalFn
+	origOpenTTY := openTerminalIOFn
+	t.Cleanup(func() {
+		isTerminalFn = origIsTerm
+		openTerminalIOFn = origOpenTTY
+		resetRootCmdState()
+	})
+
+	isTerminalFn = func(_ *os.File) bool { return false }
+	openTerminalIOFn = func() (*os.File, *os.File, error) { return nil, nil, errors.New("no tty") }
+
+	t.Run("config get -i fails with actionable kvx --config --snapshot hint", func(t *testing.T) {
+		resetRootCmdState()
+		os.Args = []string{"kvx", "config", "get", "-i"}
+		err := Execute()
+		require.ErrorIs(t, err, tui.ErrNonInteractive)
+		assert.Contains(t, err.Error(), "kvx --config --snapshot")
+	})
+
+	t.Run("diff -i fails fast before reading stdin with actionable --snapshot hint", func(t *testing.T) {
+		dir := t.TempDir()
+		f2 := filepath.Join(dir, "b.json")
+		require.NoError(t, os.WriteFile(f2, []byte(`{"a":2}`), 0o600))
+
+		// Use an open pipe with no writer EOF so reading stdin would block if terminal preflight did not run first.
+		inR, inW := io.Pipe()
+		defer func() {
+			_ = inR.Close()
+			_ = inW.Close()
+		}()
+
+		c := newDiffCmd()
+		var stdout, stderr bytes.Buffer
+		c.SetOut(&stdout)
+		c.SetErr(&stderr)
+		c.SetIn(inR)
+		c.SetArgs([]string{"-", f2, "-i"})
+
+		err := c.Execute()
+		require.ErrorIs(t, err, tui.ErrNonInteractive)
+		assert.Contains(t, err.Error(), "--snapshot")
+		assert.Contains(t, stderr.String(), "--snapshot")
+	})
 }
 
 // Verify resize watcher emits WindowSizeMsg on size change when stdin is piped.

@@ -4,11 +4,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/google/cel-go/cel"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/oakwood-commons/kvx/internal/ui"
 	"github.com/oakwood-commons/kvx/pkg/core"
@@ -648,4 +652,102 @@ func TestRenderSnapshot_DefaultExplorerPolish(t *testing.T) {
 	if strings.Contains(helpClosedSnap, "p / q") || !strings.Contains(helpClosedSnap, "longLog") {
 		t.Fatalf("expected second '?' to close help overlay, got:\n%s", helpClosedSnap)
 	}
+}
+
+func TestTTYGuard_RunAndRunForm(t *testing.T) {
+	origIsTTY := isTerminalFileFn
+	origCanOpenTTY := canOpenTTYFn
+	t.Cleanup(func() {
+		isTerminalFileFn = origIsTTY
+		canOpenTTYFn = origCanOpenTTY
+	})
+
+	formSchema := []byte(`{
+		"type": "object",
+		"x-kvx-form": { "title": "Guard Test" },
+		"properties": { "name": { "type": "string" } }
+	}`)
+
+	t.Run("fails fast with ErrNonInteractive when stdout is not a terminal", func(t *testing.T) {
+		isTerminalFileFn = func(_ *os.File) bool { return false }
+		canOpenTTYFn = func() bool { return true }
+
+		err := Run(map[string]any{"k": "v"}, DefaultConfig())
+		require.ErrorIs(t, err, ErrNonInteractive)
+
+		res, err := RunForm(nil, formSchema, DefaultConfig())
+		require.ErrorIs(t, err, ErrNonInteractive)
+		assert.Nil(t, res)
+	})
+
+	t.Run("nil ProgramOption alone does not bypass TTY guard", func(t *testing.T) {
+		isTerminalFileFn = func(_ *os.File) bool { return false }
+		canOpenTTYFn = func() bool { return false }
+
+		err := Run(map[string]any{"k": "v"}, DefaultConfig(), nil)
+		require.ErrorIs(t, err, ErrNonInteractive)
+	})
+
+	t.Run("allows piped stdin when stdout is a TTY and controlling TTY can be opened", func(t *testing.T) {
+		openCalls := 0
+		isTerminalFileFn = func(f *os.File) bool { return f == os.Stdout }
+		canOpenTTYFn = func() bool {
+			openCalls++
+			return true
+		}
+
+		require.NoError(t, checkInteractiveTTY(DefaultConfig(), nil))
+		assert.Equal(t, 1, openCalls)
+	})
+
+	t.Run("rejects piped stdin when stdout is a TTY but controlling TTY cannot be opened", func(t *testing.T) {
+		isTerminalFileFn = func(f *os.File) bool { return f == os.Stdout }
+		canOpenTTYFn = func() bool { return false }
+
+		err := Run(map[string]any{"k": "v"}, DefaultConfig())
+		require.ErrorIs(t, err, ErrNonInteractive)
+
+		_, err = RunForm(nil, formSchema, DefaultConfig())
+		require.ErrorIs(t, err, ErrNonInteractive)
+	})
+
+	t.Run("allows normal interactive session when both stdin and stdout are TTYs", func(t *testing.T) {
+		openCalls := 0
+		isTerminalFileFn = func(f *os.File) bool { return f == os.Stdout || f == os.Stdin }
+		canOpenTTYFn = func() bool {
+			openCalls++
+			return false
+		}
+
+		require.NoError(t, checkInteractiveTTY(DefaultConfig(), nil))
+		assert.Equal(t, 0, openCalls)
+	})
+
+	t.Run("Config.NoTTYGuard bypasses guard even when neither stream is a TTY", func(t *testing.T) {
+		isTerminalFileFn = func(_ *os.File) bool { return false }
+		canOpenTTYFn = func() bool { return false }
+
+		cfg := DefaultConfig()
+		cfg.NoTTYGuard = true
+		require.NoError(t, checkInteractiveTTY(cfg, nil))
+	})
+
+	t.Run("headless ProgramOptions bypass guard and run cleanly in non-TTY environment", func(t *testing.T) {
+		isTerminalFileFn = func(_ *os.File) bool { return false }
+		canOpenTTYFn = func() bool { return false }
+
+		cfg := DefaultConfig()
+		cfg.NoColor = true
+		cfg.Width = 80
+		cfg.Height = 24
+		cfg.StartKeys = []string{"q"}
+
+		err := Run(
+			map[string]any{"hello": "world"},
+			cfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+	})
 }

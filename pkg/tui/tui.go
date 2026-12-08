@@ -19,6 +19,53 @@ import (
 // defaultFallbackTermWidth is used when terminal size cannot be detected.
 const defaultFallbackTermWidth = 120
 
+var (
+	isTerminalFileFn = func(f *os.File) bool {
+		return f != nil && term.IsTerminal(int(f.Fd()))
+	}
+	canOpenTTYFn = func() bool {
+		in, out, err := tea.OpenTTY()
+		if err != nil {
+			return false
+		}
+		if in != nil {
+			_ = in.Close()
+		}
+		if out != nil && out != in {
+			_ = out.Close()
+		}
+		return true
+	}
+)
+
+func hasCustomProgramOptions(opts []tea.ProgramOption) bool {
+	for _, opt := range opts {
+		if opt != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// checkInteractiveTTY guards full-screen TUI entrypoints against hanging or emitting
+// raw escape sequences when stdout is not a terminal (or when stdin is piped and no
+// controlling TTY device is available). Because Bubble Tea v2 tea.ProgramOption
+// values are opaque, passing Config.NoTTYGuard or any non-nil tea.ProgramOption
+// (including non-I/O options such as tea.WithContext as well as tea.WithoutRenderer,
+// tea.WithInput, tea.WithOutput, or WithIO) bypasses the check.
+func checkInteractiveTTY(cfg Config, opts []tea.ProgramOption) error {
+	if cfg.NoTTYGuard || hasCustomProgramOptions(opts) {
+		return nil
+	}
+	if !isTerminalFileFn(os.Stdout) {
+		return ErrNonInteractive
+	}
+	if !isTerminalFileFn(os.Stdin) && !canOpenTTYFn() {
+		return ErrNonInteractive
+	}
+	return nil
+}
+
 // DetectTerminalSize returns the best-effort terminal width and height by probing
 // stdout, stderr, and stdin, then falling back to the COLUMNS environment variable.
 // If detection fails completely, returns generous defaults (120, 24) to avoid
@@ -90,11 +137,18 @@ func NewCELExpressionProvider(env *cel.Env, exampleHints map[string]string) Expr
 
 // Run starts the shell-backed Bubble Tea TUI with the provided root data and config.
 // Host applications can pass optional tea.ProgramOption values to control IO.
+// Returns ErrNonInteractive when no interactive terminal is available unless
+// cfg.NoTTYGuard is true or any non-nil tea.ProgramOption (including non-I/O
+// options such as tea.WithContext) is supplied.
 func Run(root interface{}, cfg Config, opts ...tea.ProgramOption) error {
 	return runWithContext(context.Background(), root, cfg, opts...)
 }
 
 func runWithContext(ctx context.Context, root interface{}, cfg Config, opts ...tea.ProgramOption) error {
+	if err := checkInteractiveTTY(cfg, opts); err != nil {
+		return err
+	}
+
 	cfg.Apply()
 
 	appName := strings.TrimSpace(cfg.AppName)
@@ -130,6 +184,9 @@ func runWithContext(ctx context.Context, root interface{}, cfg Config, opts ...t
 // RunForm launches a schema-driven interactive form (x-kvx-form), exits the
 // Bubble Tea alt-screen cleanly on submit or cancel, and returns the resulting
 // FormResult so host CLIs can execute commands on normal stdout/stderr.
+// Returns ErrNonInteractive when no interactive terminal is available unless
+// cfg.NoTTYGuard is true or any non-nil tea.ProgramOption (including non-I/O
+// options such as tea.WithContext) is supplied.
 func RunForm(initialValues map[string]any, schemaJSON []byte, cfg Config, opts ...tea.ProgramOption) (*FormResult, error) {
 	if len(schemaJSON) > 0 {
 		if ds, dsErr := ParseDisplaySchema(schemaJSON); dsErr == nil {
@@ -149,6 +206,9 @@ func RunForm(initialValues map[string]any, schemaJSON []byte, cfg Config, opts .
 	}
 	if cfg.DisplaySchema == nil || cfg.DisplaySchema.Form == nil {
 		return nil, fmt.Errorf("tui.RunForm: schema with x-kvx-form is required")
+	}
+	if err := checkInteractiveTTY(cfg, opts); err != nil {
+		return nil, err
 	}
 	// Ensure root form mode activates even if the input schema also declared list/status/graph/plan extensions.
 	dsCopy := *cfg.DisplaySchema

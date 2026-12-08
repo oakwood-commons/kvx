@@ -35,8 +35,8 @@ const (
 var (
 	// ErrPromptCancelled indicates that an inline prompt was cancelled via Esc, Ctrl+C, or context cancellation.
 	ErrPromptCancelled = errors.New("prompt cancelled")
-	// ErrPromptNonInteractive indicates that terminal I/O is unavailable and no custom streams were injected.
-	ErrPromptNonInteractive = errors.New("interactive prompt requires a terminal (or custom input via WithPromptIO)")
+	// ErrPromptNonInteractive indicates that interactive terminal I/O is unavailable and no custom streams were injected.
+	ErrPromptNonInteractive = errors.New("interactive mode requires a terminal")
 	// ErrPromptEmptyOptions indicates that SelectOne was called with zero options.
 	ErrPromptEmptyOptions = errors.New("select prompt requires at least one option")
 )

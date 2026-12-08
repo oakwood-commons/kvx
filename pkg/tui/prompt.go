@@ -11,7 +11,9 @@ var (
 	// ErrCancelled is returned when an inline prompt is aborted via Esc, Ctrl+C, or context cancellation,
 	// or when RunLive exits early before background work completes or its context is cancelled.
 	ErrCancelled = ui.ErrPromptCancelled
-	// ErrNonInteractive is returned when terminal I/O is unavailable and WithPromptIO did not supply custom input.
+	// ErrNonInteractive is returned when interactive terminal I/O is unavailable
+	// and no custom I/O or bypass option (WithPromptIO, Config.NoTTYGuard, or custom
+	// tea.ProgramOption) was supplied.
 	ErrNonInteractive = ui.ErrPromptNonInteractive
 	// ErrEmptyOptions is returned when SelectOne is invoked with zero selectable options.
 	ErrEmptyOptions = ui.ErrPromptEmptyOptions
