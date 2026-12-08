@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -90,6 +91,10 @@ func NewCELExpressionProvider(env *cel.Env, exampleHints map[string]string) Expr
 // Run starts the shell-backed Bubble Tea TUI with the provided root data and config.
 // Host applications can pass optional tea.ProgramOption values to control IO.
 func Run(root interface{}, cfg Config, opts ...tea.ProgramOption) error {
+	return runWithContext(context.Background(), root, cfg, opts...)
+}
+
+func runWithContext(ctx context.Context, root interface{}, cfg Config, opts ...tea.ProgramOption) error {
 	cfg.Apply()
 
 	appName := strings.TrimSpace(cfg.AppName)
@@ -119,7 +124,7 @@ func Run(root interface{}, cfg Config, opts ...tea.ProgramOption) error {
 		configureModelFromConfig(m, cfg)
 	}
 
-	return ui.RunModel(appName, root, helpTitle, helpText, cfg.DebugEnabled, cfg.DebugSink, cfg.InitialExpr, cfg.Width, cfg.Height, cfg.StartKeys, cfg.NoColor, cfg.ExprModeEntryHelp, cfg.FunctionHelpOverrides, configure, opts...)
+	return ui.RunModelWithContext(ctx, appName, root, helpTitle, helpText, cfg.DebugEnabled, cfg.DebugSink, cfg.InitialExpr, cfg.Width, cfg.Height, cfg.StartKeys, cfg.NoColor, cfg.ExprModeEntryHelp, cfg.FunctionHelpOverrides, configure, opts...)
 }
 
 // RunForm launches a schema-driven interactive form (x-kvx-form), exits the

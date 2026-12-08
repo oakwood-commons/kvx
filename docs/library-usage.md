@@ -390,27 +390,27 @@ choice, err := tui.SelectOne(
 
 Additional `PromptOption` helpers include `tui.WithPromptTheme(theme)` / `tui.WithPromptThemeName(name)` (per-call `tui.Theme` overrides without mutating global theme state), `tui.WithPromptMaxVisible(n)`, `tui.WithPromptKeyMode(mode)`, `tui.WithPromptWidth(cols)`, `tui.WithPromptHeight(rows)`, `tui.WithPromptMask(rune)`, and `tui.WithPromptConfirmLabel(label)`. On every prompt exit (submission, `Esc`/`Ctrl+C`, or `ctx` cancellation), `tui.WithPromptIO` interrupts and drains active blocking reads before returning — non-destructively via Unix `epoll`/`kqueue` (`*os.File` pipes/sockets), `Cancel() bool`, or `SetReadDeadline(time.Now())`, and by closing single-prompt `*io.PipeReader` inputs (`Close()` on completion or `CloseWithError(tui.ErrCancelled)` on cancellation). Calling `tui.SelectOne` with zero options returns `tui.ErrEmptyOptions`.
 
-### Live Streaming Snapshots (`Config.Updates`) & Phased DAGs (`x-kvx-graph`)
+### Live Streaming Snapshots (`LivePublisher`, `RunLive`, `Config.Updates`) & Phased DAGs (`x-kvx-graph`)
 
-Stream updated root payloads (maps, slices, or typed Go structs) over `cfg.Updates` (`<-chan any`) while `tui.Run` is active to refresh node statuses and durations in place without losing the user's cursor focus or scroll offset. When the sender closes `cfg.Updates`, `kvx` stops listening cleanly and leaves the final state interactive on screen:
+Use `tui.RunLive` with `tui.LivePublisher` to stream updated root payloads (maps, slices, or typed Go structs) while keeping background execution tied to the TUI lifecycle. `LivePublisher` wraps a capacity-1 latest-wins channel so slow terminal frames never block producers, enforces monotonic sequence ordering via `NextSeq` / `PublishSeq` so delayed ticker snapshots cannot overwrite newer completion state, and closes idempotently. When the user exits early (`q` / `Ctrl+C`), `RunLive` cancels `workFn`'s context, waits for clean goroutine teardown, and returns `tui.ErrCancelled`:
 
 ```go
-updates := make(chan any, 4)
-
 cfg := tui.DefaultConfig()
 cfg.AppName = "my-cli"
 cfg.DisplaySchema = displaySchema // e.g. x-kvx-graph + x-kvx-detail
-cfg.Updates = updates
 
-go func() {
-	defer close(updates)
-	for snap := range executionStream() {
-		updates <- snap // normalized automatically; queued buffered snapshots coalesce
+err := tui.RunLive(ctx, initialPlan, cfg, func(ctx context.Context, pub *tui.LivePublisher) error {
+	for snap := range executionStream(ctx) {
+		pub.Publish(snap) // non-blocking latest-wins; slow frames drop intermediate updates
 	}
-}()
-
-_ = tui.Run(initialPlan, cfg)
+	return ctx.Err()
+})
+if errors.Is(err, tui.ErrCancelled) {
+	// User exited the TUI early or ctx was cancelled.
+}
 ```
+
+For manual wiring with `tui.Run`, create a publisher directly (`pub := tui.NewLivePublisher()`) and assign `cfg.Updates = pub.Channel()`. When the publisher closes, `kvx` drains any buffered final snapshot, stops listening cleanly, and leaves the final state interactive on screen.
 
 ---
 
@@ -480,6 +480,8 @@ _ = tui.Run(root, cfg)
 | Symbol | Description |
 |--------|-------------|
 | `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI (supports live root streaming via `cfg.Updates`) |
+| `tui.RunLive(ctx, root, cfg, workFn, teaOpts...)` | Launch the interactive TUI alongside managed background work wired via `*LivePublisher`, cancelling `workFn` on early exit (`ErrCancelled`) and waiting for clean goroutine teardown |
+| `tui.NewLivePublisher()` | Thread-safe capacity-1 latest-wins publisher (`Publish`, `NextSeq`, `PublishSeq`, `Channel`, idempotent `Close`) with monotonic sequence guarding for `cfg.Updates` |
 | `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Launch an interactive `x-kvx-form` and return `*FormResult` (`Submitted`, `Target`, `Values`, `Command`) after alt-screen exit |
 | `tui.Confirm` / `PromptText` / `PromptSecret` / `SelectOne` | Lightweight inline non-alt-screen prompts (`[y/N]`, validated text, masked secret with char counter & confirm pass, bounded single-select picker with optional filter, `WithPromptIO` test support, `ErrCancelled`, `ErrNonInteractive`, `ErrEmptyOptions`) |
 | `tui.RenderSnapshot(root, cfg)` | Render a single TUI frame (supports `cfg.StartKeys`, `cfg.DisplaySchema`, `cfg.AutoDecode`; never blocks on `cfg.Updates`) |
