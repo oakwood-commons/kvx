@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -551,13 +552,17 @@ func TestRunLive_ParentContextCancellationStopsTUIAndWork(t *testing.T) {
 		require.ErrorIs(t, runErr, context.Canceled)
 
 		// Verify the Bubble Tea read loop stopped cleanly and does not steal subsequent bytes.
-		_, writeErr := osW.Write([]byte("X"))
-		require.NoError(t, writeErr)
-		buf := make([]byte, 1)
-		n, readErr := osR.Read(buf)
-		require.NoError(t, readErr)
-		assert.Equal(t, 1, n)
-		assert.Equal(t, "X", string(buf))
+		// On Windows, cancelreader cannot interrupt blocking ReadFile on anonymous os.Pipe handles
+		// (only console handles are cancelable), so gate the non-stealing probe to non-Windows.
+		if runtime.GOOS != "windows" {
+			_, writeErr := osW.Write([]byte("X"))
+			require.NoError(t, writeErr)
+			buf := make([]byte, 1)
+			n, readErr := osR.Read(buf)
+			require.NoError(t, readErr)
+			assert.Equal(t, 1, n)
+			assert.Equal(t, "X", string(buf))
+		}
 	})
 
 	t.Run("caller tea.WithContext option cannot override RunLive parent ctx cancellation", func(t *testing.T) {
