@@ -745,6 +745,40 @@ func TestLoadRootBytesWithLogger(t *testing.T) {
 	assert.Equal(t, "test", m["name"])
 }
 
+func TestLoadFileBytesWithLogger(t *testing.T) {
+	lgr := logr.Discard()
+
+	t.Run("honors json extension", func(t *testing.T) {
+		result, err := LoadFileBytesWithLogger("state.json", []byte(`{"status":"ok","count":2}`), lgr)
+		require.NoError(t, err)
+		m, ok := result.(map[string]interface{})
+		require.True(t, ok)
+		assert.Equal(t, "ok", m["status"])
+	})
+
+	t.Run("honors toml extension and normalizes CRLF", func(t *testing.T) {
+		result, err := LoadFileBytesWithLogger("cfg.toml", []byte("[server]\r\nhost = \"localhost\"\r\n"), lgr)
+		require.NoError(t, err)
+		m, ok := result.(map[string]interface{})
+		require.True(t, ok)
+		assert.Contains(t, m, "server")
+	})
+
+	t.Run("falls back to content heuristics when extension is unknown", func(t *testing.T) {
+		result, err := LoadFileBytesWithLogger("state.dat", []byte("a: 1\nb: 2\n"), lgr)
+		require.NoError(t, err)
+		m, ok := result.(map[string]interface{})
+		require.True(t, ok)
+		assert.Equal(t, 1, m["a"])
+	})
+
+	t.Run("rejects empty or whitespace-only bytes for unknown extension", func(t *testing.T) {
+		_, err := LoadFileBytesWithLogger("empty.txt", []byte("  \r\n\t "), lgr)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "empty input")
+	})
+}
+
 func TestNormalizeCELType_StructSlice(t *testing.T) {
 	type Item struct {
 		Name string

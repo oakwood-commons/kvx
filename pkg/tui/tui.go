@@ -169,9 +169,13 @@ func runWithContext(ctx context.Context, root interface{}, cfg Config, opts ...t
 	if strings.TrimSpace(cfg.HelpAboutTitle) != "" {
 		helpTitle = strings.TrimSpace(cfg.HelpAboutTitle)
 	}
+	km := ui.DefaultKeyMode
+	if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
+		km = ui.KeyMode(cfg.KeyMode)
+	}
 	helpText := strings.TrimSpace(strings.Join(cfg.HelpAboutLines, "\n"))
 	if helpText == "" {
-		helpText = strings.TrimSpace(ui.GenerateHelpText(menu, allowEdit, cfg.HelpNavigationDescriptions, ui.DefaultKeyMode))
+		helpText = strings.TrimSpace(ui.GenerateHelpText(menu, allowEdit, cfg.HelpNavigationDescriptions, km))
 	}
 
 	configure := func(m *ui.Model) {
@@ -249,9 +253,13 @@ func RunForm(initialValues map[string]any, schemaJSON []byte, cfg Config, opts .
 	if strings.TrimSpace(cfg.HelpAboutTitle) != "" {
 		helpTitle = strings.TrimSpace(cfg.HelpAboutTitle)
 	}
+	km := ui.DefaultKeyMode
+	if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
+		km = ui.KeyMode(cfg.KeyMode)
+	}
 	helpText := strings.TrimSpace(strings.Join(cfg.HelpAboutLines, "\n"))
 	if helpText == "" {
-		helpText = strings.TrimSpace(ui.GenerateHelpText(menu, allowEdit, cfg.HelpNavigationDescriptions, ui.DefaultKeyMode))
+		helpText = strings.TrimSpace(ui.GenerateHelpText(menu, allowEdit, cfg.HelpNavigationDescriptions, km))
 	}
 
 	configure := func(m *ui.Model) {
@@ -306,9 +314,13 @@ func RenderSnapshot(root interface{}, cfg Config) string {
 	if strings.TrimSpace(cfg.HelpAboutTitle) != "" {
 		helpTitle = strings.TrimSpace(cfg.HelpAboutTitle)
 	}
+	km := ui.DefaultKeyMode
+	if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
+		km = ui.KeyMode(cfg.KeyMode)
+	}
 	helpText := strings.TrimSpace(strings.Join(cfg.HelpAboutLines, "\n"))
 	if helpText == "" {
-		helpText = strings.TrimSpace(ui.GenerateHelpText(menu, allowEdit, cfg.HelpNavigationDescriptions, ui.DefaultKeyMode))
+		helpText = strings.TrimSpace(ui.GenerateHelpText(menu, allowEdit, cfg.HelpNavigationDescriptions, km))
 	}
 
 	snapCfg := ui.ModelSnapshotConfig{
@@ -401,6 +413,26 @@ func configureModelFromConfig(m *ui.Model, cfg Config) {
 	}
 	if cfg.KeyMode != "" && ui.IsValidKeyMode(cfg.KeyMode) {
 		m.KeyMode = ui.KeyMode(cfg.KeyMode)
+	}
+	if cfg.KeyColWidth > 0 {
+		m.ConfiguredKeyColWidth = cfg.KeyColWidth
+	}
+	if len(cfg.FunctionExamples) > 0 {
+		m.FunctionExamples = cfg.FunctionExamples
+	}
+	if cfg.Performance != nil {
+		if cfg.Performance.FilterDebounceMs != nil {
+			m.SearchDebounceMs = *cfg.Performance.FilterDebounceMs
+		}
+		if cfg.Performance.SearchResultLimit != nil {
+			m.SearchResultLimit = *cfg.Performance.SearchResultLimit
+		}
+		if cfg.Performance.ScrollBufferRows != nil {
+			m.ScrollBufferRows = *cfg.Performance.ScrollBufferRows
+		}
+		if cfg.Performance.VirtualScrolling != nil {
+			m.VirtualScrolling = *cfg.Performance.VirtualScrolling
+		}
 	}
 	if cfg.SplitPreview != "" {
 		m.SplitPreviewMode = cfg.SplitPreview

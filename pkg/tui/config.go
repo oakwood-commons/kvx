@@ -19,6 +19,12 @@ type FormSubmitFunc = ui.FormSubmitFunc
 // FormPreviewFunc generates structured dry-run or preview data from current x-kvx-form values.
 type FormPreviewFunc = ui.FormPreviewFunc
 
+// PerformanceConfig configures interactive TUI filtering, search, and scrolling limits.
+type PerformanceConfig = ui.PerformanceConfig
+
+// FunctionExampleValue describes a CEL function and usage examples for help and palette views.
+type FunctionExampleValue = ui.FunctionExampleValue
+
 // Config holds host-provided settings for running the TUI.
 type Config struct {
 	AppName            string
@@ -43,28 +49,31 @@ type Config struct {
 	HelpAboutTitle     string
 	HelpAboutLines     []string
 	// UI text customization
-	KeyHeader                  string                 // Table header for key column (default: "KEY")
-	ValueHeader                string                 // Table header for value column (default: "VALUE")
-	InputPromptUnfocused       string                 // Input prompt when unfocused (default: "$ ")
-	InputPromptFocused         string                 // Input prompt when focused (default: "❯ ")
-	InputPlaceholder           string                 // Input placeholder text
-	ExprModeEntryHelp          string                 // Help text shown when entering expression mode (default: "Tab: complete | Type: show help | Enter: evaluate")
-	FunctionHelpOverrides      map[string]string      // Custom help text for specific functions (e.g., {"filter": "Custom help for filter"})
-	HelpNavigationDescriptions map[string]string      // Custom help navigation descriptions (keys: "navigate_up_down", "navigate_back_forward", "go_to_key", "cycle_suggestions", "keys_cel_functions", "array_indices", "quit")
-	AllowDecode                *bool                  // Whether Enter/Right can decode serialized scalars (default: true)
-	AutoDecode                 string                 // Auto-decode mode: "" (manual only), "lazy" (on navigate), "eager" (at load)
-	DisplaySchema              *DisplaySchema         // Optional display schema for rich TUI rendering (list/detail/status/diff/graph/form views)
-	SummaryFooter              string                 // Optional summary line shown in the TUI status/footer area (overrides DisplaySchema.SummaryFooter)
-	ColumnHints                map[string]ColumnHint  // Optional per-property display and semantic format hints
-	KeyMode                    string                 // Keybinding mode: "vim" (default), "emacs", or "function"
-	SplitPreview               string                 // Master-detail split preview mode: "auto" (default), "always", or "off"
-	SplitRatio                 float64                // Left pane width fraction for split preview (0.2..0.8, default: 0.4)
-	Done                       <-chan StatusResult    // Optional channel for async completion in status view mode
-	Updates                    <-chan any             // Optional channel for streaming live root data snapshots
-	OnStatusInput              StatusInputSubmitFunc  // Optional callback invoked when text is submitted from StatusDisplayConfig.Input
-	OnFormSubmit               FormSubmitFunc         // Optional callback invoked when an x-kvx-form is submitted
-	OnFormPreview              FormPreviewFunc        // Optional callback invoked to preview/dry-run current x-kvx-form values
-	OpenURL                    func(url string) error // Optional custom URL opener for status "open-url" actions (falls back to ui.OpenURL when nil)
+	KeyHeader                  string                          // Table header for key column (default: "KEY")
+	ValueHeader                string                          // Table header for value column (default: "VALUE")
+	InputPromptUnfocused       string                          // Input prompt when unfocused (default: "$ ")
+	InputPromptFocused         string                          // Input prompt when focused (default: "❯ ")
+	InputPlaceholder           string                          // Input placeholder text
+	ExprModeEntryHelp          string                          // Help text shown when entering expression mode (default: "Tab: complete | Type: show help | Enter: evaluate")
+	FunctionHelpOverrides      map[string]string               // Custom help text for specific functions (e.g., {"filter": "Custom help for filter"})
+	FunctionExamples           map[string]FunctionExampleValue // Optional CEL function examples shown in help and palette
+	HelpNavigationDescriptions map[string]string               // Custom help navigation descriptions (keys: "navigate_up_down", "navigate_back_forward", "go_to_key", "cycle_suggestions", "keys_cel_functions", "array_indices", "quit")
+	AllowDecode                *bool                           // Whether Enter/Right can decode serialized scalars (default: true)
+	AutoDecode                 string                          // Auto-decode mode: "" (manual only), "lazy" (on navigate), "eager" (at load)
+	KeyColWidth                int                             // Optional configured/capped KEY column width (<=0 uses default)
+	Performance                *PerformanceConfig              // Optional performance tuning (debounce, search result limit, virtual scrolling)
+	DisplaySchema              *DisplaySchema                  // Optional display schema for rich TUI rendering (list/detail/status/diff/graph/form views)
+	SummaryFooter              string                          // Optional summary line shown in the TUI status/footer area (overrides DisplaySchema.SummaryFooter)
+	ColumnHints                map[string]ColumnHint           // Optional per-property display and semantic format hints
+	KeyMode                    string                          // Keybinding mode: "vim" (default), "emacs", or "function"
+	SplitPreview               string                          // Master-detail split preview mode: "auto" (default), "always", or "off"
+	SplitRatio                 float64                         // Left pane width fraction for split preview (0.2..0.8, default: 0.4)
+	Done                       <-chan StatusResult             // Optional channel for async completion in status view mode
+	Updates                    <-chan any                      // Optional channel for streaming live root data snapshots
+	OnStatusInput              StatusInputSubmitFunc           // Optional callback invoked when text is submitted from StatusDisplayConfig.Input
+	OnFormSubmit               FormSubmitFunc                  // Optional callback invoked when an x-kvx-form is submitted
+	OnFormPreview              FormPreviewFunc                 // Optional callback invoked to preview/dry-run current x-kvx-form values
+	OpenURL                    func(url string) error          // Optional custom URL opener for status "open-url" actions (falls back to ui.OpenURL when nil)
 }
 
 // DefaultConfig returns a baseline TUI config with the same defaults as the CLI.
