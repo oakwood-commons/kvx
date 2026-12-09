@@ -1227,26 +1227,30 @@ func extractJSONSchemaProperty(
 				localOnly[k] = v
 			}
 		}
-		localChildren, lCyc, lTrunc := extractChildrenFromSchemaNode(localOnly, path, dataPath, depth+1, ctx)
+		var refProps map[string]any
+		var refReq []string
+		if refResolved {
+			refProps, refReq, _, _, _ = mergeObjectPropertiesAndRequired(resolved, targetDataPath, ctx)
+		}
+		localProps, localReq, _, _, _ := mergeObjectPropertiesAndRequired(localOnly, dataPath, ctx)
+		localChildren, lCyc, lTrunc := extractChildrenFromSchemaNodeWithRequired(localOnly, path, dataPath, depth+1, refReq, ctx)
 		childCycle = lCyc
 		childTrunc = lTrunc
 		children = localChildren
 		if refResolved {
-			refChildren, rCyc, rTrunc := extractChildrenFromSchemaNode(resolved, path, targetDataPath, depth+1, ctx)
+			// Apply sibling required constraints (direct or via local combinators)
+			// only to direct object properties of the referenced schema, never to
+			// flattened items or additionalProperties children.
+			refChildren, rCyc, rTrunc := extractChildrenFromSchemaNodeWithRequired(resolved, path, targetDataPath, depth+1, localReq, ctx)
 			childCycle = childCycle || rCyc
 			childTrunc = childTrunc || rTrunc
-			children = mergeSchemaDocFieldLists(children, refChildren)
-			// Re-apply sibling required constraints (direct or via local allOf) to referenced children.
-			if _, localReq, _, _, _ := mergeObjectPropertiesAndRequired(localOnly, dataPath, ctx); len(localReq) > 0 {
-				reqSet := make(map[string]bool, len(localReq))
-				for _, r := range localReq {
-					reqSet[r] = true
-				}
-				for i := range children {
-					if reqSet[children[i].Name] {
-						children[i].Required = true
-					}
-				}
+			// Prefer direct object properties over flattened items/additionalProperties
+			// children on name collisions so direct required flags and dataPaths survive.
+			sameLevel := (len(localProps) > 0) == (len(refProps) > 0)
+			if len(localProps) == 0 && len(refProps) > 0 {
+				children = mergeSchemaDocFieldLists(refChildren, children, sameLevel)
+			} else {
+				children = mergeSchemaDocFieldLists(children, refChildren, sameLevel)
 			}
 		}
 	default:
@@ -1271,6 +1275,10 @@ func extractJSONSchemaProperty(
 }
 
 func extractChildrenFromSchemaNode(node map[string]any, path, dataPath string, nextDepth int, ctx *schemaExtractContext) (children []SchemaDocField, recursive bool, truncated bool) {
+	return extractChildrenFromSchemaNodeWithRequired(node, path, dataPath, nextDepth, nil, ctx)
+}
+
+func extractChildrenFromSchemaNodeWithRequired(node map[string]any, path, dataPath string, nextDepth int, extraRequired []string, ctx *schemaExtractContext) (children []SchemaDocField, recursive bool, truncated bool) {
 	resolved, refKey, isCycle := resolveSchemaNode(node, ctx)
 	if isCycle {
 		return nil, true, false
@@ -1285,6 +1293,9 @@ func extractChildrenFromSchemaNode(node map[string]any, path, dataPath string, n
 	if len(props) > 0 {
 		if nextDepth > ctx.maxDepth {
 			return nil, false, true
+		}
+		if len(extraRequired) > 0 {
+			reqList = append(reqList, extraRequired...)
 		}
 		return extractPropertyMapWithSources(props, reqList, path, joinDetailRelPath(nodeDataPath, "properties"), propPaths, propRaws, propSources, nextDepth, nil, ctx), false, false
 	}
@@ -1356,7 +1367,7 @@ func applySchemaFieldDataPaths(fields []SchemaDocField, prefix string, sourcePat
 	}
 }
 
-func mergeSchemaDocFieldLists(base, extra []SchemaDocField) []SchemaDocField {
+func mergeSchemaDocFieldLists(base, extra []SchemaDocField, mergeCollisions bool) []SchemaDocField {
 	if len(extra) == 0 {
 		return base
 	}
@@ -1369,16 +1380,24 @@ func mergeSchemaDocFieldLists(base, extra []SchemaDocField) []SchemaDocField {
 	}
 	for _, ch := range extra {
 		if prevIdx, exists := idxByName[ch.Name]; exists {
-			if len(ch.Children) > 0 {
-				base[prevIdx].Children = mergeSchemaDocFieldLists(base[prevIdx].Children, ch.Children)
+			if mergeCollisions {
+				if len(ch.Children) > 0 {
+					base[prevIdx].Children = mergeSchemaDocFieldLists(base[prevIdx].Children, ch.Children, true)
+				}
+				base[prevIdx].Recursive = base[prevIdx].Recursive || ch.Recursive
+				base[prevIdx].Truncated = base[prevIdx].Truncated || ch.Truncated
 			}
-			base[prevIdx].Recursive = base[prevIdx].Recursive || ch.Recursive
-			base[prevIdx].Truncated = base[prevIdx].Truncated || ch.Truncated
 			continue
 		}
 		idxByName[ch.Name] = len(base)
 		base = append(base, ch)
 	}
+	sort.SliceStable(base, func(i, j int) bool {
+		if base[i].Required != base[j].Required {
+			return base[i].Required
+		}
+		return base[i].Name < base[j].Name
+	})
 	return base
 }
 

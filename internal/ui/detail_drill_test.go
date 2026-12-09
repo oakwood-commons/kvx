@@ -1197,36 +1197,259 @@ func TestDetailView_SchemaTargets_DistinguishesDottedKeyFromNestedPathInMergedBr
 }
 
 func TestSchemaDocRefSiblingRequiredPreserved(t *testing.T) {
-	schema := map[string]any{
-		"type": "object",
-		"$defs": map[string]any{
-			"Base": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"name": map[string]any{"type": "string"},
-					"note": map[string]any{"type": "string"},
+	t.Run("object ref applies direct and local allOf sibling required and preserves dataPath", func(t *testing.T) {
+		schema := map[string]any{
+			"type": "object",
+			"$defs": map[string]any{
+				"Base": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name":  map[string]any{"type": "string"},
+						"title": map[string]any{"type": "string"},
+						"note":  map[string]any{"type": "string"},
+					},
 				},
 			},
-		},
-		"properties": map[string]any{
-			"item": map[string]any{
-				"$ref":     "#/$defs/Base",
-				"required": []any{"name"},
+			"properties": map[string]any{
+				"item": map[string]any{
+					"$ref":     "#/$defs/Base",
+					"required": []any{"name"},
+					"allOf": []any{
+						map[string]any{
+							"required": []any{"title"},
+						},
+					},
+				},
 			},
-		},
-	}
+		}
 
-	fields := ExtractSchemaDocFields(schema, 4, nil)
-	require.Len(t, fields, 1)
-	item := fields[0]
-	assert.Equal(t, "item", item.Name)
-	require.Len(t, item.Children, 2)
+		fields := ExtractSchemaDocFields(schema, 4, nil)
+		require.Len(t, fields, 1)
+		item := fields[0]
+		assert.Equal(t, "item", item.Name)
+		require.Len(t, item.Children, 3)
 
-	byName := make(map[string]SchemaDocField, len(item.Children))
-	for _, c := range item.Children {
-		byName[c.Name] = c
-	}
-	assert.True(t, byName["name"].Required, "sibling required constraint must mark referenced child required")
-	assert.False(t, byName["note"].Required)
-	assert.Equal(t, `["$defs"].Base.properties.name`, byName["name"].dataPath)
+		byName := make(map[string]SchemaDocField, len(item.Children))
+		for _, c := range item.Children {
+			byName[c.Name] = c
+		}
+		assert.True(t, byName["name"].Required, "direct sibling required constraint must mark referenced object property required")
+		assert.True(t, byName["title"].Required, "local allOf required constraint must mark referenced object property required")
+		assert.False(t, byName["note"].Required)
+		assert.Equal(t, `["$defs"].Base.properties.name`, byName["name"].dataPath)
+		assert.Equal(t, `["$defs"].Base.properties.title`, byName["title"].dataPath)
+		assert.Equal(t, `["$defs"].Base.properties.note`, byName["note"].dataPath)
+	})
+
+	t.Run("map ref does not apply sibling required to flattened additionalProperties fields", func(t *testing.T) {
+		schema := map[string]any{
+			"type": "object",
+			"$defs": map[string]any{
+				"EntryMap": map[string]any{
+					"type": "object",
+					"additionalProperties": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name":  map[string]any{"type": "string"},
+							"value": map[string]any{"type": "string"},
+						},
+					},
+				},
+			},
+			"properties": map[string]any{
+				"entries": map[string]any{
+					"$ref":     "#/$defs/EntryMap",
+					"required": []any{"name"},
+					"allOf": []any{
+						map[string]any{
+							"required": []any{"value"},
+						},
+					},
+				},
+			},
+		}
+
+		fields := ExtractSchemaDocFields(schema, 4, nil)
+		require.Len(t, fields, 1)
+		entries := fields[0]
+		assert.Equal(t, "entries", entries.Name)
+		require.Len(t, entries.Children, 2)
+
+		byName := make(map[string]SchemaDocField, len(entries.Children))
+		for _, c := range entries.Children {
+			byName[c.Name] = c
+		}
+		assert.False(t, byName["name"].Required, "sibling required on map ref must not mark nested additionalProperties field required")
+		assert.False(t, byName["value"].Required, "local allOf required on map ref must not mark nested additionalProperties field required")
+		assert.Equal(t, `["$defs"].EntryMap.additionalProperties.properties.name`, byName["name"].dataPath)
+	})
+
+	t.Run("array ref does not apply sibling required to flattened items fields", func(t *testing.T) {
+		schema := map[string]any{
+			"type": "object",
+			"$defs": map[string]any{
+				"EntryList": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name":  map[string]any{"type": "string"},
+							"value": map[string]any{"type": "string"},
+						},
+					},
+				},
+			},
+			"properties": map[string]any{
+				"entries": map[string]any{
+					"$ref":     "#/$defs/EntryList",
+					"required": []any{"name"},
+					"allOf": []any{
+						map[string]any{
+							"required": []any{"value"},
+						},
+					},
+				},
+			},
+		}
+
+		fields := ExtractSchemaDocFields(schema, 4, nil)
+		require.Len(t, fields, 1)
+		entries := fields[0]
+		assert.Equal(t, "entries", entries.Name)
+		require.Len(t, entries.Children, 2)
+
+		byName := make(map[string]SchemaDocField, len(entries.Children))
+		for _, c := range entries.Children {
+			byName[c.Name] = c
+		}
+		assert.False(t, byName["name"].Required, "sibling required on array ref must not mark nested items field required")
+		assert.False(t, byName["value"].Required, "local allOf required on array ref must not mark nested items field required")
+		assert.Equal(t, `["$defs"].EntryList.items.properties.name`, byName["name"].dataPath)
+	})
+
+	t.Run("sibling properties merge preserves ref required, local required, ordering, and dataPaths", func(t *testing.T) {
+		schema := map[string]any{
+			"type": "object",
+			"$defs": map[string]any{
+				"Base": map[string]any{
+					"type":     "object",
+					"required": []any{"kind"},
+					"properties": map[string]any{
+						"alpha": map[string]any{"type": "string"},
+						"kind":  map[string]any{"type": "string"},
+					},
+				},
+			},
+			"properties": map[string]any{
+				"item": map[string]any{
+					"$ref":     "#/$defs/Base",
+					"required": []any{"alpha"},
+					"properties": map[string]any{
+						"kind":  map[string]any{"type": "string", "description": "refined locally"},
+						"zebra": map[string]any{"type": "string"},
+					},
+				},
+			},
+		}
+
+		fields := ExtractSchemaDocFields(schema, 4, nil)
+		require.Len(t, fields, 1)
+		item := fields[0]
+		require.Len(t, item.Children, 3)
+
+		assert.Equal(t, []string{"alpha", "kind", "zebra"}, []string{
+			item.Children[0].Name,
+			item.Children[1].Name,
+			item.Children[2].Name,
+		})
+		assert.True(t, item.Children[0].Required)
+		assert.Equal(t, `["$defs"].Base.properties.alpha`, item.Children[0].dataPath)
+		assert.True(t, item.Children[1].Required, "ref required must apply to locally refined sibling property")
+		assert.Equal(t, "properties.item.properties.kind", item.Children[1].dataPath)
+		assert.False(t, item.Children[2].Required)
+		assert.Equal(t, "properties.item.properties.zebra", item.Children[2].dataPath)
+	})
+
+	t.Run("nullable combinator ref wrapping array items does not leak sibling required", func(t *testing.T) {
+		schema := map[string]any{
+			"type": "object",
+			"$defs": map[string]any{
+				"NullableEntryList": map[string]any{
+					"anyOf": []any{
+						map[string]any{"type": "null"},
+						map[string]any{
+							"type": "array",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"name": map[string]any{"type": "string"},
+								},
+							},
+						},
+					},
+				},
+			},
+			"properties": map[string]any{
+				"entries": map[string]any{
+					"$ref":     "#/$defs/NullableEntryList",
+					"required": []any{"name"},
+				},
+			},
+		}
+
+		fields := ExtractSchemaDocFields(schema, 4, nil)
+		require.Len(t, fields, 1)
+		entries := fields[0]
+		require.Len(t, entries.Children, 1)
+		assert.Equal(t, "name", entries.Children[0].Name)
+		assert.False(t, entries.Children[0].Required)
+		assert.Equal(t, `["$defs"].NullableEntryList.anyOf[1].items.properties.name`, entries.Children[0].dataPath)
+	})
+
+	t.Run("referenced object property wins over colliding sibling additionalProperties field", func(t *testing.T) {
+		schema := map[string]any{
+			"type": "object",
+			"$defs": map[string]any{
+				"Base": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"name": map[string]any{"type": "string"},
+					},
+				},
+			},
+			"properties": map[string]any{
+				"item": map[string]any{
+					"$ref":     "#/$defs/Base",
+					"required": []any{"name"},
+					"additionalProperties": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"name": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"nested": map[string]any{"type": "string"},
+								},
+							},
+							"extra": map[string]any{"type": "string"},
+						},
+					},
+				},
+			},
+		}
+
+		fields := ExtractSchemaDocFields(schema, 4, nil)
+		require.Len(t, fields, 1)
+		item := fields[0]
+		require.Len(t, item.Children, 2)
+
+		assert.Equal(t, "name", item.Children[0].Name)
+		assert.Equal(t, "string", item.Children[0].Type)
+		assert.True(t, item.Children[0].Required, "direct referenced property must keep sibling required flag")
+		assert.Equal(t, `["$defs"].Base.properties.name`, item.Children[0].dataPath)
+		assert.Empty(t, item.Children[0].Children, "colliding flattened additionalProperties child must not graft nested children onto direct property")
+
+		assert.Equal(t, "extra", item.Children[1].Name)
+		assert.False(t, item.Children[1].Required)
+		assert.Equal(t, "properties.item.additionalProperties.properties.extra", item.Children[1].dataPath)
+	})
 }
