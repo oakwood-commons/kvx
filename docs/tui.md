@@ -9,7 +9,7 @@ Fast lookup reference for `kvx` interactive panels, keymaps, CLI flags, scripted
 
 ## Launch & Sizing
 
-- **Interactive TUI**: `kvx <file> -i` (or pipe `stdin`: `cat data.json | kvx -i`).
+- **Interactive TUI**: `kvx <file> -i` (or pipe `stdin`: `cat data.json | kvx -i`). Add `--watch <duration>` (minimum `50ms`, e.g. `kvx state.json -i --watch 2s`) to poll a regular file and stream live updates into the running TUI.
 - **One-shot TUI frame**: `kvx <file> --snapshot` renders the exact TUI layout once and exits. Combine with `--press "<keys>"` for deterministic UI automation.
 - **Dimensions**: `--width N` and `--height N` override auto-detected terminal dimensions across TUI, `--snapshot`, and bordered CLI tables.
 - **Schema views**: `--schema <file.json>` enables standard JSON Schema column hints plus `x-kvx-list`, `x-kvx-detail` (including `layout: "schema"` property trees), `x-kvx-graph`, `x-kvx-plan`, `x-kvx-status`, and `x-kvx-form` views (standalone forms run directly via `kvx --schema <form.json> -i` without an input file).
@@ -21,7 +21,7 @@ Fast lookup reference for `kvx` interactive panels, keymaps, CLI flags, scripted
 - **Input panel**: Single-line bordered input (`Expression` or `Search`), shown only while active.
 - **Info / Status row**: Displays copy confirmations, `decoded` badges, CEL completion hints, and evaluation errors.
 - **Footer**: Context-aware shortcut bar at the bottom of the screen.
-- **Help modal**: Toggled via `?` (Vim) or `F1` (Emacs/Function).
+- **Help modal**: Toggled open and closed via `?` or `F1` (Vim) or `F1` (Emacs/Function); `Esc` (and `Ctrl+G` in Emacs) also closes it.
 
 ## Keybinding Reference (`vim`, `emacs`, `function`)
 
@@ -33,13 +33,13 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | Drill into child / open or decode scalar | `l`, `Enter`, `Right` | `Ctrl+F`, `Enter`, `Right` | `Enter`, `Right` |
 | Ascend to parent | `h`, `Left` | `Ctrl+B`, `Left` | `Left` |
 | Top / bottom row | `gg` / `G`, `Home` / `End` | `Alt+<` / `Alt+>`, `Home` / `End` | `Home` / `End` |
-| Scroll scalar / focused split pane | `j` / `k`, `PgUp` / `PgDn`, `g` / `G` | `Ctrl+N` / `Ctrl+P`, `PgUp` / `PgDn`, `Alt+<` / `Alt+>` | `Up` / `Down`, `PgUp` / `PgDn`, `Home` / `End` |
-| Toggle help modal | `?`, `F1` | `F1` | `F1` |
+| Scroll scalar / focused split pane | `j` / `k`, `PgUp` / `PgDn`, `Ctrl+d` / `Ctrl+u`, `g` / `G` | `Ctrl+N` / `Ctrl+P`, `PgUp` / `PgDn`, `Alt+<` / `Alt+>` | `Up` / `Down`, `PgUp` / `PgDn`, `Home` / `End` |
+| Toggle help modal (open/close) | `?`, `F1` | `F1` | `F1` |
 | Toggle schema view vs raw table | `v` | `Alt+v` | `F2` |
 | Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
 | Switch left/right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
-| Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` | `F3` |
-| Filter current map, array, or schema view | `f` | `Ctrl+L` | `F4` |
+| Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` (`Ctrl+R` prev) | `F3` |
+| Substring filter (map, array, schema) | `f` | `Ctrl+L` | `F4` |
 | Fold / expand schema subtrees | `Space` *(in schema detail)* | `Space` *(in schema detail)* | `Space` *(in schema detail)* |
 | Copy current path or expression | `y` | `Alt+w` | `F5` |
 | Copy current value (raw or JSON) | `Y` | `Alt+W` | *(unbound; set via `ui.menu.copy_value`)* |
@@ -51,13 +51,17 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 
 ## Modes & Workflows
 
-### Prefix Filter (Type-Ahead)
-- When the input bar is hidden in table view, typing letters, digits, or spaces filters current rows by key prefix (case-insensitive).
-- `Backspace` edits; `Esc` clears; drilling or ascending resets the filter automatically.
+### Substring Filter (`f`) & Type-Ahead Filtering
+- Press `f` (`Ctrl+L` in Emacs, `F4` in Function) to filter the current map (by key), array (by display key or value while preserving original indices), or schema view in real time using case-insensitive **substring** matching; `Backspace` edits, `Esc` (`Ctrl+G` in Emacs) clears, and drilling or ascending resets the filter automatically.
+- When the input bar is hidden in table view, typing printable characters filters rows directly by key prefix (case-insensitive) without entering `f` mode.
 
 ### Deep Search (`/`)
 - Keeps the current table visible while you type, then searches nested keys and values recursively from the current node when you press `Enter`.
-- Results display each match's key/relative path in `KEY`. Use `Up` / `Down` or `n` / `N` to move through matches; `Right` drills into a result while preserving search context so `n` / `N` jump directly between matches; `Left` backs up to the search results; `Esc` restores the prior node.
+- Results display each match's key/relative path in `KEY`. Use `Up` / `Down` or `n` / `N` (`Ctrl+R` in Emacs) to move through matches; `Right` drills into a result while preserving search context so `n` / `N` jump directly between matches; `Enter` jumps into the matched node and closes search; `Left` backs up to the search results; `Esc` (`Ctrl+G` in Emacs) restores the prior node.
+
+### Quit (`q`) vs Print-and-Exit (`p`)
+- `q` (`Ctrl+Q` in Emacs, `F10` in Function, or `Ctrl+C`) exits silently with zero stdout output.
+- `p` (`Alt+p` in Emacs, `F11` in Function) prints the current view (including the actively filtered map or array collection when a filter is active outside search/expression mode) to stdout and exits cleanly.
 
 ### CEL Expression Mode (`:`) & Function Palette (`Ctrl+Space`)
 - Prefills the current `_`-rooted path (`dotted.path` shorthand also works interactively).

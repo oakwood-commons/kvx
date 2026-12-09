@@ -5,7 +5,7 @@ weight: 20
 
 # Using kvx as a Library
 
-Embed `kvx` in your Go CLI or service using two public packages: `pkg/core` for headless loading, CEL evaluation, and per-item filtering, and `pkg/tui` for bordered tables, multi-format rendering, schema-driven views, and the interactive Bubble Tea v2 TUI.
+Embed `kvx` in your Go CLI or service using `pkg/core` for headless loading, CEL evaluation, and per-item filtering, `pkg/diff` for structural diffs, and `pkg/tui` for bordered tables, multi-format rendering, schema-driven views, inline prompts, live streaming views, and the interactive Bubble Tea v2 TUI. For an end-to-end embedder guide, see the [Building a Go CLI with kvx](/docs/tutorials/cli-ux-walkthrough/) tutorial.
 
 ## Install
 
@@ -229,7 +229,7 @@ output := tui.Render(root, tui.FormatAuto, tui.TableOptions{
 ```
 
 Supported `OutputFormat` constants:
-`tui.FormatAuto` (phased DAG when `x-kvx-graph` matches; card for single objects with an `x-kvx-detail` schema; otherwise table when readable, falling back to list), `tui.FormatTable`, `tui.FormatCard` (bordered by default; pass `Borderless: true` on `TableOptions` to omit the outer card border), `tui.FormatGraph` (phased terminal DAG with `LR`/`TD` width adaptation and zero-schema `dependsOn` auto-detection), `tui.FormatList`, `tui.FormatTree`, `tui.FormatMermaid`, `tui.FormatYAML`, `tui.FormatJSON`, `tui.FormatTOML`, and `tui.FormatCSV`. Dedicated helpers `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, and `tui.RenderMermaid` are also available when passing format-specific options (`GraphOptions`, `ListOptions`, `TreeOptions`, `MermaidOptions`).
+`tui.FormatAuto` (phased execution plan when `x-kvx-plan` matches; phased DAG when `x-kvx-graph` matches; card for single objects with an `x-kvx-detail` schema; tree for nested maps; bare plain text for scalars and scalar slices; otherwise table when readable, falling back to list), `tui.FormatTable`, `tui.FormatCard` (bordered by default; pass `Borderless: true` on `TableOptions` to omit the outer card border), `tui.FormatGraph` (phased terminal DAG with `LR`/`TD` width adaptation and zero-schema `dependsOn` auto-detection), `tui.FormatPlan` (phased dry-run / `WhatIf` execution plan), `tui.FormatList`, `tui.FormatTree`, `tui.FormatMermaid`, `tui.FormatYAML`, `tui.FormatJSON`, `tui.FormatTOML`, and `tui.FormatCSV`. Dedicated helpers `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderPlan`, `tui.RenderSchemaDoc`, `tui.RenderList`, `tui.RenderTree`, and `tui.RenderMermaid` are also available when passing format-specific options (`GraphOptions`, `PlanOptions`, `SchemaDocOptions`, `ListOptions`, `TreeOptions`, `MermaidOptions`). `TableOptions` also supports `GroupByField`, `SummaryFooter`, `OmitEmpty`, `HeaderCase`, `SelectColumns`, and `RequiredColumns`.
 
 ---
 
@@ -388,14 +388,14 @@ choice, err := tui.SelectOne(
 )
 ```
 
-Additional `PromptOption` helpers include `tui.WithPromptTheme(theme)` / `tui.WithPromptThemeName(name)` (per-call `tui.Theme` overrides without mutating global theme state), `tui.WithPromptMaxVisible(n)`, `tui.WithPromptKeyMode(mode)`, `tui.WithPromptWidth(cols)`, `tui.WithPromptHeight(rows)`, `tui.WithPromptMask(rune)`, and `tui.WithPromptConfirmLabel(label)`. On every prompt exit (submission, `Esc`/`Ctrl+C`, or `ctx` cancellation), `tui.WithPromptIO` interrupts and drains active blocking reads before returning — non-destructively via Unix `epoll`/`kqueue` (`*os.File` pipes/sockets), `Cancel() bool`, or `SetReadDeadline(time.Now())`, and by closing single-prompt `*io.PipeReader` inputs (`Close()` on completion or `CloseWithError(tui.ErrCancelled)` on cancellation). Calling `tui.SelectOne` with zero options returns `tui.ErrEmptyOptions`.
+Additional `PromptOption` helpers include `tui.WithPromptTheme(theme)` / `tui.WithPromptThemeName(name)` (per-call `tui.Theme` overrides without mutating global theme state), `tui.WithPromptMaxVisible(n)`, `tui.WithPromptKeyMode(mode)`, `tui.WithPromptWidth(cols)`, `tui.WithPromptHeight(rows)`, `tui.WithPromptMask(rune)`, and `tui.WithPromptConfirmLabel(label)`. On every prompt exit (submission, `Esc`/`Ctrl+C`, or `ctx` cancellation), `tui.WithPromptIO` interrupts and drains active blocking reads before returning -- non-destructively via Unix `epoll`/`kqueue` (`*os.File` pipes/sockets), `Cancel() bool`, or `SetReadDeadline(time.Now())`, and by closing single-prompt `*io.PipeReader` inputs (`Close()` on completion or `CloseWithError(tui.ErrCancelled)` on cancellation). Calling `tui.SelectOne` with zero options returns `tui.ErrEmptyOptions`.
 
 ### Status Glyphs, Empty States, and Non-Interactive Guard
 
 Standardize single-cell Unicode status indicators (with pure-ASCII `NoColor` fallbacks) and empty-collection messages across human-readable CLI outputs:
 
 ```go
-// Single-cell Unicode glyphs (✓, ✗, !, ○, i) or pure-ASCII NoColor labels ([ok], [fail], [warn], [skip], [info]).
+// Single-cell Unicode glyphs (StatusOK/Fail/Warn/Skip/Info) or pure-ASCII NoColor labels ([ok], [fail], [warn], [skip], [info]).
 glyph := tui.StatusGlyph(tui.StatusOK, noColor)
 
 // Theme-aware, NoColor-safe empty state for human table/list output (keep [] in JSON/YAML).
@@ -462,13 +462,15 @@ _ = tui.Run(root, cfg)
 
 ## Concurrency Guarantees
 
-- `tui.RenderTable`, `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, `tui.RenderEmptyState`, `tui.StatusGlyph`, inline prompts (`tui.Confirm`, `tui.PromptText`, `tui.PromptSecret`, `tui.SelectOne` with per-call `WithPromptTheme` / `WithPromptThemeName` / `WithPromptNoColor`), and `core.Engine` methods (`Evaluate`, `Rows`, `RenderTable`, `FilterWhere`, `EvaluateWhere`) are safe to call concurrently across goroutines with distinct per-call options (`TableOptions.MaxValueLines`, `ColumnHints`, `ColumnOrder`).
+- `tui.RenderTable`, `tui.RenderCard`, `tui.RenderGraph`, `tui.RenderPlan`, `tui.RenderSchemaDoc`, `tui.RenderList`, `tui.RenderTree`, `tui.RenderMermaid`, `tui.RenderEmptyState`, `tui.StatusGlyph`, inline prompts (`tui.Confirm`, `tui.PromptText`, `tui.PromptSecret`, `tui.SelectOne` with per-call `WithPromptTheme` / `WithPromptThemeName` / `WithPromptNoColor`), and `core.Engine` methods (`Evaluate`, `Rows`, `RenderTable`, `FilterWhere`, `EvaluateWhere`) are safe to call concurrently across goroutines with distinct per-call options (`TableOptions.MaxValueLines`, `ColumnHints`, `ColumnOrder`).
 - Package-level setters (`tui.SetMaxValueLines`, `navigator.SetSortOrder`, `tui.SetExpressionProvider`) mutate process-wide defaults; prefer per-call `TableOptions` or per-run `tui.Config` fields when rendering concurrently.
 
 ## Runnable Examples in This Repository
 
 | Example | Description | Command |
 |---------|-------------|---------|
+| [`examples/prompts`](../examples/prompts) | Inline non-alt-screen prompts (`SelectOne`, `PromptText`, `PromptSecret`, `Confirm`), `StatusGlyph`, and `RenderEmptyState` | `go run ./examples/prompts -demo -no-color` |
+| [`examples/live`](../examples/live) | Live streaming TUI via `LivePublisher` + `RunLive`, early-exit `ErrCancelled`, and `ErrNonInteractive` fallback | `go run ./examples/live -snapshot` |
 | [`examples/display_schema`](../examples/display_schema) | JSON Schema `x-kvx-list` Card-List and `x-kvx-detail` Sectioned Detail explorer | `go run ./examples/display_schema` |
 | [`examples/dag_graph`](../examples/dag_graph) | Phased DAG graph view (`x-kvx-graph` / `FormatGraph`) and live streaming `Config.Updates` | `go run ./examples/dag_graph -static` |
 | [`examples/schema_hints`](../examples/schema_hints) | JSON Schema and programmatic `ColumnHint` table customization | `go run ./examples/schema_hints` |
@@ -507,9 +509,9 @@ _ = tui.Run(root, cfg)
 | `tui.RenderEmptyState(title, hint, opts...)` | Theme-aware, `NoColor`-safe empty-state renderer with optional `WithEmptyStateStatus`, `WithEmptyStateTheme`/`ThemeName`, and `WithEmptyStateWidth` wrapping |
 | `tui.Confirm` / `PromptText` / `PromptSecret` / `SelectOne` | Lightweight inline non-alt-screen prompts (`[y/N]`, validated text, masked secret with char counter & confirm pass, bounded single-select picker with optional filter, `WithPromptIO` test support, `ErrCancelled`, `ErrNonInteractive`, `ErrEmptyOptions`) |
 | `tui.RenderSnapshot(root, cfg)` | Render a single TUI frame (supports `cfg.StartKeys`, `cfg.DisplaySchema`, `cfg.AutoDecode`; never blocks on `cfg.Updates`) |
-| `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatCard`, `FormatGraph`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |
-| `tui.RenderCard(node, opts)` | Render an unclipped, width-wrapped `x-kvx-detail` card with a rounded border by default (set `opts.Borderless = true` to omit the border; supports `inline`, `paragraph`, `tags`, `code`, and `table` sections plus optional `FooterHint`) |
-| `tui.RenderTable` / `RenderGraph` / `RenderList` / `RenderTree` / `RenderMermaid` | Format-specific static renderers (`RenderTable` supports sparse `omitempty` object arrays and semantic `ColumnHints`; `RenderGraph` renders deterministic `LR`/`TD` DAG phases) |
+| `tui.Render(node, format, opts)` | Render using `FormatAuto`, `FormatTable`, `FormatCard`, `FormatGraph`, `FormatPlan`, `FormatList`, `FormatTree`, `FormatMermaid`, `FormatYAML`, `FormatJSON`, `FormatTOML`, or `FormatCSV` |
+| `tui.RenderCard(node, opts)` | Render an unclipped, width-wrapped `x-kvx-detail` card with a rounded border by default (set `opts.Borderless = true` to omit the border; supports `inline`, `paragraph`, `tags`, `code`, `table`, and `schema` sections plus optional `FooterHint`) |
+| `tui.RenderTable` / `RenderGraph` / `RenderPlan` / `RenderSchemaDoc` / `RenderList` / `RenderTree` / `RenderMermaid` | Format-specific static renderers (`RenderTable` supports sparse `omitempty` object arrays, `GroupByField`, `SummaryFooter`, and semantic `ColumnHints`; `RenderGraph` renders deterministic `LR`/`TD` DAG phases; `RenderPlan` renders phased dry-run execution plans; `RenderSchemaDoc` renders recursive JSON Schema property trees) |
 | `tui.RenderSchemaView` / `RenderCardList` / `RenderDetailView` | Static schema-driven card-list and sectioned detail renderers (`x-kvx-detail` preserves paragraph newlines and expands typed slice tags into badges) |
 | `tui.MarshalTOML(node)` | Serialize maps or root slices/arrays to TOML (automatically wraps bare slices under `[[items]]`) |
 | `tui.ParseSchema(json)` / `ParseSchemaWithDisplay(json)` | Extract `ColumnHint` map (including `x-kvx-format`, `minimum`, `maximum`) and optional `DisplaySchema` (`x-kvx-*`) from JSON Schema |

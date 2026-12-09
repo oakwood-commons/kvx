@@ -32,7 +32,7 @@ The TUI adapts dynamically to terminal resizes without leaving blank rows below 
 - **Input panel**: Single-line bordered input bar titled `Expression` or `Search`. Hidden until `/` or `:` activates it.
 - **Status / Info row**: Single-line feedback row showing copy confirmations, `decoded` indicators, CEL type/function hints, or evaluation errors.
 - **Footer**: Persistent bottom shortcut bar listing context-aware keys for your active `--keymap`.
-- **Help modal**: Toggled with `?` (Vim) or `F1` (Emacs/Function).
+- **Help modal**: Toggled open and closed with `?` or `F1` (Vim) or `F1` (Emacs/Function); `Esc` (`Ctrl+G` in Emacs) also dismisses it.
 
 ## Keybindings Across Modes
 
@@ -44,12 +44,13 @@ The TUI adapts dynamically to terminal resizes without leaving blank rows below 
 | Drill in / open or decode scalar | `l`, `Enter`, or `Right` | `Ctrl+F`, `Enter`, or `Right` | `Enter` or `Right` |
 | Ascend to parent | `h` or `Left` | `Ctrl+B` or `Left` | `Left` |
 | Jump to top / bottom | `gg` / `G` (`Home` / `End`) | `Alt+<` / `Alt+>` (`Home` / `End`) | `Home` / `End` |
-| Toggle help overlay | `?` or `F1` | `F1` | `F1` |
+| Scroll scalar / focused split pane | `j` / `k`, `PgUp` / `PgDn`, `Ctrl+d` / `Ctrl+u`, `g` / `G` | `Ctrl+N` / `Ctrl+P`, `PgUp` / `PgDn`, `Alt+<` / `Alt+>` | `Up` / `Down`, `PgUp` / `PgDn`, `Home` / `End` |
+| Toggle help overlay (open/close) | `?` or `F1` | `F1` | `F1` |
 | Toggle schema view vs raw table | `v` | `Alt+v` | `F2` |
 | Toggle master-detail split preview | `s` | `Alt+s` | `F7` |
 | Switch left/right split pane focus | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` | `Tab` / `Shift+Tab` |
-| Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` | `F3` |
-| Filter current map or array | `f` | `Ctrl+L` | `F4` |
+| Deep search (`keys` + `values`) | `/` (`n` / `N` next/prev) | `Ctrl+S` (`Ctrl+R` prev) | `F3` |
+| Substring filter (map, array, schema) | `f` | `Ctrl+L` | `F4` |
 | Copy current path or expression | `y` | `Alt+w` | `F5` |
 | Copy current value (scalar or JSON) | `Y` | `Alt+W` | *(unbound; set via `ui.menu.copy_value`)* |
 | Open CEL Expression mode | `:` | `Alt+x` | `F6` |
@@ -68,13 +69,13 @@ The TUI adapts dynamically to terminal resizes without leaving blank rows below 
   - **Maps and arrays** copy as pretty-printed, 2-space indented JSON (`Copied value (JSON, 148 bytes)`), ready to paste into an editor, fixture, or HTTP request.
   - **Evaluating & copying CEL results**: Press `Enter` inside `:` Expression mode to evaluate a navigable result, press `Esc` to focus the result table, and press `Y` (`Alt+W`) to copy it (or bind `ui.menu.copy_value.keys.function`, such as `f7`, to copy evaluated expression values directly while focused).
 
-## Type-Ahead Row Filtering
+## Substring Filtering (`f`) & Type-Ahead Row Filtering
 
-When the input bar is closed in table view, typing printable characters (`a` through `z`, digits, or spaces) immediately filters the current node's rows by key prefix (case-insensitive):
+Press `f` (`Ctrl+L` in Emacs, `F4` in Function) to filter the current map (by key), array (by display key or value while preserving original `[i]` indices), or schema view in real time using case-insensitive **substring** matching:
 
-- Press `Backspace` to edit the prefix filter.
-- Press `Esc` to clear the filter.
-- Drilling into a child node or ascending to a parent automatically resets the prefix filter.
+- Press `Backspace` to edit the filter query and `Esc` (`Ctrl+G` in Emacs) to clear it.
+- Drilling into a child node or ascending to a parent automatically resets the filter.
+- When the input bar is closed in table view, typing printable characters (`a` through `z`, digits, or spaces) directly filters the current node's rows by key prefix (case-insensitive) without entering `f` mode.
 
 ## Deep Search (`/`)
 
@@ -87,7 +88,7 @@ Press `/` to search recursively across all nested keys and scalar values from th
 
 ## Inspecting Long Scalars & Decoding Serialized Strings (`Enter`)
 
-Press `Enter` (or `l` / `Right`) on any string row to open the full-screen scrollable scalar view (`j` / `k`, `Up` / `Down`, `PgUp` / `PgDn`, `g` / `G` to scroll; `h` / `Left` to return).
+Press `Enter` (or `l` / `Right`) on any string row to open the full-screen scrollable scalar view (`j` / `k`, `Up` / `Down`, `PgUp` / `PgDn`, `Ctrl+d` / `Ctrl+u`, `g` / `G`, `Home` / `End` to scroll; `h` / `Left` to return).
 
 Many real-world payloads embed JSON, YAML, TOML, NDJSON, or `Bearer` JWT strings inside scalar fields (such as Kubernetes annotations, Terraform state blobs, or audit event payloads). Pressing `Enter` (or `l` / `Right`) inside a scalar view whose content parses into structured data decodes it in place (`decoded` status badge) so you can navigate its inner fields like any other map or list. Press `h` (`Left`) to ascend back to the parent object. See [Formats, JWTs & Decoding](../formats-and-decoding/) for details.
 
@@ -95,8 +96,8 @@ Many real-world payloads embed JSON, YAML, TOML, NDJSON, or `Bearer` JWT strings
 
 When launched with `--schema` containing `x-kvx-list` or `x-kvx-detail` extensions, `kvx` renders arrays as rich Card Lists and objects as Sectioned Detail views. Press `v` (`Alt+v` in Emacs, `F2` in Function mode) on either a Card-List or a Detail screen to switch between the schema-driven view and the underlying raw `KEY`/`VALUE` table:
 
-- **Context-aware footer**: The `v view` shortcut only appears when the current node has a matching schema view (list or detail); drilling into a deeper nested field where no schema view applies hides `v view` automatically.
-- **Copy integration**: While a schema Card-List or Detail view is active, `y` and `Y` copy hints stay hidden to keep the footer concise; pressing `v` switches into the raw table and immediately restores `y copy` and `Y copy value` so you can copy any field path, hidden property, or JSON subtree.
+- **Context-aware footer**: The `v view` shortcut only appears when the current node has a matching schema view (list, detail, graph, plan, or diff); drilling into a deeper nested field where no schema view applies hides `v view` automatically.
+- **Drillable `x-kvx-detail` cards & copy integration**: Inside a Sectioned Detail view (`x-kvx-detail`), composite fields in `table` sections, object rows in inline tables, and nested nodes in `layout: "schema"` property trees can be stepped with `j` / `k` (`Up` / `Down`) and drilled into with `Enter` / `l` / `Right` (keeping breadcrumbs visible in the panel border; `Esc` / `h` / `Left` / `Backspace` pops back). `y` (`Alt+w` / `F5`) and `Y` (`Alt+W`) work directly inside `x-kvx-detail` to copy the selected target's path or value (falling back to the current detail object when no target is selected). On Card-List (`x-kvx-list`) and other non-detail custom schema views, `y` and `Y` copy hints stay hidden until you press `v` to switch into the raw table.
 
 {{< svg-card src="images/tui/schema-card-list.svg" alt="kvx schema card-list view in interactive TUI" >}}Card-List view rendered from `x-kvx-list`; press `Enter` for Detail view or `v` for the raw table.{{< /svg-card >}}
 
@@ -133,7 +134,7 @@ kvx events.json -i --watch 500ms -w '_.status != "ok"'
 
 - Requires `-i` and a regular file argument (stdin, named pipes/FIFOs, `--snapshot`, `--config`, and `x-kvx-form` schemas are rejected). The minimum supported poll interval is `50ms`.
 - Unchanged files skip redundant reloads; transient partial writes, truncations, or temporary missing-file windows during atomic replacement keep the last valid snapshot visible until the next valid reload.
-- Press `q` or `Ctrl+C` to exit silently, or `p` to print the current (refreshed) view to stdout and exit cleanly.
+- Press `q` (`Ctrl+Q` in Emacs, `F10` in Function, or `Ctrl+C`) to exit silently without dumping stdout, or `p` (`Alt+p` / `F11`) to print the current (refreshed) view to stdout and exit cleanly.
 
 ## Scripted Snapshots (`--snapshot` and `--press`)
 

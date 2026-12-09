@@ -116,8 +116,10 @@ Select an output mode with `-o` / `--output` (defaults to `auto`, which renders 
 - [Interactive Mode](docs/tutorials/interactive-mode/): Navigate trees, search, copy paths or values, and script snapshots
 - [CEL Expressions](docs/tutorials/expressions/): Query with `-e`, filter lists with `-w`, and browse the `Ctrl+Space` Function Palette
 - [Formats, JWTs & Decoding](docs/tutorials/formats-and-decoding/): Inspect 6 input formats, `Bearer` JWTs, and nested serialized strings
-- [Schema-Driven Views](docs/tutorials/schema-views/): Build Card-List (`x-kvx-list`), Detail (`x-kvx-detail`), Phased DAG (`x-kvx-graph`), Status (`x-kvx-status`), and Form (`x-kvx-form`) UIs
+- [Schema-Driven Views](docs/tutorials/schema-views/): Build Card-List (`x-kvx-list`), Detail (`x-kvx-detail`), Phased DAG (`x-kvx-graph`), Execution Plan (`x-kvx-plan`), Status (`x-kvx-status`), and Form (`x-kvx-form`) UIs
 - [Configuration & Themes](docs/tutorials/configuration/): Preview the 4 built-in themes, configure keymaps, and enable shell completion
+- [Structural Diff](docs/tutorials/diff/): Compare structured files across formats with keyed array matching and side-by-side TUI panes
+- [Building a Go CLI with kvx](docs/tutorials/cli-ux-walkthrough/): End-to-end Go embedder walkthrough covering `FormatAuto`, inline prompts, `LivePublisher`/`RunLive`, and non-TTY fallbacks
 
 ### Reference & Go Library
 - [TUI Quick Guide](docs/tui/): Panel layout, Vim/Emacs/Function keybindings, and `--press` automation
