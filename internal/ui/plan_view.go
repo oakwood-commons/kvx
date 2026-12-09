@@ -369,8 +369,14 @@ func (m *Model) refreshLivePlanViewState() {
 func (m *Model) drillIntoPlanAction(pv *PlanViewModel, selAction formatter.PlanAction) (tea.Model, tea.Cmd) {
 	return m.drillIntoStageItem(selAction.RawObject, pv.ChildNavPath(m.Path, selAction), func(normPath string) {
 		m.PlanSelectedID = selAction.ID
-		m.PlanDrillActive = true
-		m.PlanDrillNodePath = normPath
+		m.DetailDrillStack = append(m.DetailDrillStack, detailDrillFrame{
+			ParentNode:     m.Node,
+			ParentPath:     normalizePathForModel(m.Path),
+			ParentViewMode: "plan",
+			ChildPath:      normPath,
+			SelectedID:     selAction.ID,
+			ScrollTop:      pv.ScrollTop,
+		})
 	})
 }
 

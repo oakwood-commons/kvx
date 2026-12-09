@@ -2125,6 +2125,7 @@ func RenderCardList(items []map[string]any, opts CardListOptions) string {
 				Schema:  opts.Schema,
 			})
 		}
+		dv.HideCursor = true
 		rendered := dv.Render(opts.Width, opts.Height, opts.NoColor)
 		lines = append(lines, rendered)
 	}
@@ -2164,6 +2165,7 @@ func RenderDetailView(obj any, opts DetailViewOptions) string {
 	if dv == nil {
 		return fmt.Sprintf("%v", obj)
 	}
+	dv.HideCursor = true
 	return dv.Render(opts.Width, opts.Height, opts.NoColor)
 }
 

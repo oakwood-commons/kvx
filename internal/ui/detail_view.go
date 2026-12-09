@@ -65,11 +65,24 @@ type StaticCardOptions struct {
 	ColumnHints map[string]formatter.ColumnHint
 }
 
+// detailNavTarget represents a selectable, drillable target within an
+// interactive detail view.
+type detailNavTarget struct {
+	Label     string
+	RelPath   string // Relative CEL path from DetailViewModel.Object
+	Node      any    // Underlying child value to drill into or copy
+	LineStart int    // Inclusive 0-based line index in flattened rendered lines
+	LineEnd   int    // Inclusive 0-based line index in flattened rendered lines
+}
+
 // DetailViewModel holds state for the sectioned detail rendering of a single object.
 type DetailViewModel struct {
 	Object          map[string]interface{} // The object being displayed
 	Schema          *DisplaySchema         // Schema used to build sections
 	Sections        []renderedSection      // Pre-computed rendered sections
+	Targets         []detailNavTarget      // Flattened selectable targets with absolute line indices
+	SelectedTarget  int                    // Currently highlighted target index
+	HideCursor      bool                   // Suppress selection cursor gutter (used by static renderers)
 	TitleText       string                 // Header title (from TitleField)
 	ScrollTop       int                    // First visible line
 	Width           int                    // Available width
@@ -77,6 +90,8 @@ type DetailViewModel struct {
 	Filter          string                 // Active real-time filter for schema sections
 	SearchQuery     string                 // Committed search query for schema sections
 	CollapsedPaths  map[string]bool        // Folded schema property paths in interactive mode
+	FlashMsg        string                 // Transient flash feedback (e.g. clipboard copy)
+	FlashIsError    bool                   // Whether FlashMsg represents an error
 	renderedWidth   int                    // Cached contentWidth used for Sections
 	renderedNoColor bool                   // Whether Sections were rendered with NoColor
 	renderedFilter  string                 // Cached filter token used for Sections
@@ -86,9 +101,10 @@ type DetailViewModel struct {
 
 // renderedSection is a pre-computed section of the detail view.
 type renderedSection struct {
-	Title  string   // Section heading (may be empty)
-	Lines  []string // Rendered lines
-	Layout string   // Layout type for reference
+	Title   string            // Section heading (may be empty)
+	Lines   []string          // Rendered lines
+	Layout  string            // Layout type for reference
+	Targets []detailNavTarget // Targets with LineStart/LineEnd relative to Lines
 }
 
 // BuildDetailView creates a DetailViewModel from an object using the display schema.
@@ -126,12 +142,141 @@ func buildDetailViewModelWithConfig(node interface{}, schema *DisplaySchema, wid
 		Object:          obj,
 		Schema:          schema,
 		Sections:        sections,
+		Targets:         flattenDetailTargets(sections),
 		TitleText:       titleText,
 		Width:           width,
 		Height:          height,
 		renderedWidth:   contentWidth,
 		renderedNoColor: cfg.NoColor,
 	}
+}
+
+func detailFieldRelPath(key string) string {
+	if isValidCELIdentifier(key) {
+		return key
+	}
+	return celBracketExpr(key)
+}
+
+func joinDetailRelPath(parent, child string) string {
+	if parent == "" {
+		return child
+	}
+	if child == "" {
+		return parent
+	}
+	if strings.HasPrefix(child, "[") {
+		return parent + child
+	}
+	return parent + "." + child
+}
+
+func appendDetailRelPath(basePath, relPath string) string {
+	rel := strings.TrimSpace(relPath)
+	if rel == "" {
+		return normalizePathForModel(basePath)
+	}
+	base := normalizePathForModel(basePath)
+	if base == "" {
+		base = "_"
+	}
+	if strings.HasPrefix(rel, "[") {
+		return normalizePathForModel(base + rel)
+	}
+	return normalizePathForModel(base + "." + rel)
+}
+
+func isDrillableDetailValue(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch val := v.(type) {
+	case []byte:
+		return false
+	case map[string]any:
+		return val != nil
+	case []any:
+		return val != nil
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() { //nolint:exhaustive // only composite collections are drillable
+	case reflect.Map:
+		return !rv.IsNil() && rv.Type().Key().Kind() == reflect.String
+	case reflect.Slice:
+		return !rv.IsNil()
+	case reflect.Array:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeDetailDrillNode(v any) any {
+	if v == nil {
+		return nil
+	}
+	switch val := v.(type) {
+	case map[string]any, []any:
+		return val
+	}
+	if m, ok := coerceDetailMap(v); ok {
+		return m
+	}
+	rv := reflect.ValueOf(v)
+	if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) {
+		out := make([]any, rv.Len())
+		for i := range rv.Len() {
+			elem := rv.Index(i).Interface()
+			if em, ok := coerceDetailMap(elem); ok {
+				out[i] = em
+			} else {
+				out[i] = elem
+			}
+		}
+		return out
+	}
+	return v
+}
+
+// detailSchemaMatchesObject reports whether obj contains at least one field
+// referenced by detail.TitleField or detail.Sections. When drilling beneath a
+// detail card, matching child objects stay in detail view while arbitrary
+// nested maps fall back to the generic explorer view.
+func detailSchemaMatchesObject(obj map[string]any, detail *DetailDisplayConfig) bool {
+	if obj == nil || detail == nil {
+		return false
+	}
+	if detail.TitleField != "" {
+		if _, ok := obj[detail.TitleField]; ok {
+			return true
+		}
+	}
+	for _, sec := range detail.Sections {
+		for _, f := range sec.Fields {
+			if _, ok := obj[f]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func flattenDetailTargets(sections []renderedSection) []detailNavTarget {
+	var out []detailNavTarget
+	lineIdx := 0
+	for _, sec := range sections {
+		lineIdx++ // leading blank separator line emitted by renderDetailView
+		if sec.Title != "" {
+			lineIdx++ // section heading line
+		}
+		for _, t := range sec.Targets {
+			t.LineStart += lineIdx
+			t.LineEnd += lineIdx
+			out = append(out, t)
+		}
+		lineIdx += len(sec.Lines)
+	}
+	return out
 }
 
 func truncatePlain(s string, maxW int) string {
@@ -533,9 +678,9 @@ func renderDetailSectionWith(obj map[string]interface{}, section DetailSection, 
 	case DisplayLayoutCode:
 		rs.Lines = renderCodeSectionWith(obj, section.Fields, width, hidden, cfg)
 	case DisplayLayoutSchema:
-		rs.Lines = renderSchemaSectionWith(obj, section.Fields, width, hidden, section.ColumnOrder, cfg, cfg.SchemaCollapsed, "", cfg.SchemaSearchQuery, cfg.SchemaFilter)
+		rs.Lines, rs.Targets = renderSchemaSectionWith(obj, section.Fields, width, hidden, section.ColumnOrder, cfg, cfg.SchemaCollapsed, "", cfg.SchemaSearchQuery, cfg.SchemaFilter)
 	default: // table
-		rs.Lines = renderTableSectionWith(obj, section.Fields, width, hidden, section.ColumnOrder, cfg)
+		rs.Lines, rs.Targets = renderTableSectionWith(obj, section.Fields, width, hidden, section.ColumnOrder, cfg)
 	}
 
 	return rs
@@ -1670,10 +1815,11 @@ func renderTagsSectionWith(obj map[string]interface{}, fields []string, width in
 // When a field contains []map[string]any, it renders an inline columnar table
 // instead of the placeholder "[N items]" text.
 func renderTableSection(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, columnOrder []string) []string {
-	return renderTableSectionWith(obj, fields, width, hidden, columnOrder, DetailRenderConfig{Theme: CurrentTheme()})
+	lines, _ := renderTableSectionWith(obj, fields, width, hidden, columnOrder, DetailRenderConfig{Theme: CurrentTheme()})
+	return lines
 }
 
-func renderTableSectionWith(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, columnOrder []string, cfg DetailRenderConfig) []string {
+func renderTableSectionWith(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, columnOrder []string, cfg DetailRenderConfig) ([]string, []detailNavTarget) {
 	styles := formatter.StylesFromColors(TableColorsFromTheme(cfg.Theme))
 	keyStyle := lipgloss.NewStyle()
 	if cfg.Theme.KeyColor != nil {
@@ -1711,12 +1857,30 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 	}
 
 	var lines []string
+	var targets []detailNavTarget
 	for _, f := range visibleFields {
 		v := obj[f]
 
 		if rows, cols, extraNestedRows := extractNestedTableLimited(v, columnOrder, cfg.MaxCollectionItems); rows != nil {
+			baseLine := len(lines)
 			tbl := renderInlineColumnarTableWith(cols, rows, width, cfg)
 			lines = append(lines, tbl...)
+			if len(tbl) > 1 {
+				fieldRel := detailFieldRelPath(f)
+				for r, row := range rows {
+					rowLine := baseLine + 1 + r
+					if rowLine >= len(lines) {
+						break
+					}
+					targets = append(targets, detailNavTarget{
+						Label:     fmt.Sprintf("%s[%d]", f, r),
+						RelPath:   fmt.Sprintf("%s[%d]", fieldRel, r),
+						Node:      row,
+						LineStart: rowLine,
+						LineEnd:   rowLine,
+					})
+				}
+			}
 			if extraNestedRows > 0 {
 				lines = append(lines, renderDetailTruncatedNotice(extraNestedRows, "items", cfg))
 			}
@@ -1762,17 +1926,27 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 			val = stringifyValueWithEscape(v, valMaxW, cfg.EscapeControls)
 		}
 
+		rowLine := len(lines)
 		if cfg.NoColor {
 			lines = append(lines, key+"  "+val)
 		} else {
 			styledVal := formatter.StyleSemanticCell(val, rawScalar, hint, false, styles)
 			lines = append(lines, keyStyle.Render(key)+"  "+styledVal)
 		}
+		if isDrillableDetailValue(v) {
+			targets = append(targets, detailNavTarget{
+				Label:     f,
+				RelPath:   detailFieldRelPath(f),
+				Node:      normalizeDetailDrillNode(v),
+				LineStart: rowLine,
+				LineEnd:   rowLine,
+			})
+		}
 	}
 	if extraFields > 0 {
 		lines = append(lines, renderDetailTruncatedNotice(extraFields, "fields", cfg))
 	}
-	return lines
+	return lines, targets
 }
 
 // stringifyValue converts a value to a display string with width limiting.
@@ -1876,6 +2050,33 @@ func renderDetailView(dv *DetailViewModel, _ *DisplaySchema, noColor bool) strin
 		allLines = append(allLines, sec.Lines...)
 	}
 
+	if !dv.HideCursor && len(dv.Targets) > 0 {
+		dv.clampSelectedTarget()
+		sel := dv.Targets[dv.SelectedTarget]
+		cursorPrefix := "▸ "
+		if !noColor {
+			cursorStyle := lipgloss.NewStyle().Bold(true)
+			if th.SelectedBG != nil {
+				cursorStyle = cursorStyle.Foreground(th.SelectedBG)
+			} else if th.HeaderFG != nil {
+				cursorStyle = cursorStyle.Foreground(th.HeaderFG)
+			}
+			cursorPrefix = cursorStyle.Render("▸") + " "
+		}
+		maxLineW := max(dv.Width-2, 1)
+		for i, ln := range allLines {
+			prefix := "  "
+			if i == sel.LineStart {
+				prefix = cursorPrefix
+			}
+			guttered := prefix + ln
+			if dv.Width > 2 && lipgloss.Width(guttered) > maxLineW {
+				guttered = clampANSITextWidth(guttered, maxLineW)
+			}
+			allLines[i] = guttered
+		}
+	}
+
 	totalLines := len(allLines)
 	visibleHeight := dv.Height - 2 // borders
 	if visibleHeight < 1 {
@@ -1940,6 +2141,145 @@ func restoreDetailViewInteractiveState(dst, src *DetailViewModel) {
 	if len(src.CollapsedPaths) > 0 {
 		dst.CollapsedPaths = maps.Clone(src.CollapsedPaths)
 		dst.foldRev = src.foldRev + 1
+	}
+	dst.ensureSections(dst.Width, dst.renderedNoColor)
+	if prevTarget, ok := src.selectedNavTarget(); ok && prevTarget.RelPath != "" {
+		dst.selectTargetByRelPath(prevTarget.RelPath, src.SelectedTarget)
+	} else {
+		dst.SelectedTarget = src.SelectedTarget
+		dst.clampSelectedTarget()
+	}
+}
+
+func (dv *DetailViewModel) clampSelectedTarget() {
+	if dv == nil || len(dv.Targets) == 0 {
+		if dv != nil {
+			dv.SelectedTarget = 0
+		}
+		return
+	}
+	if dv.SelectedTarget < 0 {
+		dv.SelectedTarget = 0
+	}
+	if dv.SelectedTarget >= len(dv.Targets) {
+		dv.SelectedTarget = len(dv.Targets) - 1
+	}
+}
+
+func (dv *DetailViewModel) selectTargetByRelPath(relPath string, fallbackIdx int) {
+	if dv == nil || len(dv.Targets) == 0 {
+		if dv != nil {
+			dv.SelectedTarget = 0
+		}
+		return
+	}
+	if relPath != "" {
+		if fallbackIdx >= 0 && fallbackIdx < len(dv.Targets) && dv.Targets[fallbackIdx].RelPath == relPath {
+			dv.SelectedTarget = fallbackIdx
+			return
+		}
+		for i, t := range dv.Targets {
+			if t.RelPath == relPath {
+				dv.SelectedTarget = i
+				return
+			}
+		}
+	}
+	dv.SelectedTarget = fallbackIdx
+	dv.clampSelectedTarget()
+}
+
+// selectedNavTarget returns the currently selected drillable target, if any.
+func (dv *DetailViewModel) selectedNavTarget() (detailNavTarget, bool) {
+	if dv == nil || len(dv.Targets) == 0 {
+		return detailNavTarget{}, false
+	}
+	dv.clampSelectedTarget()
+	return dv.Targets[dv.SelectedTarget], true
+}
+
+func (dv *DetailViewModel) ensureSelectedTargetVisible() {
+	if dv == nil || len(dv.Targets) == 0 {
+		return
+	}
+	dv.clampSelectedTarget()
+	t := dv.Targets[dv.SelectedTarget]
+	visibleHeight := max(dv.Height-2, 1)
+	if t.LineStart < dv.ScrollTop {
+		dv.ScrollTop = t.LineStart
+	} else if t.LineEnd >= dv.ScrollTop+visibleHeight {
+		dv.ScrollTop = t.LineEnd - visibleHeight + 1
+		if t.LineStart < dv.ScrollTop {
+			dv.ScrollTop = t.LineStart
+		}
+	}
+	if dv.ScrollTop < 0 {
+		dv.ScrollTop = 0
+	}
+	if maxS := dv.MaxScroll(); dv.ScrollTop > maxS {
+		dv.ScrollTop = maxS
+	}
+}
+
+func (dv *DetailViewModel) stepTarget(delta int) {
+	if dv == nil || delta == 0 {
+		return
+	}
+	maxS := dv.MaxScroll()
+	if len(dv.Targets) == 0 {
+		if delta < 0 {
+			if dv.ScrollTop > 0 {
+				dv.ScrollTop--
+			}
+		} else if dv.ScrollTop < maxS {
+			dv.ScrollTop++
+		}
+		return
+	}
+	dv.clampSelectedTarget()
+	visibleHeight := max(dv.Height-2, 1)
+	cur := dv.Targets[dv.SelectedTarget]
+	if delta > 0 {
+		if cur.LineStart >= dv.ScrollTop+visibleHeight {
+			if dv.ScrollTop < maxS {
+				dv.ScrollTop++
+			}
+			return
+		}
+		if dv.SelectedTarget < len(dv.Targets)-1 {
+			next := dv.Targets[dv.SelectedTarget+1]
+			nextScroll := min(next.LineEnd-visibleHeight+1, next.LineStart)
+			if nextScroll > dv.ScrollTop+visibleHeight && dv.ScrollTop < maxS {
+				dv.ScrollTop++
+				return
+			}
+			dv.SelectedTarget++
+			dv.ensureSelectedTargetVisible()
+			return
+		}
+		if dv.ScrollTop < maxS {
+			dv.ScrollTop++
+		}
+		return
+	}
+	if cur.LineEnd < dv.ScrollTop {
+		if dv.ScrollTop > 0 {
+			dv.ScrollTop--
+		}
+		return
+	}
+	if dv.SelectedTarget > 0 {
+		prev := dv.Targets[dv.SelectedTarget-1]
+		if prev.LineStart+visibleHeight < dv.ScrollTop && dv.ScrollTop > 0 {
+			dv.ScrollTop--
+			return
+		}
+		dv.SelectedTarget--
+		dv.ensureSelectedTargetVisible()
+		return
+	}
+	if dv.ScrollTop > 0 {
+		dv.ScrollTop--
 	}
 }
 
@@ -2020,15 +2360,24 @@ func (dv *DetailViewModel) ToggleAllSchemaFolds() bool {
 	}
 	dv.foldRev++
 	dv.ScrollTop = 0
+	dv.ensureSections(dv.Width, dv.renderedNoColor)
+	if len(dv.Targets) > 0 {
+		dv.ensureSelectedTargetVisible()
+	}
 	return true
 }
 
 func (dv *DetailViewModel) HandlesSearch() bool {
 	return dv.HasSchemaSection()
 }
-func (dv *DetailViewModel) Init() tea.Cmd                { return nil }
-func (dv *DetailViewModel) SearchTitle() string          { return "" }
-func (dv *DetailViewModel) FlashMessage() (string, bool) { return "", false }
+func (dv *DetailViewModel) Init() tea.Cmd       { return nil }
+func (dv *DetailViewModel) SearchTitle() string { return "" }
+func (dv *DetailViewModel) FlashMessage() (string, bool) {
+	if dv == nil {
+		return "", false
+	}
+	return dv.FlashMsg, dv.FlashIsError
+}
 
 // SetSize updates the detail view dimensions and rebuilds cached sections when
 // the effective content width changes so scroll bounds and wrapped layouts stay
@@ -2058,6 +2407,11 @@ func (dv *DetailViewModel) ensureSections(width int, noColor bool) {
 	if contentWidth == dv.renderedWidth && noColor == dv.renderedNoColor && filterKey == dv.renderedFilter && dv.foldRev == dv.renderedFoldRev {
 		return
 	}
+	prevRelPath := ""
+	prevIdx := dv.SelectedTarget
+	if cur, ok := dv.selectedNavTarget(); ok {
+		prevRelPath = cur.RelPath
+	}
 	cfg := DetailRenderConfig{
 		Theme:             CurrentTheme(),
 		NoColor:           noColor,
@@ -2067,6 +2421,8 @@ func (dv *DetailViewModel) ensureSections(width int, noColor bool) {
 		SchemaCollapsed:   collapsed,
 	}
 	_, dv.Sections = buildDetailSections(dv.Object, dv.Schema, contentWidth, cfg)
+	dv.Targets = flattenDetailTargets(dv.Sections)
+	dv.selectTargetByRelPath(prevRelPath, prevIdx)
 	dv.renderedWidth = contentWidth
 	dv.renderedNoColor = noColor
 	dv.renderedFilter = filterKey
@@ -2086,7 +2442,15 @@ func (dv *DetailViewModel) Render(width, height int, noColor bool) string {
 
 func (dv *DetailViewModel) RowCount() (count int, selected int, label string) {
 	lbl := "detail"
+	count = 1
+	selected = 1
 	if dv != nil {
+		if !dv.HideCursor && len(dv.Targets) > 0 {
+			dv.clampSelectedTarget()
+			count = len(dv.Targets)
+			selected = dv.SelectedTarget + 1
+			lbl = fmt.Sprintf("detail: %d/%d", selected, count)
+		}
 		if dv.SearchQuery != "" {
 			lbl += " /" + dv.SearchQuery
 		}
@@ -2094,7 +2458,7 @@ func (dv *DetailViewModel) RowCount() (count int, selected int, label string) {
 			lbl += " f:" + dv.Filter
 		}
 	}
-	return 1, 1, lbl
+	return count, selected, lbl
 }
 
 func (dv *DetailViewModel) Update(_ tea.Msg) (CustomView, tea.Cmd) {

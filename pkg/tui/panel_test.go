@@ -702,6 +702,33 @@ func TestRenderCardList(t *testing.T) {
 		assert.Contains(t, out, "x")
 	})
 
+	t.Run("composite fields omit interactive cursor gutter", func(t *testing.T) {
+		nestedSchema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Fields: []string{"meta", "steps"}, Layout: "table"},
+				},
+			},
+		}
+		items := []map[string]any{
+			{
+				"name": "alpha",
+				"meta": map[string]any{"env": "prod"},
+				"steps": []any{
+					map[string]any{"step": "build", "state": "ok"},
+				},
+			},
+		}
+		cardList := RenderCardList(items, CardListOptions{Width: 80, Schema: nestedSchema, NoColor: true})
+		assert.Contains(t, cardList, "meta")
+		assert.NotContains(t, cardList, "▸")
+
+		single := RenderDetailView(items[0], DetailViewOptions{Width: 80, Schema: nestedSchema, NoColor: true})
+		assert.Contains(t, single, "meta")
+		assert.NotContains(t, single, "▸")
+	})
+
 	t.Run("empty items", func(t *testing.T) {
 		out := RenderCardList(nil, CardListOptions{Width: 80, Schema: schema})
 		assert.Empty(t, out)

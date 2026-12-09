@@ -212,7 +212,7 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		SnapshotHeader:    opts.SnapshotHeader,
 		DebugEnabled:      m.DebugMode,
 		AllowEditInput:    m.AllowEditInput && !schemaActive,
-		HideCopy:          schemaActive,
+		HideCopy:          schemaActive && m.ViewMode != "detail",
 		ShowViewToggle:    m.schemaViewApplies(),
 		ShowSplitToggle:   m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth,
 		HideFooter:        opts.HideFooter,
@@ -330,9 +330,17 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		if customContent, ok := m.renderCustomViewContentWithSize(metrics.panelWidth, visibleHeight); ok {
 			// Apply custom view mode content (list/detail views)
 			state.CustomContent = customContent
-			// Title is in the top border; clear the bottom-left path label
-			// so it doesn't show a meaningless path like "_.code".
-			state.PathLabel = ""
+			// Keep breadcrumb path visible in detail views for non-root paths;
+			// clear it for root detail cards and other custom views.
+			if m.ViewMode == "detail" {
+				if normPath := normalizePathForModel(m.Path); normPath != "" {
+					state.PathLabel = m.formatNavPathForDisplay(normPath)
+				} else {
+					state.PathLabel = ""
+				}
+			} else {
+				state.PathLabel = ""
+			}
 			if count, sel, label := m.customViewRowCount(); label != "" {
 				state.CustomFooterLabel = label
 				state.RowCount = count

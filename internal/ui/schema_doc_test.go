@@ -388,7 +388,7 @@ func TestSchemaDocExtractionAndRendering(t *testing.T) {
 		})
 		assert.Contains(t, snap80, "userAgent <string>")
 		assert.NotContains(t, snap80, "url <string> *")
-		assert.Contains(t, snap80, "detail /string f:user")
+		assert.Contains(t, snap80, "detail: 1/2 /string f:user")
 		for _, ln := range strings.Split(strings.TrimRight(snap80, "\n"), "\n") {
 			assert.LessOrEqual(t, lipgloss.Width(ln), 80)
 		}

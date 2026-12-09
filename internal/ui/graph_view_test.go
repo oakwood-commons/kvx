@@ -442,7 +442,7 @@ func TestLiveUpdatesCoalescingCursorIdentityAndClose(t *testing.T) {
 		// Drill into "scan" detail view.
 		ApplyStartupKeys(&m, []string{"lj<Enter>"})
 		require.Equal(t, "detail", m.ViewMode)
-		require.True(t, m.GraphDrillActive)
+		require.True(t, m.hasDrillOrigin("graph"))
 		require.Equal(t, "scan", m.GraphSelectedID)
 
 		// Live update modifies "scan" status/duration and shifts its slice position.
@@ -456,7 +456,7 @@ func TestLiveUpdatesCoalescingCursorIdentityAndClose(t *testing.T) {
 		require.NoError(t, err)
 		m.applyLiveRootUpdate(updatedSnap)
 		assert.Equal(t, "detail", m.ViewMode)
-		assert.True(t, m.GraphDrillActive)
+		assert.True(t, m.hasDrillOrigin("graph"))
 		assert.Contains(t, m.DetailViewState.Render(90, 20, true), "Scan passed cleanly")
 
 		// Subsequent live update removes "scan" -> returns cleanly to parent graph view.
@@ -469,7 +469,7 @@ func TestLiveUpdatesCoalescingCursorIdentityAndClose(t *testing.T) {
 		require.NoError(t, err)
 		m.applyLiveRootUpdate(removedSnap)
 		assert.Equal(t, "graph", m.ViewMode)
-		assert.False(t, m.GraphDrillActive)
+		assert.False(t, m.hasDrillOrigin("graph"))
 		assert.Equal(t, "validate", m.GraphViewState.SelectedNodeID())
 	})
 
