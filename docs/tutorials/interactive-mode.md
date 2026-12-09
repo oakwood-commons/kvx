@@ -119,6 +119,22 @@ When launched with a JSON Schema or display schema containing `x-kvx-form` (eith
   - **Constraints and typed output**: Pre-selects `default` array items, validates `required`, `minItems`, `maxItems`, and `uniqueItems`, preserves typed slices (`[]string`, `[]int`, `[]float64`, `[]bool`) in `FormResult.Values`, and formats comma-joined flags (`--features parameters,actions`), `key=value` pairs, or JSON arrays in the live command builder.
 - **Free-form arrays (`type: "array"` without `items.enum`)**: Retain the single-line comma-separated text input widget (`item1, item2`) with `minItems`, `maxItems`, and `uniqueItems` validation.
 
+## Live File Watching (`--watch`)
+
+Pass `--watch <duration>` alongside `-i` and a file path to poll the file on disk and stream refreshed snapshots into the running TUI without losing your current navigation path, cursor position, or active filter:
+
+```bash
+# Reload state.json every 2 seconds while exploring interactively
+kvx state.json -i --watch 2s
+
+# Combine with --where or --expression to track filtered views
+kvx events.json -i --watch 500ms -w '_.status != "ok"'
+```
+
+- Requires `-i` and a regular file argument (stdin, named pipes/FIFOs, `--snapshot`, `--config`, and `x-kvx-form` schemas are rejected). The minimum supported poll interval is `50ms`.
+- Unchanged files skip redundant reloads; transient partial writes, truncations, or temporary missing-file windows during atomic replacement keep the last valid snapshot visible until the next valid reload.
+- Press `q` or `Ctrl+C` to exit silently, or `p` to print the current (refreshed) view to stdout and exit cleanly.
+
 ## Scripted Snapshots (`--snapshot` and `--press`)
 
 Combine `--snapshot` with `--press` to drive reproducible multi-step TUI interactions in scripts, tests, and documentation pipelines:

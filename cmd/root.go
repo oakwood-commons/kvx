@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -225,6 +227,9 @@ var (
 
 	// Decode options
 	autoDecode string // "" = manual only, "lazy" = on navigate, "eager" = at load
+
+	// Watch options
+	watchInterval time.Duration
 )
 
 var (
@@ -253,6 +258,7 @@ type realResizeTicker struct {
 func (t realResizeTicker) C() <-chan time.Time { return t.Ticker.C }
 
 type debugCollector struct {
+	mu        sync.Mutex
 	enabled   bool
 	events    []ui.DebugEvent
 	maxEvents int // Maximum number of events to keep (0 = unlimited, but should be set)
@@ -315,11 +321,21 @@ func (d *debugCollector) Write(p []byte) (int, error) {
 
 func (d *debugCollector) record(msg string) {
 	msg = strings.TrimRight(msg, "\n")
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.events = append(d.events, ui.DebugEvent{Time: time.Now(), Message: msg})
 	// Keep a reasonable cap to avoid unbounded growth (keep last maxEvents)
 	if d.maxEvents > 0 && len(d.events) > d.maxEvents {
 		d.events = d.events[len(d.events)-d.maxEvents:]
 	}
+}
+
+func (d *debugCollector) Events() []ui.DebugEvent {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	out := make([]ui.DebugEvent, len(d.events))
+	copy(out, d.events)
+	return out
 }
 
 func isAlphaNumOrUnderscore(r rune) bool {
@@ -1982,6 +1998,30 @@ func validateLimitingFlags() error {
 	return cfg.Validate()
 }
 
+// applyWhereFilterErr applies a --where per-item boolean filter and returns any error.
+func applyWhereFilterErr(engine *core.Engine, data interface{}, expr string, planCfg *tui.PlanDisplayConfig, explicitPlan bool) (interface{}, error) {
+	if expr == "" {
+		return data, nil
+	}
+	if explicitPlan && formatter.IsPlanCollection(data, planCfg, explicitPlan) {
+		filteredPlan, handled, planErr := formatter.FilterPlanNodeWhere(
+			data,
+			planCfg,
+			explicitPlan,
+			func(items []any) ([]any, error) {
+				return engine.EvaluateWhere(expr, items)
+			},
+		)
+		if planErr != nil {
+			return nil, planErr
+		}
+		if handled {
+			return filteredPlan, nil
+		}
+	}
+	return engine.EvaluateWhere(expr, data)
+}
+
 // applyWhereFilter applies the --where per-item boolean filter if set.
 // It prints an error and exits on failure.
 func applyWhereFilter(engine *core.Engine, data interface{}, cfg ui.ThemeConfigFile, debugLog bool, dc *debugCollector) interface{} {
@@ -1993,27 +2033,7 @@ func applyWhereFilter(engine *core.Engine, data interface{}, cfg ui.ThemeConfigF
 	}
 	planCfg, hasPlanSchema := peekPlanConfigForWhere(cfg)
 	explicitPlan := hasPlanSchema || output == "plan"
-	if explicitPlan && formatter.IsPlanCollection(data, planCfg, explicitPlan) {
-		filteredPlan, handled, planErr := formatter.FilterPlanNodeWhere(
-			data,
-			planCfg,
-			explicitPlan,
-			func(items []any) ([]any, error) {
-				return engine.EvaluateWhere(whereExpr, items)
-			},
-		)
-		if planErr != nil {
-			fmt.Fprintf(os.Stderr, "where filter error: %v\n", planErr)
-			if hint := buildWhereHint(planErr, whereExpr); hint != "" {
-				fmt.Fprintln(os.Stderr, hint)
-			}
-			os.Exit(2)
-		}
-		if handled {
-			return filteredPlan
-		}
-	}
-	filtered, err := engine.EvaluateWhere(whereExpr, data)
+	filtered, err := applyWhereFilterErr(engine, data, whereExpr, planCfg, explicitPlan)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "where filter error: %v\n", err)
 		if hint := buildWhereHint(err, whereExpr); hint != "" {
@@ -2022,9 +2042,10 @@ func applyWhereFilter(engine *core.Engine, data interface{}, cfg ui.ThemeConfigF
 		os.Exit(2)
 	}
 	if debugLog {
-		dc.Printf("DBG: --where filtered %d items\n", len(filtered))
+		if items, ok := filtered.([]interface{}); ok {
+			dc.Printf("DBG: --where filtered %d items\n", len(items))
+		}
 	}
-	// EvaluateWhere already returns a fresh []interface{}.
 	return filtered
 }
 
@@ -2738,7 +2759,7 @@ var rootCmd = &cobra.Command{
 	Use:     "kvx [file]",
 	Short:   getCLIShortHelp(),
 	Long:    getCLILongHelp(),
-	Example: "\n  kvx tests/sample.yaml\n  kvx tests/sample.yaml -e '_.items[0].name'\n  kvx tests/sample.yaml -e 'type(_)'\n  kvx tests/sample.yaml -e '_.metadata[\"bad-key\"]'\n  kvx tests/sample.yaml -w '_.available == true'\n  kvx tests/sample.yaml -w '_.type == \"oci\"' -e '_.map(x, x.name)'\n  type tests/sample.yaml | kvx -e '_.items.filter(x, x.available)'\n",
+	Example: "\n  kvx tests/sample.yaml\n  kvx tests/sample.yaml -i --watch 2s\n  kvx tests/sample.yaml -e '_.items[0].name'\n  kvx tests/sample.yaml -e 'type(_)'\n  kvx tests/sample.yaml -e '_.metadata[\"bad-key\"]'\n  kvx tests/sample.yaml -w '_.available == true'\n  kvx tests/sample.yaml -w '_.type == \"oci\"' -e '_.map(x, x.name)'\n  type tests/sample.yaml | kvx -e '_.items.filter(x, x.available)'\n",
 	Args:    cobra.MaximumNArgs(1),
 	PersistentPreRun: func(cmd *cobra.Command, _ []string) {
 		// Initialize structured logger with JSON output
@@ -2770,6 +2791,14 @@ var rootCmd = &cobra.Command{
 			fmt.Fprintf(os.Stderr, "Error: invalid --auto-decode value %q (expected 'lazy', 'eager', or 'disabled')\n", autoDecode)
 			os.Exit(2)
 		}
+
+		// Validate --watch flag before --snapshot clears interactive.
+		watchFlagChanged := cmd.Flags().Changed("watch")
+		if err := validateWatchFlags(watchFlagChanged, watchInterval, interactive, renderSnapshot, configMode, args); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(2)
+		}
+		watchEnabled := watchFlagChanged || watchInterval != 0
 
 		limitCfg := limiter.Config{
 			Limit:  limitRecords,
@@ -2862,7 +2891,7 @@ var rootCmd = &cobra.Command{
 			var interactiveOpts []tea.ProgramOption
 			interactiveCleanup := func() {}
 			interactivePreflighted := false
-			if shouldPreflightInteractiveTerminal(interactive, renderSnapshot, startKeys, parsedDisplaySchema) {
+			if watchEnabled || shouldPreflightInteractiveTerminal(interactive, renderSnapshot, startKeys, parsedDisplaySchema) {
 				interactiveOpts, interactiveCleanup = getProgramOptionsFn()
 				interactivePreflighted = true
 				if err := ensureInteractiveTerminal(interactiveOpts); err != nil {
@@ -2872,23 +2901,58 @@ var rootCmd = &cobra.Command{
 				}
 				defer interactiveCleanup()
 			}
-			rootData, _, err := loadInputData(args, expression, debugLog, dc, *logger.FromContext(rootCtx))
-			if err != nil {
-				if errors.Is(err, errShowHelp) {
-					// Populate parsedDisplaySchema before deciding whether empty input should
-					// open a standalone x-kvx-form or print --help.
-					tableFormatOptionsFromConfig(cfg)
-					helpFlag := cmd.Flags().Lookup("help")
-					if (helpFlag != nil && helpFlag.Changed) || ui.IsStandaloneFormSchema(parsedDisplaySchema) {
-						rootData = map[string]any{}
-					} else {
-						_ = cmd.Help()
-						return
-					}
-				} else {
+			var (
+				rootData          interface{}
+				initialWatchState fileWatchState
+			)
+			if watchEnabled {
+				initialReadAt := time.Now()
+				rawBytes, initialStat, readErr := readFileWithStat(args[0])
+				if readErr != nil {
 					interactiveCleanup()
-					fmt.Fprintln(os.Stderr, err)
+					fmt.Fprintf(os.Stderr, "failed to read file %s: %v\n", args[0], readErr)
 					os.Exit(2)
+				}
+				initialWatchState = fileWatchState{
+					info:    initialStat,
+					hash:    sha256.Sum256(rawBytes),
+					readAt:  initialReadAt,
+					hasHash: true,
+				}
+				rootData, err = parseWatchedFileBytes(args[0], rawBytes, *logger.FromContext(rootCtx))
+				if err != nil {
+					interactiveCleanup()
+					fmt.Fprintf(os.Stderr, "failed to parse input: %v\n", err)
+					os.Exit(2)
+				}
+				if rootData != nil {
+					normalized, normErr := loader.NormalizeValue(rootData)
+					if normErr != nil {
+						interactiveCleanup()
+						fmt.Fprintf(os.Stderr, "failed to normalize input: %v\n", normErr)
+						os.Exit(2)
+					}
+					rootData = normalized
+				}
+			} else {
+				rootData, _, err = loadInputData(args, expression, debugLog, dc, *logger.FromContext(rootCtx))
+				if err != nil {
+					if errors.Is(err, errShowHelp) {
+						// Populate parsedDisplaySchema before deciding whether empty input should
+						// open a standalone x-kvx-form or print --help.
+						tableFormatOptionsFromConfig(cfg)
+						helpFlag := cmd.Flags().Lookup("help")
+						if (helpFlag != nil && helpFlag.Changed) || ui.IsStandaloneFormSchema(parsedDisplaySchema) {
+							rootData = map[string]any{}
+						} else {
+							_ = cmd.Help()
+							return
+						}
+					} else {
+						interactiveCleanup()
+						fmt.Fprintln(os.Stderr, err)
+						os.Exit(2)
+					}
 				}
 			}
 			// Eager auto-decode: recursively decode all serialized scalars before
@@ -2945,6 +3009,11 @@ var rootCmd = &cobra.Command{
 			// tableFormatOptionsFromConfig populates the global parsedDisplaySchema
 			// as a side-effect of reading --schema / config schema settings.
 			tableFormatOptionsFromConfig(cfg)
+			if watchEnabled && parsedDisplaySchema != nil && parsedDisplaySchema.Form != nil {
+				interactiveCleanup()
+				fmt.Fprintln(os.Stderr, "Error: --watch cannot be used with x-kvx-form schemas")
+				os.Exit(2)
+			}
 
 			// Support snapshot rendering
 			if renderSnapshot {
@@ -2972,8 +3041,9 @@ var rootCmd = &cobra.Command{
 				runH = snapshotHeight
 			}
 			// Only bypass TUI when a lone F10 token is supplied (outside standalone form
-			// mode, where F10 cancels), so multi-step startup sequences execute in order.
-			if isLoneF10StartupKey(startKeys) && !ui.IsStandaloneFormSchema(parsedDisplaySchema) {
+			// mode, where F10 cancels, and outside --watch live mode), so multi-step
+			// startup sequences execute in order.
+			if !watchEnabled && isLoneF10StartupKey(startKeys) && !ui.IsStandaloneFormSchema(parsedDisplaySchema) {
 				navigator.Debug = debugLog
 				node := rootData
 				if expression != "" {
@@ -3083,7 +3153,6 @@ var rootCmd = &cobra.Command{
 					printDebugEvents(dc.events)
 				}
 			}
-			helpTitle, helpText := loadHelp(configFile, effectiveKeyMode(cfg))
 			if !interactivePreflighted {
 				interactiveOpts, interactiveCleanup = getProgramOptionsFn()
 				if err := ensureInteractiveTerminal(interactiveOpts); err != nil {
@@ -3093,6 +3162,38 @@ var rootCmd = &cobra.Command{
 				}
 				defer interactiveCleanup()
 			}
+			if watchEnabled {
+				runErr := runInteractiveWatch(rootCtx, watchRunOptions{
+					FilePath:      args[0],
+					Interval:      watchInterval,
+					InitialState:  initialWatchState,
+					RootData:      rootData,
+					AppName:       appName,
+					ThemeCfg:      cfg,
+					Where:         whereExpr,
+					OutputFormat:  output,
+					AutoDecode:    autoDecode,
+					DebugLog:      debugLog,
+					DebugSink:     sink,
+					InitialExpr:   expression,
+					Width:         runW,
+					Height:        runH,
+					StartKeys:     startKeys,
+					NoColor:       noColor,
+					ColumnHints:   parsedColumnHints,
+					DisplaySchema: parsedDisplaySchema,
+				}, interactiveOpts...)
+				if runErr != nil && !errors.Is(runErr, tui.ErrCancelled) {
+					interactiveCleanup()
+					fmt.Fprintln(os.Stderr, runErr)
+					os.Exit(1)
+				}
+				if debugLog {
+					printDebugEvents(dc.Events())
+				}
+				return
+			}
+			helpTitle, helpText := loadHelp(configFile, effectiveKeyMode(cfg))
 			formRes, runErr := ui.RunModelWithFormResult(appName, rootData, helpTitle, helpText, debugLog, sink, expression, runW, runH, startKeys, noColor, "", nil, func(m *ui.Model) {
 				applySnapshotConfigToModel(m, cfg)
 				if len(parsedColumnHints) > 0 {
@@ -3111,7 +3212,7 @@ var rootCmd = &cobra.Command{
 				fmt.Fprintln(os.Stdout, formRes.Command)
 			}
 			if debugLog {
-				printDebugEvents(dc.events)
+				printDebugEvents(dc.Events())
 			}
 			return
 		}
@@ -3522,6 +3623,7 @@ func init() { //nolint:gochecknoinits
 	// Mermaid output options
 	rootCmd.Flags().StringVar(&mermaidDirection, "mermaid-direction", "TD", "Mermaid diagram direction: TD, LR, BT, RL")
 	rootCmd.Flags().StringVar(&autoDecode, "auto-decode", "", "Auto-decode serialized scalars: 'lazy' (on navigate), 'eager' (at load), or 'disabled' (default, manual via Enter)")
+	rootCmd.Flags().DurationVar(&watchInterval, "watch", 0, "Poll the input file at this interval and stream live updates into the interactive TUI (requires -i and a file argument; minimum 50ms, e.g. 2s)")
 	_ = rootCmd.Flags().MarkHidden("snapshot-width")
 	_ = rootCmd.Flags().MarkHidden("snapshot-height")
 	// Hide legacy --config flag from help; use `kvx config` instead
