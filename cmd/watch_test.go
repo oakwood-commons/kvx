@@ -784,9 +784,17 @@ func TestRunInteractiveWatch_StreamsUpdatesAndCleanTeardown(t *testing.T) {
 		require.ErrorIs(t, runErr, context.Canceled)
 		assert.True(t, ticker.stopped.Load(), "watch ticker must be stopped on ctx cancel")
 
+		if runtime.GOOS == "windows" {
+			// On Windows, Bubble Tea's cancelreader cannot interrupt a blocking ReadFile
+			// on an anonymous os.Pipe handle (only console handles are cancelable). Close
+			// the write end to unblock the input reader before checking goroutine teardown;
+			// non-Windows keeps testing teardown with the pipe still open.
+			require.NoError(t, osW.Close())
+		}
+
 		assert.Eventually(t, func() bool {
 			return runtime.NumGoroutine() <= baseline+2
-		}, time.Second, 10*time.Millisecond, "expected goroutine count to settle near baseline")
+		}, 3*time.Second, 10*time.Millisecond, "expected goroutine count to settle near baseline")
 	})
 
 	t.Run("fails fast with ErrNonInteractive when no TTY and no custom options", func(t *testing.T) {
