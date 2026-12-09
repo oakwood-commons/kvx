@@ -45,7 +45,8 @@ tasks:
         echo "------------------------------------------------------------"
         echo "Usage:"
         echo "  task           # Prints this info section"
-        echo "  task build     # Builds the binary"
+        echo "  task build          # Builds the binary"
+        echo "  task build-examples # Compiles all runnable examples"
         echo "  task lint      # Runs golangci-lint"
         echo "  task test      # Runs unit tests"
         echo "  task coverage  # Runs tests with coverage report"
@@ -87,6 +88,11 @@ tasks:
     cmds:
       - mkdir -p {{.DIST}}
       - go build -o {{.DIST}}/{{.OUTPUT_FILE}} .
+
+  build-examples:
+    desc: Compile all runnable Go examples
+    cmds:
+      - go build ./examples/...
   
   build-windows:
     desc: Build the kvx binary for windows
@@ -347,6 +353,7 @@ tasks:
       - task: mod
       - task: lint
       - task: mod-check
+      - task: build-examples
       - task: test
       - task: coverage
       - task: govulncheck

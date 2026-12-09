@@ -15,3 +15,4 @@ Follow these progressive tutorials to master `kvx` from first install through sc
 5. [Schema-Driven Views](schema-views/): Turn JSON Schemas into Card-List (`x-kvx-list`), Detail (`x-kvx-detail`), Phased DAG (`x-kvx-graph`), Status (`x-kvx-status`), and Form (`x-kvx-form`) screens
 6. [Configuration & Themes](configuration/): Browse the visual theme gallery, customize keybindings, and set up shell completion
 7. [Structural Diff](diff/): Compare structured files across formats with `kvx diff`, keyed array matching, `--auto-decode`, and side-by-side TUI panes (`x-kvx-diff`)
+8. [Building a Go CLI with kvx](cli-ux-walkthrough/): End-to-end embedder walkthrough covering `FormatAuto`, interactive explorer, drillable `x-kvx-detail`, inline prompts, `LivePublisher`/`RunLive` streaming, and empty states

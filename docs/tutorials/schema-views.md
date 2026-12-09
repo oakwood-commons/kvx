@@ -5,7 +5,7 @@ weight: 5
 
 # Schema-Driven Views
 
-With `--schema <path>` on the CLI or `tui.ParseSchemaWithDisplay` in Go, a single JSON Schema document can drive both **non-interactive columnar table layout** and **rich interactive TUI views**: scrollable Card Lists (`x-kvx-list`), Sectioned Detail screens (`x-kvx-detail`), Phased DAG Views (`x-kvx-graph`), Async Status & Waiting screens (`x-kvx-status`), and Interactive Forms & Command Builders (`x-kvx-form`).
+With `--schema <path>` on the CLI or `tui.ParseSchemaWithDisplay` in Go, a single JSON Schema document can drive both **non-interactive columnar table layout** and **rich interactive TUI views**: scrollable Card Lists (`x-kvx-list`), drillable Sectioned Detail screens (`x-kvx-detail`), Phased DAG Views (`x-kvx-graph`), Phased Execution Plans (`x-kvx-plan`), Async Status & Waiting screens (`x-kvx-status`), and Interactive Forms & Command Builders (`x-kvx-form`).
 
 ## Part 1: Standard JSON Schema Column Hints
 
@@ -129,7 +129,7 @@ Pressing `Enter` or `l` (`Right`) on a card drills into its **Sectioned Detail**
 
 {{< svg-card src="images/tui/schema-detail-view.svg" alt="kvx Sectioned Detail view configured via x-kvx-detail" >}}Sectioned Detail view combining inline metadata, a wrapped Summary paragraph, Capabilities tag pills, and a Runtime table.{{< /svg-card >}}
 
-Each entry in `x-kvx-detail.sections` groups one or more `fields` under an optional `title` using one of five layouts:
+Each entry in `x-kvx-detail.sections` groups one or more `fields` under an optional `title` using one of six layouts:
 
 | Section `layout` | Rendering Style |
 |------------------|-----------------|
@@ -138,6 +138,7 @@ Each entry in `x-kvx-detail.sections` groups one or more `fields` under an optio
 | `tags` | Individual colored pill badges for string slices (`[]string`, named Go slice types, and `[]any` all render element-by-element rather than as a raw JSON array string) |
 | `code` | Width-wrapped shell/YAML command examples with distinct styling for `# comment` and `$ command` lines |
 | `table` *(default)* | Two-column `KEY`/`VALUE` rows (or columnar sub-tables using optional `columnOrder` when a field holds an array of objects) |
+| `schema` | Recursive width-wrapped property-tree documentation (JSON Schema objects or normalized field lists; supports `Space` fold/expand, `f` property filtering, and `Enter` drill-in) |
 
 Any object properties not listed in `sections` (and not excluded via `hiddenFields`) are automatically collected into a trailing `Other` table section so no data is hidden accidentally.
 
@@ -197,13 +198,13 @@ kvx examples/data/demo_services.json --schema examples/data/demo_services_schema
 
 ### Toggling Back to the Raw Table (`v` / `Alt+v` / `F2`)
 
-Need to inspect `hiddenFields` (such as `authToken`), copy raw CEL paths (`y`), or copy a field's JSON value (`Y`)? Press **`v`** in Vim mode (**`Alt+v`** in Emacs mode, **`F2`** in Function mode) from **either** the Card-List or the Sectioned Detail view to switch directly into the raw `KEY`/`VALUE` table for that exact node:
+Need to inspect `hiddenFields` (such as `authToken`) or copy raw fields from a Card-List view? Press **`v`** in Vim mode (**`Alt+v`** in Emacs mode, **`F2`** in Function mode) from **either** the Card-List or the Sectioned Detail view to switch directly into the raw `KEY`/`VALUE` table for that exact node:
 
-{{< svg-card src="images/tui/schema-view-toggle-raw.svg" alt="kvx raw table view after pressing v inside a schema detail screen" >}}Pressing `v` on the Auth Token Issuer detail screen reveals the underlying `KEY`/`VALUE` table (including `hiddenFields`) and restores `y`/`Y` copy actions.{{< /svg-card >}}
+{{< svg-card src="images/tui/schema-view-toggle-raw.svg" alt="kvx raw table view after pressing v inside a schema detail screen" >}}Pressing `v` on the Auth Token Issuer detail screen reveals the underlying `KEY`/`VALUE` table, including `hiddenFields` so any hidden property can also be inspected or copied with `y`/`Y`.{{< /svg-card >}}
 
 `kvx` manages footer hints automatically across transitions:
-- `v view` appears in the footer **only** on nodes where a schema Card-List or Detail view applies; if you drill deeper into a child map or array without a schema view, `v view` hides automatically.
-- `y copy` and `Y copy value` hide while the formatted Card-List or Detail view is displayed and reappear as soon as you press `v` to enter raw mode.
+- `v view` appears in the footer **only** on nodes where a schema Card-List, Detail, Graph, Plan, or Diff view applies; if you drill deeper into a child map or array without a schema view, `v view` hides automatically.
+- `y copy` and `Y copy value` are available directly inside `x-kvx-detail` views (copying the selected drillable target's path/value or the current detail object). On Card-List (`x-kvx-list`) and other non-detail custom schema views, copy hints stay hidden until you press `v` to enter raw mode.
 
 ## Part 3: Async Status & Waiting Screens (`x-kvx-status`)
 
@@ -340,7 +341,7 @@ Attach `x-kvx-form` to an object JSON Schema (or per item inside `x-kvx-list` / 
   - `boolean`: toggle (`Space` / `Left` / `Right` flips `[x]` / `[ ]`).
   - `enum`: inline `Left` / `Right` selector; pressing `Enter` when `len(enum) > 5` opens a filterable popup list (`Esc` closes the popup without leaving the form).
   - `integer` / `number`: numeric text input validating syntax plus `minimum` and `maximum` (`-` types literal negative numbers; `Alt+Up` / `Alt+Down` steps values within bounds; `Up` / `Down` and `Tab` / `Shift+Tab` move focus across fields).
-  - `array`: comma-separated text input parsed into `[]string`, validating `minItems`, `maxItems`, and `items.enum`.
+  - `array`: when `items.enum` is present, renders an inline summary with a `[x]`/`[ ]` multi-select checkbox popup (`Enter`/`Space` to open, type-to-filter when `len(enum) > 5`, `Ctrl+U` to clear) preserving typed slices (`[]string`, `[]int`, `[]float64`, `[]bool`) and masking sensitive `writeOnly`/`password` arrays; free-form arrays without `items.enum` use a comma-separated text input validating `minItems`, `maxItems`, and `uniqueItems`.
   - `string`: inline text input using `default` as placeholder, validating `required`, `minLength`, `maxLength`, and `pattern`, and masking `format: "password"` or `writeOnly: true` with bullets while suppressing keystroke debug logging and rendering `'********'` in command previews and `--snapshot`.
 - **Shortcuts across keymaps**:
   - **Submit**: `Ctrl+s` (`vim` / `emacs`), `F9` (`function`), or `Enter` on `[ Submit ]`.
@@ -405,6 +406,14 @@ kvx examples/data/workflow_dag.json --schema examples/data/workflow_dag_schema.j
 kvx examples/data/workflow_dag.json --schema examples/data/workflow_dag_schema.json -i
 ```
 
+## Part 6: Phased Execution Plan View (`x-kvx-plan` and `-o plan`)
+
+For dry-run or `WhatIf` execution plans, attach `x-kvx-plan` (`tui.PlanDisplayConfig`) and render with `-o plan` (or `-o auto` / `tui.FormatPlan` / `tui.RenderPlan`):
+
+- Groups actions into ordered phases (`Phase 1`, `Phase 2`, ...) from explicit phase lists, per-action `phaseField`, or topological `dependsOn` waves.
+- Displays semantic badges (`[run]`, `[skip]`, `[create]`, `[update]`, `[delete]`, `[noop]`), wrapped `whatIf`/summary text, metadata (`when`, `dependsOn`, `deferred`, `fingerprint`), optional materialized `inputs`, and a trailing `Warnings` section.
+- Supports interactive phase/action navigation (`h`/`j`/`k`/`l`), `Enter` drill-in, `/` search, `f` filtering, `-w <cel>` CLI filtering, `v` raw-table toggle, and right-pane split preview of materialized action inputs (`Tab` to focus).
+
 ## Standalone Display Schemas (`displaySchema: "v1"`)
 
 If you do not need JSON Schema validation keywords, you can also author a standalone display schema JSON document parsed via `tui.ParseDisplaySchema`:
@@ -421,4 +430,4 @@ If you do not need JSON Schema validation keywords, you can also author a standa
 }
 ```
 
-See [Library Usage](/docs/library-usage/#interactive-forms--command-builder-x-kvx-form) and the runnable [`examples/display_schema`](../../examples/display_schema), [`examples/dag_graph`](../../examples/dag_graph), [`examples/status-screen`](../../examples/status-screen), and [`examples/form`](../../examples/form) programs for Go integration details.
+See the [Building a Go CLI with kvx](../cli-ux-walkthrough/) walkthrough, [Library Usage](/docs/library-usage/#interactive-forms--command-builder-x-kvx-form), and the runnable [`examples/display_schema`](../../examples/display_schema), [`examples/dag_graph`](../../examples/dag_graph), [`examples/status-screen`](../../examples/status-screen), [`examples/form`](../../examples/form), [`examples/prompts`](../../examples/prompts), and [`examples/live`](../../examples/live) programs for Go integration details.
