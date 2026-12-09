@@ -150,6 +150,8 @@ func resetRootCmdState() {
 	configFile = ""
 	themeName = ""
 	schemaFile = ""
+	autoDecode = ""
+	watchInterval = 0
 	ui.SetMenuConfig(ui.DefaultMenuConfig())
 
 	rootCmd.SetArgs(nil)

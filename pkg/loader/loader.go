@@ -260,8 +260,15 @@ func LoadFileWithLogger(path string, lgr logr.Logger) (interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
+	return LoadFileBytesWithLogger(path, data, lgr)
+}
 
-	// Normalize line endings: \r\n → \n, then standalone \r → \n
+// LoadFileBytesWithLogger parses pre-read file bytes into a single root node.
+// When the extension of path is recognized (.yaml, .yml, .json, .toml, .ndjson,
+// .jsonl) the corresponding parser is tried first before falling back to the
+// remaining parsers.
+func LoadFileBytesWithLogger(path string, data []byte, lgr logr.Logger) (interface{}, error) {
+	// Normalize line endings: \r\n -> \n, then standalone \r -> \n.
 	// This handles Windows line endings and carriage returns from
 	// progress indicators (e.g., CLI tools that overwrite lines).
 	input := strings.ReplaceAll(string(data), "\r\n", "\n")
@@ -283,7 +290,7 @@ func LoadFileWithLogger(path string, lgr logr.Logger) (interface{}, error) {
 		return results, nil
 	}
 
-	// No recognized extension — fall back to content heuristics.
+	// No recognized extension -- fall back to content heuristics.
 	return LoadRootWithLogger(input, lgr)
 }
 

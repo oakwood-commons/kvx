@@ -80,6 +80,7 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | Flag | Description |
 |------|-------------|
 | `-i, --interactive` | Launch the interactive TUI |
+| `--watch <duration>` | Poll the input file at this interval and stream live updates into the interactive TUI (requires `-i` and a file argument; minimum `50ms`, e.g. `2s`) |
 | `-o, --output <fmt>` | Output mode: `auto` (default), `table`, `card`, `list`, `tree`, `mermaid`, `graph`, `plan`, `yaml`, `json`, `toml`, `csv`, `raw` |
 | `-w, --where <cel>` | Per-item boolean CEL filter for list data and wrapped `x-kvx-plan` actions (`_` = current item) |
 | `-e, --expression <cel>` | Evaluate CEL expression against root `_` |
