@@ -554,17 +554,23 @@ func TestListView_CopyValue_ConsumedAsNoop(t *testing.T) {
 	assert.Empty(t, *captured, "Y in list view must not write to clipboard")
 }
 
-// TestDetailView_CopyValue_ConsumedAsNoop verifies pressing Y inside the schema
-// detail view does not write to the clipboard.
-func TestDetailView_CopyValue_ConsumedAsNoop(t *testing.T) {
+// TestDetailView_CopyValue_CopiesRootObjectWhenNoTarget verifies pressing Y
+// inside a detail view with no drillable targets copies the root detail object.
+func TestDetailView_CopyValue_CopiesRootObjectWhenNoTarget(t *testing.T) {
 	captured := withCapturedClipboard(t)
 	m := newSchemaModel(t, listOfObjects(), listSchema())
 	obj := map[string]interface{}{"name": "alpha", "role": "primary"}
 	m.Node = obj
+	m.Path = "_[0]"
 	m.ViewMode = "detail"
 	m.DetailViewState = buildDetailViewModel(obj, m.DisplaySchema, m.WinWidth, m.WinHeight)
 
 	handled, _, _ := m.handleDetailViewKey("Y")
-	assert.True(t, handled, "detail view should consume Y")
-	assert.Empty(t, *captured, "Y in detail view must not write to clipboard")
+	assert.True(t, handled, "detail view should handle Y")
+	assert.Contains(t, *captured, `"name": "alpha"`)
+	assert.Contains(t, *captured, `"role": "primary"`)
+
+	handled, _, _ = m.handleDetailViewKey("y")
+	assert.True(t, handled, "detail view should handle y")
+	assert.Equal(t, "'_[0]'", *captured)
 }

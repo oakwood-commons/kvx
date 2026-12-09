@@ -2,11 +2,155 @@ package ui
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/oakwood-commons/kvx/internal/navigator"
 )
+
+// detailDrillFrame captures parent view state pushed onto Model.DetailDrillStack
+// when drilling from a graph, plan, or detail view into a child node.
+type detailDrillFrame struct {
+	ParentNode     any
+	ParentPath     string
+	ParentViewMode string // "detail", "graph", or "plan"
+	ChildPath      string // Normalized path of the drilled-in child node
+	SelectedID     string // Stable node/action ID for graph/plan live-update relocation
+	SelectedTarget int    // DetailViewModel.SelectedTarget before drilling
+	ScrollTop      int    // ScrollTop before drilling
+	Filter         string // DetailViewModel.Filter before drilling
+	SearchQuery    string // DetailViewModel.SearchQuery before drilling
+	CollapsedPaths map[string]bool
+}
+
+func cloneDetailDrillStack(stack []detailDrillFrame) []detailDrillFrame {
+	if len(stack) == 0 {
+		return nil
+	}
+	out := make([]detailDrillFrame, len(stack))
+	for i, f := range stack {
+		if len(f.CollapsedPaths) > 0 {
+			f.CollapsedPaths = maps.Clone(f.CollapsedPaths)
+		}
+		out[i] = f
+	}
+	return out
+}
+
+func (m *Model) activeDetailDrillFrame() (*detailDrillFrame, bool) {
+	if m == nil || len(m.DetailDrillStack) == 0 {
+		return nil, false
+	}
+	return &m.DetailDrillStack[len(m.DetailDrillStack)-1], true
+}
+
+func (m *Model) activeDrillOrigin(parentViewMode string) (*detailDrillFrame, int, bool) {
+	if m == nil {
+		return nil, -1, false
+	}
+	for i := len(m.DetailDrillStack) - 1; i >= 0; i-- {
+		if m.DetailDrillStack[i].ParentViewMode == parentViewMode {
+			return &m.DetailDrillStack[i], i, true
+		}
+	}
+	return nil, -1, false
+}
+
+func (m *Model) hasDrillOrigin(parentViewMode string) bool {
+	_, _, ok := m.activeDrillOrigin(parentViewMode)
+	return ok
+}
+
+func (m *Model) isAtDetailDrillChildPath() bool {
+	top, ok := m.activeDetailDrillFrame()
+	if !ok {
+		return false
+	}
+	return normalizePathForModel(m.Path) == top.ChildPath
+}
+
+func (m *Model) rebaseDetailDrillStackFrom(startIdx int, oldPrefix, newPrefix string) {
+	if m == nil || oldPrefix == "" || oldPrefix == newPrefix {
+		return
+	}
+	for i := startIdx; i < len(m.DetailDrillStack); i++ {
+		if isWithinGraphDrillSubtree(m.DetailDrillStack[i].ParentPath, oldPrefix) {
+			m.DetailDrillStack[i].ParentPath = newPrefix + m.DetailDrillStack[i].ParentPath[len(oldPrefix):]
+		}
+		if isWithinGraphDrillSubtree(m.DetailDrillStack[i].ChildPath, oldPrefix) {
+			m.DetailDrillStack[i].ChildPath = newPrefix + m.DetailDrillStack[i].ChildPath[len(oldPrefix):]
+		}
+	}
+}
+
+func (m *Model) resolveDrillParentNode(targetPath string, fallback any) (any, string) {
+	if targetPath == "" {
+		return m.navRoot(), ""
+	}
+	resolved, err := navigator.Resolve(m.navRoot(), targetPath)
+	if err != nil {
+		if fallback != nil {
+			return fallback, targetPath
+		}
+		return m.navRoot(), ""
+	}
+	return resolved, targetPath
+}
+
+func (m *Model) refreshDetailDrillParentNodes() {
+	if m == nil {
+		return
+	}
+	for i := range m.DetailDrillStack {
+		if m.DetailDrillStack[i].ParentViewMode != "detail" {
+			continue
+		}
+		if m.DetailDrillStack[i].ParentPath == "" {
+			m.DetailDrillStack[i].ParentNode = m.navRoot()
+		} else if resolved, err := navigator.Resolve(m.navRoot(), m.DetailDrillStack[i].ParentPath); err == nil {
+			m.DetailDrillStack[i].ParentNode = resolved
+		}
+	}
+}
+
+func (m *Model) pruneDetailDrillStackForLivePath(resolvedPath string) *detailDrillFrame {
+	if m == nil || len(m.DetailDrillStack) == 0 {
+		return nil
+	}
+	normResolved := normalizePathForModel(resolvedPath)
+	keep := 0
+	for keep < len(m.DetailDrillStack) && isWithinGraphDrillSubtree(normResolved, m.DetailDrillStack[keep].ChildPath) {
+		keep++
+	}
+	if keep == len(m.DetailDrillStack) {
+		return nil
+	}
+	popped := m.DetailDrillStack[keep]
+	m.DetailDrillStack = m.DetailDrillStack[:keep]
+	if normResolved == popped.ParentPath {
+		return &popped
+	}
+	return nil
+}
+
+func (m *Model) restoreDetailFrameState(dv *DetailViewModel, frame detailDrillFrame) {
+	if m == nil || dv == nil {
+		return
+	}
+	dv.Filter = frame.Filter
+	dv.SearchQuery = frame.SearchQuery
+	if len(frame.CollapsedPaths) > 0 {
+		dv.CollapsedPaths = maps.Clone(frame.CollapsedPaths)
+		dv.foldRev++
+	}
+	dv.ensureSections(m.WinWidth, m.NoColor)
+	dv.SelectedTarget = frame.SelectedTarget
+	dv.clampSelectedTarget()
+	dv.ScrollTop = frame.ScrollTop
+}
 
 // updateViewMode determines whether the current node should be rendered as a
 // list view, detail view, or the default table view based on the DisplaySchema.
@@ -88,18 +232,50 @@ func (m *Model) updateViewMode(node interface{}) {
 		return
 	}
 
-	// When explicitly drilled into a single plan action, show its detail view on the action itself,
-	// while nested sub-objects beneath that action use standard table navigation.
-	if m.PlanDrillActive {
-		if normalizePathForModel(m.Path) == m.PlanDrillNodePath {
-			if _, isObj := node.(map[string]interface{}); isObj && m.DisplaySchema.Detail != nil {
+	// Unified drill stack: handle nodes drilled into from plan, graph, or detail views.
+	if topFrame, hasDrill := m.activeDetailDrillFrame(); hasDrill {
+		normPath := normalizePathForModel(m.Path)
+		switch {
+		case normPath == topFrame.ChildPath && (topFrame.ParentViewMode == "plan" || topFrame.ParentViewMode == "graph"):
+			if obj, isObj := coerceDetailMap(node); isObj && m.DisplaySchema.Detail != nil {
 				m.ViewMode = "detail"
-				m.DetailViewState = buildDetailViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
+				m.DetailViewState = buildDetailViewModel(obj, m.DisplaySchema, m.WinWidth, m.WinHeight)
 				m.ListViewState = nil
 				m.DiffViewState = nil
 				m.GraphViewState = nil
 				m.PlanViewState = nil
 				m.FormViewState = nil
+				return
+			}
+		case normPath == topFrame.ChildPath && topFrame.ParentViewMode == "detail":
+			if obj, isObj := coerceDetailMap(node); isObj && m.DisplaySchema.Detail != nil && detailSchemaMatchesObject(obj, m.DisplaySchema.Detail) {
+				m.ViewMode = "detail"
+				m.DetailViewState = buildDetailViewModel(obj, m.DisplaySchema, m.WinWidth, m.WinHeight)
+				m.ListViewState = nil
+				m.DiffViewState = nil
+				m.GraphViewState = nil
+				m.PlanViewState = nil
+				m.FormViewState = nil
+				return
+			}
+			if m.DisplaySchema.List != nil && m.DisplaySchema.List.TitleField != "" && isHomogeneousObjectArray(node) {
+				m.activateListViewMode(node)
+				return
+			}
+		case m.ViewMode == "detail" && len(m.ListDrillStack) > 0 && m.ListDrillStack[len(m.ListDrillStack)-1].ItemPath == normPath:
+			if obj, isObj := coerceDetailMap(node); isObj && m.DisplaySchema.Detail != nil {
+				m.ViewMode = "detail"
+				m.DetailViewState = buildDetailViewModel(obj, m.DisplaySchema, m.WinWidth, m.WinHeight)
+				m.ListViewState = nil
+				m.DiffViewState = nil
+				m.GraphViewState = nil
+				m.PlanViewState = nil
+				m.FormViewState = nil
+				return
+			}
+		case !m.hasDrillOrigin("plan") && !m.hasDrillOrigin("graph"):
+			if m.DisplaySchema.List != nil && m.DisplaySchema.List.TitleField != "" && isHomogeneousObjectArray(node) {
+				m.activateListViewMode(node)
 				return
 			}
 		}
@@ -128,31 +304,6 @@ func (m *Model) updateViewMode(node interface{}) {
 		m.StatusViewState = nil
 		m.DiffViewState = nil
 		m.GraphViewState = nil
-		m.FormViewState = nil
-		return
-	}
-
-	// When explicitly drilled into a single graph node, show its detail view on the node itself,
-	// while nested sub-objects beneath that node use standard table navigation.
-	if m.GraphDrillActive {
-		if normalizePathForModel(m.Path) == m.GraphDrillNodePath {
-			if _, isObj := node.(map[string]interface{}); isObj && m.DisplaySchema.Detail != nil {
-				m.ViewMode = "detail"
-				m.DetailViewState = buildDetailViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
-				m.ListViewState = nil
-				m.DiffViewState = nil
-				m.GraphViewState = nil
-				m.PlanViewState = nil
-				m.FormViewState = nil
-				return
-			}
-		}
-		m.ViewMode = ""
-		m.ListViewState = nil
-		m.DetailViewState = nil
-		m.DiffViewState = nil
-		m.GraphViewState = nil
-		m.PlanViewState = nil
 		m.FormViewState = nil
 		return
 	}
@@ -202,28 +353,32 @@ func (m *Model) updateViewMode(node interface{}) {
 
 	// Check if node is a homogeneous array of objects for list view
 	if m.DisplaySchema.List != nil && m.DisplaySchema.List.TitleField != "" && isHomogeneousObjectArray(node) {
-		m.ViewMode = "list"
-		lv := buildListViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
-		if lv != nil && m.ListSelectedID != "" && normalizePathForModel(m.Path) == m.ListSelectedPath {
-			for idx, it := range lv.Items {
-				if it.ID == m.ListSelectedID {
-					lv.Selected = idx
-					break
-				}
-			}
-		}
-		m.ListViewState = lv
-		m.DetailViewState = nil
-		m.DiffViewState = nil
-		m.GraphViewState = nil
-		m.PlanViewState = nil
-		m.FormViewState = nil
+		m.activateListViewMode(node)
 		return
 	}
 
 	// Default: table view
 	m.ViewMode = ""
 	m.ListViewState = nil
+	m.DetailViewState = nil
+	m.DiffViewState = nil
+	m.GraphViewState = nil
+	m.PlanViewState = nil
+	m.FormViewState = nil
+}
+
+func (m *Model) activateListViewMode(node interface{}) {
+	m.ViewMode = "list"
+	lv := buildListViewModel(node, m.DisplaySchema, m.WinWidth, m.WinHeight)
+	if lv != nil && m.ListSelectedID != "" && normalizePathForModel(m.Path) == m.ListSelectedPath {
+		for idx, it := range lv.Items {
+			if it.ID == m.ListSelectedID {
+				lv.Selected = idx
+				break
+			}
+		}
+	}
+	m.ListViewState = lv
 	m.DetailViewState = nil
 	m.DiffViewState = nil
 	m.GraphViewState = nil
@@ -246,21 +401,30 @@ func (m *Model) schemaViewApplies() bool {
 	if m.DisplaySchema.Diff != nil && isDiffViewNode(m.Node, m.DisplaySchema.Diff) {
 		return true
 	}
-	if !m.PlanDrillActive && m.DisplaySchema.Plan != nil && isPlanViewNode(m.Node, m.DisplaySchema.Plan) {
+	if !m.hasDrillOrigin("plan") && m.DisplaySchema.Plan != nil && isPlanViewNode(m.Node, m.DisplaySchema.Plan) {
 		return true
 	}
-	if !m.GraphDrillActive && m.DisplaySchema.Graph != nil && isGraphViewNode(m.Node, m.DisplaySchema.Graph) {
+	if !m.hasDrillOrigin("graph") && m.DisplaySchema.Graph != nil && isGraphViewNode(m.Node, m.DisplaySchema.Graph) {
 		return true
 	}
 	if m.DisplaySchema.List != nil && m.DisplaySchema.List.TitleField != "" && isHomogeneousObjectArray(m.Node) {
 		return true
 	}
-	if _, isMap := m.Node.(map[string]interface{}); isMap && m.DisplaySchema.Detail != nil {
-		if m.PlanDrillActive && normalizePathForModel(m.Path) == m.PlanDrillNodePath {
-			return true
-		}
-		if m.GraphDrillActive && normalizePathForModel(m.Path) == m.GraphDrillNodePath {
-			return true
+	if obj, isMap := coerceDetailMap(m.Node); isMap && m.DisplaySchema.Detail != nil {
+		if topFrame, hasDrill := m.activeDetailDrillFrame(); hasDrill {
+			normPath := normalizePathForModel(m.Path)
+			if normPath == topFrame.ChildPath {
+				if topFrame.ParentViewMode == "plan" || topFrame.ParentViewMode == "graph" {
+					return true
+				}
+				if topFrame.ParentViewMode == "detail" {
+					return detailSchemaMatchesObject(obj, m.DisplaySchema.Detail)
+				}
+			}
+			if len(m.ListDrillStack) > 0 && m.ListDrillStack[len(m.ListDrillStack)-1].ItemPath == normPath {
+				return true
+			}
+			return false
 		}
 		if m.DisplaySchema.List == nil && m.DisplaySchema.Graph == nil && m.DisplaySchema.Plan == nil && m.DisplaySchema.Diff == nil && (m.Path == "" || m.Path == "_") {
 			return true
@@ -476,13 +640,11 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 				m.DetailSourcePath = m.Path
 				m.ListSelectedID = item.ID
 				m.ListSelectedPath = normSource
-				if item.ID != "" {
-					m.ListDrillStack = append(m.ListDrillStack, listDrillFrame{
-						SourcePath: normSource,
-						SelectedID: item.ID,
-						ItemPath:   normPath,
-					})
-				}
+				m.ListDrillStack = append(m.ListDrillStack, listDrillFrame{
+					SourcePath: normSource,
+					SelectedID: item.ID,
+					ItemPath:   normPath,
+				})
 				m.storeCursorForPath(m.Path)
 				m.ViewMode = "detail"
 				newModel := m.NavigateTo(arr[item.Index], normPath)
@@ -613,13 +775,11 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			m.DetailSourcePath = m.Path
 			m.ListSelectedID = item.ID
 			m.ListSelectedPath = normSource
-			if item.ID != "" {
-				m.ListDrillStack = append(m.ListDrillStack, listDrillFrame{
-					SourcePath: normSource,
-					SelectedID: item.ID,
-					ItemPath:   normPath,
-				})
-			}
+			m.ListDrillStack = append(m.ListDrillStack, listDrillFrame{
+				SourcePath: normSource,
+				SelectedID: item.ID,
+				ItemPath:   normPath,
+			})
 			m.storeCursorForPath(m.Path)
 
 			// Force detail view mode before NavigateTo
@@ -734,10 +894,15 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	}
 
 	dv := m.DetailViewState
+	dv.FlashMsg = ""
+	dv.FlashIsError = false
+	dv.ensureSections(m.WinWidth, m.NoColor)
 	if m.AdvancedSearchActive && dv.HasSchemaSection() {
 		if m.ListPanelMode == ListPanelModeFilter && dv.Filter != m.AdvancedSearchQuery {
 			dv.Filter = m.AdvancedSearchQuery
+			dv.SelectedTarget = 0
 			dv.ScrollTop = 0
+			dv.ensureSections(m.WinWidth, m.NoColor)
 		}
 		switch keyStr {
 		case "esc":
@@ -748,6 +913,7 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			if m.ListPanelMode == ListPanelModeFilter {
 				dv.Filter = ""
 			}
+			dv.SelectedTarget = 0
 			dv.ScrollTop = 0
 			m.ListPanelMode = ""
 			return true, m, nil
@@ -756,17 +922,16 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			m.SearchInput.Blur()
 			if m.ListPanelMode == ListPanelModeSearch {
 				dv.SearchQuery = m.AdvancedSearchQuery
+				dv.SelectedTarget = 0
 				dv.ScrollTop = 0
 			}
 			m.ListPanelMode = ""
 			return true, m, nil
 		case "up":
-			if dv.ScrollTop > 0 {
-				dv.ScrollTop--
-			}
+			dv.stepTarget(-1)
 			return true, m, nil
 		case "down":
-			dv.ScrollTop++
+			dv.stepTarget(1)
 			return true, m, nil
 		case "ctrl+c":
 			return true, m, tea.Quit
@@ -787,13 +952,11 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 
 	switch action { //nolint:exhaustive // only navigation subset applies in detail view
 	case VimActionUp:
-		if dv.ScrollTop > 0 {
-			dv.ScrollTop--
-		}
+		dv.stepTarget(-1)
 		return true, m, nil
 
 	case VimActionDown:
-		dv.ScrollTop++
+		dv.stepTarget(1)
 		return true, m, nil
 
 	case VimActionForward, VimActionEnter:
@@ -803,17 +966,22 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 				return true, resModel, cmd
 			}
 		}
-		// Consume forward/enter as no-ops when no form action is attached.
+		if target, ok := dv.selectedNavTarget(); ok {
+			resModel := m.drillIntoDetailTarget(dv, target)
+			return true, resModel, nil
+		}
 		return true, m, nil
 
 	case VimActionBack:
 		if dv.Filter != "" {
 			dv.Filter = ""
+			dv.SelectedTarget = 0
 			dv.ScrollTop = 0
 			return true, m, nil
 		}
 		if dv.SearchQuery != "" {
 			dv.SearchQuery = ""
+			dv.SelectedTarget = 0
 			dv.ScrollTop = 0
 			return true, m, nil
 		}
@@ -821,10 +989,14 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, result, cmd
 
 	case VimActionTop:
+		dv.SelectedTarget = 0
 		dv.ScrollTop = 0
 		return true, m, nil
 
 	case VimActionBottom:
+		if len(dv.Targets) > 0 {
+			dv.SelectedTarget = len(dv.Targets) - 1
+		}
 		dv.ScrollTop = dv.MaxScroll()
 		return true, m, nil
 
@@ -855,11 +1027,13 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	case VimActionClearSearch:
 		if dv.Filter != "" {
 			dv.Filter = ""
+			dv.SelectedTarget = 0
 			dv.ScrollTop = 0
 			return true, m, nil
 		}
 		if dv.SearchQuery != "" {
 			dv.SearchQuery = ""
+			dv.SelectedTarget = 0
 			dv.ScrollTop = 0
 			return true, m, nil
 		}
@@ -868,9 +1042,11 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	case VimActionNextMatch, VimActionPrevMatch:
 		return true, m, nil
 
-	case VimActionCopy, VimActionCopyValue:
-		// Copy not applicable in display schema detail view; consume.
-		return true, m, nil
+	case VimActionCopy:
+		return true, m, m.copyDetailPath()
+
+	case VimActionCopyValue:
+		return true, m, m.copyDetailValue()
 
 	case VimActionToggleView:
 		return true, m, menuActionToggleView(m)
@@ -898,6 +1074,7 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		if keyStr == "backspace" && dv.HasSchemaSection() && dv.Filter != "" {
 			runes := []rune(dv.Filter)
 			dv.Filter = string(runes[:len(runes)-1])
+			dv.SelectedTarget = 0
 			dv.ScrollTop = 0
 			return true, m, nil
 		}
@@ -907,6 +1084,7 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			} else {
 				dv.SearchQuery = ""
 			}
+			dv.SelectedTarget = 0
 			dv.ScrollTop = 0
 			return true, m, nil
 		}
@@ -915,6 +1093,108 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	}
 
 	return false, m, nil
+}
+
+func (m *Model) drillIntoDetailTarget(dv *DetailViewModel, target detailNavTarget) tea.Model {
+	if m == nil || dv == nil {
+		return m
+	}
+	parentPath := normalizePathForModel(m.Path)
+	childPath := appendDetailRelPath(parentPath, target.RelPath)
+	if childPath == parentPath {
+		return m
+	}
+
+	var collapsed map[string]bool
+	if len(dv.CollapsedPaths) > 0 {
+		collapsed = maps.Clone(dv.CollapsedPaths)
+	}
+	m.DetailSourcePath = m.Path
+	m.storeCursorForPath(m.Path)
+	m.DetailDrillStack = append(m.DetailDrillStack, detailDrillFrame{
+		ParentNode:     m.Node,
+		ParentPath:     parentPath,
+		ParentViewMode: "detail",
+		ChildPath:      childPath,
+		SelectedTarget: dv.SelectedTarget,
+		ScrollTop:      dv.ScrollTop,
+		Filter:         dv.Filter,
+		SearchQuery:    dv.SearchQuery,
+		CollapsedPaths: collapsed,
+	})
+
+	newModel := m.NavigateTo(target.Node, childPath)
+	newModel.PathKeys = parsePathKeys(newModel.Path)
+	newModel.applyLayout(true)
+	return newModel
+}
+
+func (m *Model) copyDetailPath() tea.Cmd {
+	if m == nil || m.DetailViewState == nil {
+		return nil
+	}
+	dv := m.DetailViewState
+	dv.ensureSections(m.WinWidth, m.NoColor)
+	path := normalizePathForModel(m.Path)
+	if target, ok := dv.selectedNavTarget(); ok {
+		path = appendDetailRelPath(path, target.RelPath)
+	}
+	expr := m.formatNavPathForDisplay(path)
+	if expr == "" {
+		expr = m.formatNavPathForDisplay("")
+	}
+	cliSafe := makePathCLISafe(expr)
+	if err := copyToClipboard(cliSafe); err != nil {
+		msg := fmt.Sprintf("Clipboard unavailable: %v", err)
+		m.ErrMsg = msg
+		m.StatusType = "error"
+		dv.FlashMsg = msg
+		dv.FlashIsError = true
+	} else {
+		msg := fmt.Sprintf("Copied: %s", cliSafe)
+		m.ErrMsg = msg
+		m.StatusType = "success"
+		dv.FlashMsg = msg
+		dv.FlashIsError = false
+	}
+	return nil
+}
+
+func (m *Model) copyDetailValue() tea.Cmd {
+	if m == nil || m.DetailViewState == nil {
+		return nil
+	}
+	dv := m.DetailViewState
+	dv.ensureSections(m.WinWidth, m.NoColor)
+	var val any
+	if dv.Object != nil {
+		val = dv.Object
+	} else {
+		val = m.Node
+	}
+	if target, ok := dv.selectedNavTarget(); ok {
+		val = target.Node
+	}
+	payload, summary, isJSON := formatCopyValue(val)
+	if err := copyToClipboard(payload); err != nil {
+		msg := fmt.Sprintf("Clipboard unavailable: %v", err)
+		m.ErrMsg = msg
+		m.StatusType = "error"
+		dv.FlashMsg = msg
+		dv.FlashIsError = true
+		return nil
+	}
+	var msg string
+	if isJSON {
+		msg = fmt.Sprintf("Copied value (JSON, %d bytes)", len(payload))
+	} else {
+		msg = fmt.Sprintf("Copied value: %s", summary)
+	}
+	m.ErrMsg = msg
+	m.StatusType = "success"
+	dv.FlashMsg = msg
+	dv.FlashIsError = false
+	return nil
 }
 
 // renderCustomViewContent renders the content for custom view modes (list, detail, status).
@@ -1034,6 +1314,7 @@ func (m *Model) syncCustomViewFilter() {
 	}
 	if m.ViewMode == "detail" && m.DetailViewState != nil && m.DetailViewState.HasSchemaSection() && m.DetailViewState.Filter != m.AdvancedSearchQuery {
 		m.DetailViewState.Filter = m.AdvancedSearchQuery
+		m.DetailViewState.SelectedTarget = 0
 		m.DetailViewState.ScrollTop = 0
 	}
 }

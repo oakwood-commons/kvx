@@ -191,12 +191,12 @@ func TestPlanViewModel_NavigationSearchSplitAndDrill(t *testing.T) {
 		// Enter drills into child action raw table; Esc returns to plan with same selection.
 		_, res, _ = m.handlePlanViewKey("enter")
 		m = *res.(*Model)
-		assert.True(t, m.PlanDrillActive)
+		assert.True(t, m.hasDrillOrigin("plan"))
 		assert.Equal(t, "_.actions[1].children[0]", m.Path)
 
 		backRes, _ := m.navigateBack()
 		m = *backRes.(*Model)
-		assert.False(t, m.PlanDrillActive)
+		assert.False(t, m.hasDrillOrigin("plan"))
 		assert.Equal(t, "plan", m.ViewMode)
 		assert.Equal(t, "provision-db/seed-schema", m.PlanViewState.SelectedActionID())
 	})

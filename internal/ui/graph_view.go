@@ -297,8 +297,14 @@ func (m *Model) syncLiveCurrentNode() any {
 func (m *Model) drillIntoGraphNode(gv *GraphViewModel, selNode formatter.GraphNode) (tea.Model, tea.Cmd) {
 	return m.drillIntoStageItem(selNode.RawObject, gv.ChildNavPath(m.Path, selNode), func(normPath string) {
 		m.GraphSelectedID = selNode.ID
-		m.GraphDrillActive = true
-		m.GraphDrillNodePath = normPath
+		m.DetailDrillStack = append(m.DetailDrillStack, detailDrillFrame{
+			ParentNode:     m.Node,
+			ParentPath:     normalizePathForModel(m.Path),
+			ParentViewMode: "graph",
+			ChildPath:      normPath,
+			SelectedID:     selNode.ID,
+			ScrollTop:      gv.ScrollTop,
+		})
 	})
 }
 

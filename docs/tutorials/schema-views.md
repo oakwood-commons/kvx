@@ -141,6 +141,8 @@ Each entry in `x-kvx-detail.sections` groups one or more `fields` under an optio
 
 Any object properties not listed in `sections` (and not excluded via `hiddenFields`) are automatically collected into a trailing `Other` table section so no data is hidden accidentally.
 
+In interactive mode (`-i`), composite fields in `table` sections, object rows in inline tables, and nested property nodes in `schema` sections are selectable with `j`/`k` (`Up`/`Down`). Press `Enter`, `l`, or `Right` to drill into a selected child node (re-applying `x-kvx-detail` for matching recursive objects or falling back to the generic explorer view for arbitrary nested maps), and `Esc`, `h`, `Left`, or `Backspace` to return while restoring your selection and scroll position. Non-root paths remain visible as breadcrumbs in the bottom panel border, and `y`/`Y` (`Alt+w`/`Alt+W`) copy the selected target's path or value (falling back to the current detail object when a card has no drillable targets).
+
 ### Non-Interactive Static Card Output (`-o card` and `tui.RenderCard`)
 
 For CLI commands and scripts that want to emit a rich, width-wrapped `x-kvx-detail` document directly to terminal scrollback without viewport clipping or interactive footer hotkeys, use `-o card` (or `-o auto` when evaluating a single object with an `x-kvx-detail` schema). Static cards render with a rounded outer card border by default:

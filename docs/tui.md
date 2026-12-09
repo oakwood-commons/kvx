@@ -156,7 +156,7 @@ Use `layout: "schema"` inside an `x-kvx-detail` section (or call `tui.RenderSche
 - **Accepted inputs**: Standard JSON Schema objects (`properties`, `required`, `items`, `additionalProperties`, `allOf`/`anyOf`/`oneOf`, and `$defs`/`definitions` with cyclic `$ref` and max-depth guards) or pre-normalized field slices/maps (`name`, `type`, `required`, `description`, `default`, `enum`, `validation`, `example`, `fields`/`children`).
 - **Rendered structure**: Each property renders a `name <type> *` header (`*` when required), wrapped description (supporting inline code spans), dim `Default:`, `Enum:`, `Validation:`, and `Example:` metadata lines, and indented nested object/array children. Order top-level properties explicitly via `section.columnOrder` or `SchemaDocOptions.FieldOrder`.
 - **Programmatic options (`tui.SchemaDocOptions`)**: Configure `Width`, `NoColor`, `Title`, `MaxDepth` (default `12`), `FieldOrder`, `Theme`, `Filter`, and `Collapsed`.
-- **Interactive mode (`-i`)**: Supports `/` deep search, `f` real-time property filtering (intersected with `/` when both are active), `v` raw-table toggle, and `Space` to collapse or expand nested object/array subtrees.
+- **Interactive mode (`-i`)**: Supports `j`/`k` (`Up`/`Down`) target stepping with `Enter`/`l`/`Right` drill-in (and `Esc`/`h`/`Left`/`Backspace` back-navigation with breadcrumbs in the panel border), `y`/`Y` (`Alt+w`/`Alt+W`) path and value copy, `/` deep search, `f` real-time property filtering (intersected with `/` when both are active), `v` raw-table toggle, and `Space` to collapse or expand nested object/array subtrees.
 
 ```json
 {

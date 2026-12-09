@@ -262,17 +262,14 @@ type Model struct {
 	ListSelectedID         string                          // Selected list item ID preserved for ListSelectedPath
 	ListSelectedPath       string                          // Normalized list container path owning ListSelectedID
 	ListDrillStack         []listDrillFrame                // Drilled-in ancestor list items from outermost to innermost
+	DetailDrillStack       []detailDrillFrame              // Unified drill stack for graph, plan, and detail views
 	DetailViewState        *DetailViewModel                // State for detail view rendering
 	StatusViewState        *StatusViewModel                // State for status view rendering
 	DiffViewState          *DiffViewModel                  // State for side-by-side diff view rendering
 	GraphViewState         *GraphViewModel                 // State for phased DAG graph view rendering
 	GraphSelectedID        string                          // Selected DAG node ID preserved across detail drill-in
-	GraphDrillActive       bool                            // Whether currently drilled into a single DAG node
-	GraphDrillNodePath     string                          // Normalized path of the drilled-in DAG node
 	PlanViewState          *PlanViewModel                  // State for phased execution plan rendering
 	PlanSelectedID         string                          // Selected plan action ID preserved across detail drill-in
-	PlanDrillActive        bool                            // Whether currently drilled into a single plan action
-	PlanDrillNodePath      string                          // Normalized path of the drilled-in plan action
 	FormViewState          *FormViewModel                  // State for schema-driven interactive form rendering
 	OnFormSubmit           FormSubmitFunc                  // Optional callback invoked when x-kvx-form is submitted
 	OnFormPreview          FormPreviewFunc                 // Optional callback invoked to preview current x-kvx-form values
@@ -286,28 +283,29 @@ type Model struct {
 	PreRawViewMode         string                          // ViewMode saved when entering raw view, used to restore list/detail on toggle-back
 
 	// Snapshot of list/detail/diff state captured when entering raw view, restored on toggle-back.
-	preRawListSelected      int
-	preRawListScrollTop     int
-	preRawListFilter        string
-	preRawListSearchQuery   string
-	preRawDetailScrollTop   int
-	preRawDetailFilter      string
-	preRawDetailSearchQuery string
-	preRawDetailCollapsed   map[string]bool
-	preRawDiffSelected      int
-	preRawDiffScrollTop     int
-	preRawDiffDetailScroll  int
-	preRawDiffKindFilter    string
-	preRawDiffFilter        string
-	preRawDiffSearchQuery   string
-	preRawGraphSelectedID   string
-	preRawGraphScrollTop    int
-	preRawGraphFilter       string
-	preRawGraphSearchQuery  string
-	preRawPlanSelectedID    string
-	preRawPlanScrollTop     int
-	preRawPlanFilter        string
-	preRawPlanSearchQuery   string
+	preRawListSelected         int
+	preRawListScrollTop        int
+	preRawListFilter           string
+	preRawListSearchQuery      string
+	preRawDetailSelectedTarget int
+	preRawDetailScrollTop      int
+	preRawDetailFilter         string
+	preRawDetailSearchQuery    string
+	preRawDetailCollapsed      map[string]bool
+	preRawDiffSelected         int
+	preRawDiffScrollTop        int
+	preRawDiffDetailScroll     int
+	preRawDiffKindFilter       string
+	preRawDiffFilter           string
+	preRawDiffSearchQuery      string
+	preRawGraphSelectedID      string
+	preRawGraphScrollTop       int
+	preRawGraphFilter          string
+	preRawGraphSearchQuery     string
+	preRawPlanSelectedID       string
+	preRawPlanScrollTop        int
+	preRawPlanFilter           string
+	preRawPlanSearchQuery      string
 
 	// Master-detail split preview pane state
 	SplitPreviewMode        string
@@ -516,45 +514,36 @@ func (m *Model) evaluateForOutput(evalExpr string, preferProjection bool) (inter
 // navigateBack handles back navigation (going to parent node).
 // This is used by vim 'h' key and left arrow.
 func (m *Model) navigateBack() (tea.Model, tea.Cmd) {
-	// Returning directly from a drilled-in plan action restores the parent plan view and selected action.
-	if m.PlanDrillActive && (m.ViewMode == "detail" || normalizePathForModel(m.Path) == m.PlanDrillNodePath) {
-		targetPath := m.DetailSourcePath
-		m.PlanDrillActive = false
-		m.PlanDrillNodePath = ""
-		var newNode interface{}
-		var err error
-		if targetPath == "" {
-			newNode = m.navRoot()
-		} else {
-			newNode, err = navigator.Resolve(m.navRoot(), targetPath)
-			if err != nil {
-				newNode = m.navRoot()
-				targetPath = ""
-			}
-		}
-		newModel := m.NavigateTo(newNode, targetPath)
-		newModel.updateDecodedState()
-		newModel.applyLayout(true)
-		return newModel, nil
-	}
+	// Pop the active drill frame when returning directly from a drilled-in
+	// plan action, graph node, or detail target, restoring parent view state.
+	if top, ok := m.activeDetailDrillFrame(); ok && normalizePathForModel(m.Path) == top.ChildPath {
+		frame := *top
+		m.DetailDrillStack = m.DetailDrillStack[:len(m.DetailDrillStack)-1]
 
-	// Returning directly from a drilled-in DAG node restores the parent graph view and selected node.
-	if m.GraphDrillActive && (m.ViewMode == "detail" || normalizePathForModel(m.Path) == m.GraphDrillNodePath) {
-		targetPath := m.DetailSourcePath
-		m.GraphDrillActive = false
-		m.GraphDrillNodePath = ""
-		var newNode interface{}
-		var err error
-		if targetPath == "" {
-			newNode = m.navRoot()
-		} else {
-			newNode, err = navigator.Resolve(m.navRoot(), targetPath)
-			if err != nil {
-				newNode = m.navRoot()
-				targetPath = ""
+		targetPath := frame.ParentPath
+		var parentNode interface{}
+		switch frame.ParentViewMode {
+		case "plan":
+			if frame.SelectedID != "" {
+				m.PlanSelectedID = frame.SelectedID
+			}
+			parentNode, targetPath = m.resolveDrillParentNode(targetPath, frame.ParentNode)
+		case "graph":
+			if frame.SelectedID != "" {
+				m.GraphSelectedID = frame.SelectedID
+			}
+			parentNode, targetPath = m.resolveDrillParentNode(targetPath, frame.ParentNode)
+		default:
+			parentNode, targetPath = m.resolveDrillParentNode(targetPath, frame.ParentNode)
+			if !m.ShowRawView && frame.ParentViewMode == "detail" {
+				m.ViewMode = "detail"
 			}
 		}
-		newModel := m.NavigateTo(newNode, targetPath)
+
+		newModel := m.NavigateTo(parentNode, targetPath)
+		if newModel.ViewMode == "detail" && newModel.DetailViewState != nil && frame.ParentViewMode == "detail" {
+			newModel.restoreDetailFrameState(newModel.DetailViewState, frame)
+		}
 		newModel.updateDecodedState()
 		newModel.applyLayout(true)
 		return newModel, nil
@@ -613,37 +602,35 @@ func (m *Model) openItemForm(formSchema *DisplaySchema, initValues any) (tea.Mod
 		clonedListDrill = make([]listDrillFrame, len(m.ListDrillStack))
 		copy(clonedListDrill, m.ListDrillStack)
 	}
+	clonedDetailDrill := cloneDetailDrillStack(m.DetailDrillStack)
 	m.FormParentState = &formParentReturnState{
-		ViewMode:           m.ViewMode,
-		Node:               m.Node,
-		ProjectionRoot:     m.ProjectionRoot,
-		ProjectionExpr:     m.ProjectionExpr,
-		Path:               m.Path,
-		PathKeys:           clonedKeys,
-		DetailSourcePath:   m.DetailSourcePath,
-		PathInputValue:     m.PathInput.Value(),
-		ExprDisplay:        m.ExprDisplay,
-		ExprType:           m.ExprType,
-		AllRows:            clonedRows,
-		AllRowKeys:         clonedRowKeys,
-		TableCursor:        m.Tbl.Cursor(),
-		DisplaySchema:      m.DisplaySchema,
-		ListViewState:      m.ListViewState,
-		ListSelectedID:     m.ListSelectedID,
-		ListSelectedPath:   m.ListSelectedPath,
-		ListDrillStack:     clonedListDrill,
-		DetailViewState:    m.DetailViewState,
-		GraphViewState:     m.GraphViewState,
-		GraphSelectedID:    m.GraphSelectedID,
-		GraphDrillActive:   m.GraphDrillActive,
-		GraphDrillNodePath: m.GraphDrillNodePath,
-		PlanViewState:      m.PlanViewState,
-		PlanSelectedID:     m.PlanSelectedID,
-		PlanDrillActive:    m.PlanDrillActive,
-		PlanDrillNodePath:  m.PlanDrillNodePath,
-		SplitFocusedRight:  m.SplitFocusedRight,
-		SplitRightScroll:   m.SplitRightScroll,
-		LiveUpdateSeq:      m.liveUpdateSeq,
+		ViewMode:          m.ViewMode,
+		Node:              m.Node,
+		ProjectionRoot:    m.ProjectionRoot,
+		ProjectionExpr:    m.ProjectionExpr,
+		Path:              m.Path,
+		PathKeys:          clonedKeys,
+		DetailSourcePath:  m.DetailSourcePath,
+		PathInputValue:    m.PathInput.Value(),
+		ExprDisplay:       m.ExprDisplay,
+		ExprType:          m.ExprType,
+		AllRows:           clonedRows,
+		AllRowKeys:        clonedRowKeys,
+		TableCursor:       m.Tbl.Cursor(),
+		DisplaySchema:     m.DisplaySchema,
+		ListViewState:     m.ListViewState,
+		ListSelectedID:    m.ListSelectedID,
+		ListSelectedPath:  m.ListSelectedPath,
+		ListDrillStack:    clonedListDrill,
+		DetailDrillStack:  clonedDetailDrill,
+		DetailViewState:   m.DetailViewState,
+		GraphViewState:    m.GraphViewState,
+		GraphSelectedID:   m.GraphSelectedID,
+		PlanViewState:     m.PlanViewState,
+		PlanSelectedID:    m.PlanSelectedID,
+		SplitFocusedRight: m.SplitFocusedRight,
+		SplitRightScroll:  m.SplitRightScroll,
+		LiveUpdateSeq:     m.liveUpdateSeq,
 	}
 	m.SplitFocusedRight = false
 	m.DisplaySchema = formSchema
@@ -692,15 +679,12 @@ func (m *Model) restoreParentFromForm() (tea.Model, tea.Cmd) {
 	m.ListSelectedID = ps.ListSelectedID
 	m.ListSelectedPath = ps.ListSelectedPath
 	m.ListDrillStack = ps.ListDrillStack
+	m.DetailDrillStack = ps.DetailDrillStack
 	m.DetailViewState = ps.DetailViewState
 	m.GraphViewState = ps.GraphViewState
 	m.GraphSelectedID = ps.GraphSelectedID
-	m.GraphDrillActive = ps.GraphDrillActive
-	m.GraphDrillNodePath = ps.GraphDrillNodePath
 	m.PlanViewState = ps.PlanViewState
 	m.PlanSelectedID = ps.PlanSelectedID
-	m.PlanDrillActive = ps.PlanDrillActive
-	m.PlanDrillNodePath = ps.PlanDrillNodePath
 	m.SplitFocusedRight = ps.SplitFocusedRight
 	m.SplitRightScroll = ps.SplitRightScroll
 	m.syncSplitWidthState(m.WinWidth)
@@ -761,6 +745,8 @@ func (m *Model) enterFormPreview(previewData any) (tea.Model, tea.Cmd) {
 	}
 	m.FormParentState = nil
 	m.FormViewState = nil
+	m.DetailDrillStack = nil
+	m.ListDrillStack = nil
 	m.ShowRawView = false
 	m.PreRawViewMode = ""
 	m.DecodedActive = false
@@ -786,6 +772,8 @@ func (m *Model) restoreFormFromPreview() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.FormPreviewReturnState = nil
+	m.DetailDrillStack = nil
+	m.ListDrillStack = nil
 	m.Root = prs.Root
 	m.Node = prs.Node
 	m.ProjectionRoot = prs.ProjectionRoot
@@ -2074,13 +2062,14 @@ func isWithinGraphDrillSubtree(path, drillPath string) bool {
 // This updates the model in-place to avoid recreating components and prevent flicker.
 func (m *Model) NavigateTo(node interface{}, path string) *Model {
 	normalizedPath := normalizePathForModel(path)
-	if m.GraphDrillActive && !isWithinGraphDrillSubtree(normalizedPath, m.GraphDrillNodePath) {
-		m.GraphDrillActive = false
-		m.GraphDrillNodePath = ""
-	}
-	if m.PlanDrillActive && !isWithinGraphDrillSubtree(normalizedPath, m.PlanDrillNodePath) {
-		m.PlanDrillActive = false
-		m.PlanDrillNodePath = ""
+	if len(m.DetailDrillStack) > 0 {
+		keep := 0
+		for keep < len(m.DetailDrillStack) && isWithinGraphDrillSubtree(normalizedPath, m.DetailDrillStack[keep].ChildPath) {
+			keep++
+		}
+		if keep < len(m.DetailDrillStack) {
+			m.DetailDrillStack = m.DetailDrillStack[:keep]
+		}
 	}
 	if len(m.ListDrillStack) > 0 {
 		keep := 0
@@ -4252,12 +4241,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
-		// When drilled into a raw node table from graph or plan view (no x-kvx-detail),
+		// When drilled into a raw node table from graph, plan, or detail view,
 		// allow Esc, Backspace, or Left arrow to return directly to the parent view.
 		if !m.InputFocused && !m.AdvancedSearchActive && !m.MapFilterActive &&
 			(!m.FilterActive || m.FilterBuffer == "") &&
-			((m.GraphDrillActive && normalizePathForModel(m.Path) == m.GraphDrillNodePath) ||
-				(m.PlanDrillActive && normalizePathForModel(m.Path) == m.PlanDrillNodePath)) &&
+			m.isAtDetailDrillChildPath() &&
 			(keyStr == "esc" || keyStr == "backspace" || ((keyStr == "left" || keyStr == "alt+left") && !m.SearchContextActive)) {
 			return m.navigateBack()
 		}
@@ -6455,7 +6443,8 @@ func (m Model) buildViewSnapshot() viewSnapshot {
 	snap.Debug = m.Debug.View()
 
 	// Footer
-	snap.Footer = renderFooterWithSplit(m.NoColor, m.AllowEditInput && (!m.DisplaySchema.HasCustomView() || m.ShowRawView), m.DisplaySchema.HasCustomView() && !m.ShowRawView, m.schemaViewApplies(), m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth, m.InputFocused, m.WinWidth, m.KeyMode)
+	hideCopy := m.DisplaySchema.HasCustomView() && !m.ShowRawView && m.ViewMode != "detail"
+	snap.Footer = renderFooterWithSplit(m.NoColor, m.AllowEditInput && (!m.DisplaySchema.HasCustomView() || m.ShowRawView), hideCopy, m.schemaViewApplies(), m.isSplitPreviewApplicable() && m.WinWidth >= DefaultSplitMinWidth, m.InputFocused, m.WinWidth, m.KeyMode)
 
 	return snap
 }
@@ -7183,20 +7172,25 @@ func (m *Model) handleMenuKey(keyStr string) (bool, tea.Cmd) {
 	}
 
 	actions := CurrentMenuActions()
-	// When a custom view is active, intercept actions that don't apply.
-	// Copy is swallowed because custom views manage their own copy via
-	// the action bar; search/filter are redirected or swallowed.
+	// When a custom view is active, route or intercept actions that differ
+	// from the default table explorer. Diff and detail views handle copy
+	// directly; other custom views swallow copy; search/filter are redirected
+	// or swallowed.
 	if cv := m.activeCustomView(); cv != nil &&
 		(item.Action == "search" || item.Action == "filter" || item.Action == "copy" || item.Action == "copy_value") {
 		if item.Action == "copy" {
 			if m.ViewMode == "diff" && m.DiffViewState != nil {
 				m.DiffViewState.copySelectedPath()
+			} else if m.ViewMode == "detail" && m.DetailViewState != nil {
+				return true, m.copyDetailPath()
 			}
 			return true, nil
 		}
 		if item.Action == "copy_value" {
 			if m.ViewMode == "diff" && m.DiffViewState != nil {
 				m.DiffViewState.copySelectedEntry()
+			} else if m.ViewMode == "detail" && m.DetailViewState != nil {
+				return true, m.copyDetailValue()
 			}
 			return true, nil
 		}
@@ -7395,6 +7389,7 @@ func (m *Model) captureSchemaViewState() {
 		m.preRawListSearchQuery = m.ListViewState.SearchQuery
 	}
 	if m.DetailViewState != nil {
+		m.preRawDetailSelectedTarget = m.DetailViewState.SelectedTarget
 		m.preRawDetailScrollTop = m.DetailViewState.ScrollTop
 		m.preRawDetailFilter = m.DetailViewState.Filter
 		m.preRawDetailSearchQuery = m.DetailViewState.SearchQuery
@@ -7439,13 +7434,16 @@ func (m *Model) restoreSchemaViewState() {
 		}
 	}
 	if m.DetailViewState != nil {
-		m.DetailViewState.ScrollTop = m.preRawDetailScrollTop
 		m.DetailViewState.Filter = m.preRawDetailFilter
 		m.DetailViewState.SearchQuery = m.preRawDetailSearchQuery
 		if len(m.preRawDetailCollapsed) > 0 {
 			m.DetailViewState.CollapsedPaths = maps.Clone(m.preRawDetailCollapsed)
 			m.DetailViewState.foldRev++
 		}
+		m.DetailViewState.ensureSections(m.WinWidth, m.NoColor)
+		m.DetailViewState.SelectedTarget = m.preRawDetailSelectedTarget
+		m.DetailViewState.clampSelectedTarget()
+		m.DetailViewState.ScrollTop = m.preRawDetailScrollTop
 	}
 	if m.DiffViewState != nil {
 		if m.preRawDiffKindFilter != "" {
@@ -7477,6 +7475,7 @@ func (m *Model) restoreSchemaViewState() {
 	m.preRawListScrollTop = 0
 	m.preRawListFilter = ""
 	m.preRawListSearchQuery = ""
+	m.preRawDetailSelectedTarget = 0
 	m.preRawDetailScrollTop = 0
 	m.preRawDetailFilter = ""
 	m.preRawDetailSearchQuery = ""
@@ -7615,6 +7614,9 @@ func menuActionFilter(m *Model) tea.Cmd {
 }
 
 func menuActionCopy(m *Model) tea.Cmd {
+	if !m.InputFocused && m.ViewMode == "detail" && m.DetailViewState != nil {
+		return m.copyDetailPath()
+	}
 	// In expr mode, copy the typed expression verbatim.
 	// In table/search mode, compute the path from live model state so we do not
 	// depend on PathInput being synced with the cursor.
@@ -7640,6 +7642,9 @@ func menuActionCopy(m *Model) tea.Cmd {
 }
 
 func menuActionCopyValue(m *Model) tea.Cmd {
+	if !m.InputFocused && m.ViewMode == "detail" && m.DetailViewState != nil {
+		return m.copyDetailValue()
+	}
 	value, err := m.resolveCopyValue()
 	if err != nil {
 		m.ErrMsg = fmt.Sprintf("Copy value error: %v", err)
@@ -7885,6 +7890,7 @@ func (m *Model) cloneExprResultModel(node interface{}) Model {
 	nm.preRawListScrollTop = m.preRawListScrollTop
 	nm.preRawListFilter = m.preRawListFilter
 	nm.preRawListSearchQuery = m.preRawListSearchQuery
+	nm.preRawDetailSelectedTarget = m.preRawDetailSelectedTarget
 	nm.preRawDetailScrollTop = m.preRawDetailScrollTop
 	nm.preRawDetailFilter = m.preRawDetailFilter
 	nm.preRawDetailSearchQuery = m.preRawDetailSearchQuery

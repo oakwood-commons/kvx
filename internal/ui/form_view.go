@@ -126,36 +126,33 @@ type formCancelMsg struct{}
 type formHardQuitMsg struct{}
 
 type formParentReturnState struct {
-	ViewMode           string
-	Node               any
-	ProjectionRoot     any
-	ProjectionExpr     string
-	Path               string
-	PathKeys           []string
-	DetailSourcePath   string
-	PathInputValue     string
-	ExprDisplay        string
-	ExprType           string
-	AllRows            []table.Row
-	AllRowKeys         []string
-	TableCursor        int
-	DisplaySchema      *DisplaySchema
-	ListViewState      *ListViewModel
-	ListSelectedID     string
-	ListSelectedPath   string
-	ListDrillStack     []listDrillFrame
-	DetailViewState    *DetailViewModel
-	GraphViewState     *GraphViewModel
-	GraphSelectedID    string
-	GraphDrillActive   bool
-	GraphDrillNodePath string
-	PlanViewState      *PlanViewModel
-	PlanSelectedID     string
-	PlanDrillActive    bool
-	PlanDrillNodePath  string
-	SplitFocusedRight  bool
-	SplitRightScroll   int
-	LiveUpdateSeq      int
+	ViewMode          string
+	Node              any
+	ProjectionRoot    any
+	ProjectionExpr    string
+	Path              string
+	PathKeys          []string
+	DetailSourcePath  string
+	PathInputValue    string
+	ExprDisplay       string
+	ExprType          string
+	AllRows           []table.Row
+	AllRowKeys        []string
+	TableCursor       int
+	DisplaySchema     *DisplaySchema
+	ListViewState     *ListViewModel
+	ListSelectedID    string
+	ListSelectedPath  string
+	ListDrillStack    []listDrillFrame
+	DetailDrillStack  []detailDrillFrame
+	DetailViewState   *DetailViewModel
+	GraphViewState    *GraphViewModel
+	GraphSelectedID   string
+	PlanViewState     *PlanViewModel
+	PlanSelectedID    string
+	SplitFocusedRight bool
+	SplitRightScroll  int
+	LiveUpdateSeq     int
 }
 
 type formPreviewReturnState struct {

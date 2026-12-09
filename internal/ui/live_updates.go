@@ -197,15 +197,15 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 	}
 
 	// 1b. Drilled into a single action from plan view: locate the action by stable ID in the updated plan.
-	if m.PlanDrillActive && m.DisplaySchema != nil && m.DisplaySchema.Plan != nil && m.PlanSelectedID != "" {
-		parentNode, parentPath := resolveLivePath(m.navRoot(), m.DetailSourcePath)
-		plan, ok := formatter.BuildExecutionPlan(parentNode, m.DisplaySchema.Plan, m.mergedColumnHints(nil), true)
+	if frame, idx, ok := m.activeDrillOrigin("plan"); ok && m.DisplaySchema != nil && m.DisplaySchema.Plan != nil && frame.SelectedID != "" {
+		parentNode, parentPath := resolveLivePath(m.navRoot(), frame.ParentPath)
+		plan, planOK := formatter.BuildExecutionPlan(parentNode, m.DisplaySchema.Plan, m.mergedColumnHints(nil), true)
 		var matched *formatter.PlanAction
-		if ok {
+		if planOK {
 			for si := range plan.Stages {
 				flat := formatter.FlattenStageActions(plan.Stages[si].Actions)
 				for ai := range flat {
-					if flat[ai].ID == m.PlanSelectedID {
+					if flat[ai].ID == frame.SelectedID {
 						matched = &flat[ai]
 						break
 					}
@@ -216,9 +216,8 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 			}
 		}
 		if matched == nil {
-			oldDrillPath := m.PlanDrillNodePath
-			m.PlanDrillActive = false
-			m.PlanDrillNodePath = ""
+			oldDrillPath := frame.ChildPath
+			m.DetailDrillStack = m.DetailDrillStack[:idx]
 			m.clearRemovedSubtreeSearchState(oldDrillPath)
 			m.Node = parentNode
 			m.Path = parentPath
@@ -229,7 +228,11 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		}
 		pvTmp := &PlanViewModel{Plan: plan}
 		updatedChildPath := normalizePathForModel(pvTmp.ChildNavPath(parentPath, *matched))
-		oldDrillPath := m.PlanDrillNodePath
+		oldDrillPath := frame.ChildPath
+		m.DetailDrillStack[idx].ParentNode = parentNode
+		m.DetailDrillStack[idx].ParentPath = parentPath
+		m.DetailDrillStack[idx].ChildPath = updatedChildPath
+		m.rebaseDetailDrillStackFrom(idx+1, oldDrillPath, updatedChildPath)
 		m.rebaseSubtreeStatePaths(oldDrillPath, updatedChildPath)
 		normCur := normalizePathForModel(m.Path)
 		if m.ViewMode == "detail" && m.DetailViewState != nil && m.DisplaySchema.Detail != nil && normCur == oldDrillPath {
@@ -237,7 +240,6 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 			m.Node = matched.RawObject
 			m.Path = updatedChildPath
 			m.PathKeys = parsePathKeys(updatedChildPath)
-			m.PlanDrillNodePath = updatedChildPath
 			m.DetailViewState = buildDetailViewModel(matched.RawObject, m.DisplaySchema, m.WinWidth, m.WinHeight)
 			restoreDetailViewInteractiveState(m.DetailViewState, prevDV)
 			m.applyLayout(true)
@@ -246,7 +248,6 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		if isWithinGraphDrillSubtree(normCur, oldDrillPath) {
 			suffix := normCur[len(oldDrillPath):]
 			m.Path = updatedChildPath + suffix
-			m.PlanDrillNodePath = updatedChildPath
 		}
 	}
 
@@ -257,14 +258,14 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 	}
 
 	// 2. Drilled into a single node from graph view: locate the node by stable ID in the updated graph.
-	if m.GraphDrillActive && m.DisplaySchema != nil && m.DisplaySchema.Graph != nil && m.GraphSelectedID != "" {
-		parentNode, parentPath := resolveLivePath(m.navRoot(), m.DetailSourcePath)
-		plan, ok := formatter.BuildGraphPlan(parentNode, m.DisplaySchema.Graph, m.DisplaySchema.ColumnHints, true)
+	if frame, idx, ok := m.activeDrillOrigin("graph"); ok && m.DisplaySchema != nil && m.DisplaySchema.Graph != nil && frame.SelectedID != "" {
+		parentNode, parentPath := resolveLivePath(m.navRoot(), frame.ParentPath)
+		plan, graphOK := formatter.BuildGraphPlan(parentNode, m.DisplaySchema.Graph, m.DisplaySchema.ColumnHints, true)
 		var matched *formatter.GraphNode
-		if ok {
+		if graphOK {
 			for si := range plan.Stages {
 				for ni := range plan.Stages[si].Nodes {
-					if plan.Stages[si].Nodes[ni].ID == m.GraphSelectedID {
+					if plan.Stages[si].Nodes[ni].ID == frame.SelectedID {
 						matched = &plan.Stages[si].Nodes[ni]
 						break
 					}
@@ -275,9 +276,8 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 			}
 		}
 		if matched == nil {
-			oldDrillPath := m.GraphDrillNodePath
-			m.GraphDrillActive = false
-			m.GraphDrillNodePath = ""
+			oldDrillPath := frame.ChildPath
+			m.DetailDrillStack = m.DetailDrillStack[:idx]
 			m.clearRemovedSubtreeSearchState(oldDrillPath)
 			m.Node = parentNode
 			m.Path = parentPath
@@ -288,7 +288,11 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		}
 		gvTmp := &GraphViewModel{Plan: plan}
 		updatedChildPath := normalizePathForModel(gvTmp.ChildNavPath(parentPath, *matched))
-		oldDrillPath := m.GraphDrillNodePath
+		oldDrillPath := frame.ChildPath
+		m.DetailDrillStack[idx].ParentNode = parentNode
+		m.DetailDrillStack[idx].ParentPath = parentPath
+		m.DetailDrillStack[idx].ChildPath = updatedChildPath
+		m.rebaseDetailDrillStackFrom(idx+1, oldDrillPath, updatedChildPath)
 		m.rebaseSubtreeStatePaths(oldDrillPath, updatedChildPath)
 		normCur := normalizePathForModel(m.Path)
 		if m.ViewMode == "detail" && m.DetailViewState != nil && m.DisplaySchema.Detail != nil && normCur == oldDrillPath {
@@ -296,7 +300,6 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 			m.Node = matched.RawObject
 			m.Path = updatedChildPath
 			m.PathKeys = parsePathKeys(updatedChildPath)
-			m.GraphDrillNodePath = updatedChildPath
 			m.DetailViewState = buildDetailViewModel(matched.RawObject, m.DisplaySchema, m.WinWidth, m.WinHeight)
 			restoreDetailViewInteractiveState(m.DetailViewState, prevDV)
 			m.applyLayout(true)
@@ -305,7 +308,6 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		if isWithinGraphDrillSubtree(normCur, oldDrillPath) {
 			suffix := normCur[len(oldDrillPath):]
 			m.Path = updatedChildPath + suffix
-			m.GraphDrillNodePath = updatedChildPath
 		}
 	}
 
@@ -318,21 +320,33 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 			arr, isArr := parentNode.([]any)
 			lv := buildListViewModel(parentNode, m.DisplaySchema, m.WinWidth, m.WinHeight)
 			matchedIdx := -1
-			if isArr && lv != nil {
+			if isArr && lv != nil && frame.SelectedID != "" {
 				for _, it := range lv.Items {
 					if it.ID == frame.SelectedID && it.Index >= 0 && it.Index < len(arr) {
 						matchedIdx = it.Index
 						break
 					}
 				}
+			} else if isArr && frame.SelectedID == "" {
+				if _, err := navigator.Resolve(m.navRoot(), frame.ItemPath); err == nil {
+					continue
+				}
 			}
 			if matchedIdx < 0 {
 				m.clearRemovedSubtreeSearchState(frame.ItemPath)
 				m.ListDrillStack = m.ListDrillStack[:idx]
+				restoredFrame := m.pruneDetailDrillStackForLivePath(parentPath)
+				m.refreshDetailDrillParentNodes()
 				m.Node = parentNode
 				m.Path = parentPath
 				m.PathKeys = parsePathKeys(parentPath)
+				if restoredFrame != nil && !m.ShowRawView && restoredFrame.ParentViewMode == "detail" {
+					m.ViewMode = "detail"
+				}
 				m.updateViewMode(parentNode)
+				if restoredFrame != nil && m.ViewMode == "detail" && m.DetailViewState != nil && restoredFrame.ParentViewMode == "detail" {
+					m.restoreDetailFrameState(m.DetailViewState, *restoredFrame)
+				}
 				m.applyLayout(true)
 				return
 			}
@@ -340,6 +354,7 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 			updatedChildPath := normalizePathForModel(buildPathWithKey(parentPath, fmt.Sprintf("[%d]", matchedIdx)))
 			oldItemPath := frame.ItemPath
 			m.ListDrillStack[idx].ItemPath = updatedChildPath
+			m.rebaseDetailDrillStackFrom(0, oldItemPath, updatedChildPath)
 			m.rebaseSubtreeStatePaths(oldItemPath, updatedChildPath)
 
 			for deeper := idx + 1; deeper < len(m.ListDrillStack); deeper++ {
@@ -354,6 +369,7 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 			normCur := normalizePathForModel(m.Path)
 			if idx == len(m.ListDrillStack)-1 && m.ViewMode == "detail" && m.DetailViewState != nil && m.DisplaySchema.Detail != nil && normCur == oldItemPath {
 				prevDV := m.DetailViewState
+				m.refreshDetailDrillParentNodes()
 				m.Node = rawObj
 				m.Path = updatedChildPath
 				m.PathKeys = parsePathKeys(updatedChildPath)
@@ -372,6 +388,9 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		}
 	}
 
+	// Refresh ParentNode snapshots on active detail drill frames from the updated root.
+	m.refreshDetailDrillParentNodes()
+
 	// 4. Active card-list view: preserve selected item by stable ID + scroll/filter.
 	if m.ViewMode == "list" && m.ListViewState != nil {
 		prevSelected := m.ListViewState.Selected
@@ -384,9 +403,21 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		}
 
 		targetNode, resolvedPath := resolveLivePath(m.navRoot(), m.Path)
+		restoredFrame := m.pruneDetailDrillStackForLivePath(resolvedPath)
 		m.Node = targetNode
 		m.Path = resolvedPath
 		m.PathKeys = parsePathKeys(resolvedPath)
+		if restoredFrame != nil {
+			if !m.ShowRawView && restoredFrame.ParentViewMode == "detail" {
+				m.ViewMode = "detail"
+			}
+			m.updateViewMode(targetNode)
+			if m.ViewMode == "detail" && m.DetailViewState != nil && restoredFrame.ParentViewMode == "detail" {
+				m.restoreDetailFrameState(m.DetailViewState, *restoredFrame)
+			}
+			m.applyLayout(true)
+			return
+		}
 		if selectedID != "" {
 			m.ListSelectedID = selectedID
 			m.ListSelectedPath = normalizePathForModel(resolvedPath)
@@ -433,15 +464,25 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 	// 5. Active detail view: refresh sections and preserve ScrollTop/Filter/SearchQuery/folds.
 	if m.ViewMode == "detail" && m.DetailViewState != nil {
 		prevDV := m.DetailViewState
+		prevPath := normalizePathForModel(m.Path)
 		targetNode, resolvedPath := resolveLivePath(m.navRoot(), m.Path)
+		restoredFrame := m.pruneDetailDrillStackForLivePath(resolvedPath)
 		m.Node = targetNode
 		m.Path = resolvedPath
 		m.PathKeys = parsePathKeys(resolvedPath)
-		if _, isObj := targetNode.(map[string]any); isObj && m.DisplaySchema != nil && m.DisplaySchema.Detail != nil {
-			m.DetailViewState = buildDetailViewModel(targetNode, m.DisplaySchema, m.WinWidth, m.WinHeight)
-			restoreDetailViewInteractiveState(m.DetailViewState, prevDV)
+		if restoredFrame != nil {
+			if !m.ShowRawView && restoredFrame.ParentViewMode == "detail" {
+				m.ViewMode = "detail"
+			}
+			m.updateViewMode(targetNode)
+			if m.ViewMode == "detail" && m.DetailViewState != nil && restoredFrame.ParentViewMode == "detail" {
+				m.restoreDetailFrameState(m.DetailViewState, *restoredFrame)
+			}
 		} else {
 			m.updateViewMode(targetNode)
+			if m.ViewMode == "detail" && m.DetailViewState != nil && normalizePathForModel(resolvedPath) == prevPath {
+				restoreDetailViewInteractiveState(m.DetailViewState, prevDV)
+			}
 		}
 		m.applyLayout(true)
 		return
@@ -469,6 +510,7 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		}
 
 		targetNode, resolvedPath := resolveLivePath(m.navRoot(), m.Path)
+		_ = m.pruneDetailDrillStackForLivePath(resolvedPath)
 		m.Node = targetNode
 		m.Path = resolvedPath
 		m.PathKeys = parsePathKeys(resolvedPath)
@@ -544,6 +586,7 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 		}
 
 		targetNode, resolvedPath := resolveLivePath(m.navRoot(), m.Path)
+		_ = m.pruneDetailDrillStackForLivePath(resolvedPath)
 		m.Node = targetNode
 		m.Path = resolvedPath
 		m.PathKeys = parsePathKeys(resolvedPath)
@@ -583,13 +626,20 @@ func (m *Model) applyLiveRootUpdate(newRoot any) {
 	prevPath := m.Path
 
 	targetNode, resolvedPath := resolveLivePath(m.navRoot(), m.Path)
+	restoredFrame := m.pruneDetailDrillStackForLivePath(resolvedPath)
 	pathUnchanged := resolvedPath == prevPath
 	m.Node = targetNode
 	m.Path = resolvedPath
 	m.PathKeys = parsePathKeys(resolvedPath)
 
 	if !m.InputFocused && !m.AdvancedSearchActive {
+		if restoredFrame != nil && !m.ShowRawView && restoredFrame.ParentViewMode == "detail" {
+			m.ViewMode = "detail"
+		}
 		m.updateViewMode(targetNode)
+		if restoredFrame != nil && m.ViewMode == "detail" && m.DetailViewState != nil && restoredFrame.ParentViewMode == "detail" {
+			m.restoreDetailFrameState(m.DetailViewState, *restoredFrame)
+		}
 		if m.ViewMode != "" {
 			m.applyLayout(true)
 			return

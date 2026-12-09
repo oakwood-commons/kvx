@@ -13,6 +13,7 @@ import (
 	runewidth "github.com/mattn/go-runewidth"
 
 	"github.com/oakwood-commons/kvx/internal/formatter"
+	"github.com/oakwood-commons/kvx/internal/navigator"
 )
 
 const defaultMaxSchemaDocDepth = 12
@@ -35,6 +36,8 @@ type SchemaDocField struct {
 	Example     any
 	HasExample  bool
 	Children    []SchemaDocField
+	rawNode     any
+	dataPath    string
 }
 
 // SchemaDocRenderOptions configures standalone or embedded schema property-tree rendering.
@@ -121,7 +124,7 @@ func RenderSchemaDocWith(schema any, opts SchemaDocRenderOptions) string {
 		out = append(out, rule)
 	}
 
-	bodyLines, extraLines := renderSchemaDocFields(fields, width, cfg, opts.Collapsed, opts.SelectedPath)
+	bodyLines, extraLines, _ := renderSchemaDocFields(fields, width, cfg, opts.Collapsed, opts.SelectedPath, "")
 	out = append(out, bodyLines...)
 	if extraLines > 0 {
 		out = append(out, renderDetailTruncatedNotice(extraLines, "lines", cfg))
@@ -142,7 +145,7 @@ func renderSchemaSectionWith(
 	collapsed map[string]bool,
 	selectedPath string,
 	filters ...string,
-) []string {
+) ([]string, []detailNavTarget) {
 	var visible []string
 	for _, f := range fields {
 		if hidden[f] || obj[f] == nil {
@@ -151,10 +154,11 @@ func renderSchemaSectionWith(
 		visible = append(visible, f)
 	}
 	if len(visible) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	var allLines []string
+	var allTargets []detailNavTarget
 	extraLines := 0
 	for idx, f := range visible {
 		if cfg.MaxTextLines > 0 && len(allLines) >= cfg.MaxTextLines {
@@ -204,7 +208,21 @@ func renderSchemaSectionWith(
 			}
 			subCfg.MaxTextLines = rem
 		}
-		rendered, remExtra := renderSchemaDocFields(docFields, width, subCfg, collapsed, selectedPath)
+		lineOffset := len(allLines)
+		fieldRelBase := detailFieldRelPath(f)
+		rendered, remExtra, fieldTargets := renderSchemaDocFields(docFields, width, subCfg, collapsed, selectedPath, fieldRelBase)
+		if isDrillableDetailValue(obj[f]) {
+			for _, t := range fieldTargets {
+				resolved, err := navigator.Resolve(obj, appendDetailRelPath("", t.RelPath))
+				if err != nil || !isDrillableDetailValue(resolved) {
+					continue
+				}
+				t.Node = normalizeDetailDrillNode(resolved)
+				t.LineStart += lineOffset
+				t.LineEnd += lineOffset
+				allTargets = append(allTargets, t)
+			}
+		}
 		allLines = append(allLines, rendered...)
 		extraLines += remExtra
 	}
@@ -212,7 +230,7 @@ func renderSchemaSectionWith(
 	if extraLines > 0 {
 		allLines = append(allLines, renderDetailTruncatedNotice(extraLines, "lines", cfg))
 	}
-	return allLines
+	return allLines, allTargets
 }
 
 func prefixSchemaDocPaths(fields []SchemaDocField, prefix string) []SchemaDocField {
@@ -255,7 +273,7 @@ func ExtractSchemaDocFields(raw any, maxDepth int, fieldOrder []string) []Schema
 			activeRefs: make(map[string]bool),
 			visitedPtr: make(map[uintptr]bool),
 		}
-		return extractNormalizedFieldSlice(arr, "", 0, fieldOrder, ctx)
+		return extractNormalizedFieldSlice(arr, "", "", 0, fieldOrder, ctx)
 	}
 
 	m, ok := normalized.(map[string]any)
@@ -273,24 +291,24 @@ func ExtractSchemaDocFields(raw any, maxDepth int, fieldOrder []string) []Schema
 	// Pre-normalized wrapper with "fields" or "children" slice (without JSON Schema "properties").
 	if _, hasProps := m["properties"].(map[string]any); !hasProps {
 		if name, hasName := m["name"].(string); hasName && strings.TrimSpace(name) != "" && looksLikeNormalizedFieldDescriptor(m) {
-			single := extractSingleNormalizedField(m, "", 0, ctx)
+			single := extractSingleNormalizedField(m, "", "", 0, ctx)
 			return []SchemaDocField{single}
 		}
 		if fieldsArr, isSlice := m["fields"].([]any); isSlice {
-			return extractNormalizedFieldSlice(fieldsArr, "", 0, fieldOrder, ctx)
+			return extractNormalizedFieldSlice(fieldsArr, "", "fields", 0, fieldOrder, ctx)
 		}
 		if childrenArr, isSlice := m["children"].([]any); isSlice {
-			return extractNormalizedFieldSlice(childrenArr, "", 0, fieldOrder, ctx)
+			return extractNormalizedFieldSlice(childrenArr, "", "children", 0, fieldOrder, ctx)
 		}
 	}
 
 	if isJSONSchemaRoot(m) {
-		return extractFromJSONSchemaObject(m, "", 0, fieldOrder, ctx)
+		return extractFromJSONSchemaObject(m, "", "", 0, fieldOrder, ctx)
 	}
 
 	// Direct map of property-name -> property schema / descriptor.
 	if looksLikePropertyDescriptorMap(m) {
-		return extractPropertyMap(m, nil, "", 0, fieldOrder, ctx)
+		return extractPropertyMap(m, nil, "", "", 0, fieldOrder, ctx)
 	}
 
 	return nil
@@ -546,17 +564,18 @@ func looksLikePropertyDescriptorMap(m map[string]any) bool {
 	return matched > 0 && matched == len(m)
 }
 
-func extractNormalizedFieldSlice(arr []any, parentPath string, depth int, fieldOrder []string, ctx *schemaExtractContext) []SchemaDocField {
+func extractNormalizedFieldSlice(arr []any, parentPath, dataParentPath string, depth int, fieldOrder []string, ctx *schemaExtractContext) []SchemaDocField {
 	if len(arr) == 0 {
 		return nil
 	}
 	rawFields := make([]SchemaDocField, 0, len(arr))
-	for _, elem := range arr {
+	for i, elem := range arr {
 		m, ok := elem.(map[string]any)
 		if !ok {
 			continue
 		}
-		f := extractSingleNormalizedField(m, parentPath, depth, ctx)
+		elemDataPath := fmt.Sprintf("%s[%d]", dataParentPath, i)
+		f := extractSingleNormalizedField(m, parentPath, elemDataPath, depth, ctx)
 		if f.Name == "" {
 			continue
 		}
@@ -585,7 +604,7 @@ func extractNormalizedFieldSlice(arr []any, parentPath string, depth int, fieldO
 	return ordered
 }
 
-func extractSingleNormalizedField(m map[string]any, parentPath string, depth int, ctx *schemaExtractContext) SchemaDocField {
+func extractSingleNormalizedField(m map[string]any, parentPath, dataPath string, depth int, ctx *schemaExtractContext) SchemaDocField {
 	name := firstNonEmptyString(m, "name", "field", "key")
 	path := name
 	if parentPath != "" && name != "" {
@@ -604,6 +623,8 @@ func extractSingleNormalizedField(m map[string]any, parentPath string, depth int
 		Description: firstNonEmptyString(m, "description", "summary", "doc"),
 		Enum:        extractEnumDisplayList(m["enum"]),
 		Validation:  buildValidationSummary(m),
+		rawNode:     m,
+		dataPath:    dataPath,
 	}
 	if defVal, exists := m["default"]; exists && defVal != nil {
 		field.Default = defVal
@@ -631,17 +652,17 @@ func extractSingleNormalizedField(m map[string]any, parentPath string, depth int
 	}
 
 	if fieldsArr, ok := m["fields"].([]any); ok && len(fieldsArr) > 0 {
-		field.Children = extractNormalizedFieldSlice(fieldsArr, path, depth+1, nil, ctx)
+		field.Children = extractNormalizedFieldSlice(fieldsArr, path, joinDetailRelPath(dataPath, "fields"), depth+1, nil, ctx)
 	} else if childrenArr, ok := m["children"].([]any); ok && len(childrenArr) > 0 {
-		field.Children = extractNormalizedFieldSlice(childrenArr, path, depth+1, nil, ctx)
+		field.Children = extractNormalizedFieldSlice(childrenArr, path, joinDetailRelPath(dataPath, "children"), depth+1, nil, ctx)
 	} else if propsMap, ok := m["properties"].(map[string]any); ok && len(propsMap) > 0 {
 		reqList := parseStringSliceAny(m["required"])
-		field.Children = extractPropertyMap(propsMap, reqList, path, depth+1, nil, ctx)
+		field.Children = extractPropertyMap(propsMap, reqList, path, joinDetailRelPath(dataPath, "properties"), depth+1, nil, ctx)
 	} else if itemsMap, ok := m["items"].(map[string]any); ok {
 		if len(field.Enum) == 0 {
 			field.Enum = extractEnumDisplayList(itemsMap["enum"])
 		}
-		children, cyc, trunc := extractChildrenFromSchemaNode(itemsMap, path, depth+1, ctx)
+		children, cyc, trunc := extractChildrenFromSchemaNode(itemsMap, path, joinDetailRelPath(dataPath, "items"), depth+1, ctx)
 		field.Children = children
 		if cyc {
 			field.Recursive = true
@@ -675,7 +696,7 @@ func hasNestedChildren(m map[string]any) bool {
 	return false
 }
 
-func extractFromJSONSchemaObject(schema map[string]any, parentPath string, depth int, fieldOrder []string, ctx *schemaExtractContext) []SchemaDocField {
+func extractFromJSONSchemaObject(schema map[string]any, parentPath, dataParentPath string, depth int, fieldOrder []string, ctx *schemaExtractContext) []SchemaDocField {
 	resolved, refKey, isCycle := resolveSchemaNode(schema, ctx)
 	if isCycle {
 		return nil
@@ -684,39 +705,106 @@ func extractFromJSONSchemaObject(schema map[string]any, parentPath string, depth
 		ctx.activeRefs[refKey] = true
 		defer delete(ctx.activeRefs, refKey)
 	}
+	resolvedDataPath := resolveNodeDataPath(schema, dataParentPath, ctx)
 
 	schemaType := extractSchemaTypeString(resolved)
 	if schemaType == "array" {
 		if itemsMap, ok := resolved["items"].(map[string]any); ok {
-			return extractFromJSONSchemaObject(itemsMap, parentPath, depth, fieldOrder, ctx)
+			return extractFromJSONSchemaObject(itemsMap, parentPath, joinDetailRelPath(resolvedDataPath, "items"), depth, fieldOrder, ctx)
 		}
 	}
 
-	props, reqList := mergeObjectPropertiesAndRequired(resolved, ctx)
+	props, reqList, propPaths, propRaws, propSources := mergeObjectPropertiesAndRequired(resolved, resolvedDataPath, ctx)
 	if len(props) > 0 {
-		return extractPropertyMap(props, reqList, parentPath, depth, fieldOrder, ctx)
+		return extractPropertyMapWithSources(props, reqList, parentPath, joinDetailRelPath(resolvedDataPath, "properties"), propPaths, propRaws, propSources, depth, fieldOrder, ctx)
 	}
 
 	if addProps, ok := resolved["additionalProperties"].(map[string]any); ok {
-		return extractFromJSONSchemaObject(addProps, parentPath, depth, fieldOrder, ctx)
+		return extractFromJSONSchemaObject(addProps, parentPath, joinDetailRelPath(resolvedDataPath, "additionalProperties"), depth, fieldOrder, ctx)
 	}
 
 	return nil
 }
 
-func mergeObjectPropertiesAndRequired(schema map[string]any, ctx *schemaExtractContext) (map[string]any, []string) {
+type indexedSchemaBranch struct {
+	idx  int
+	node map[string]any
+}
+
+type schemaPropSource struct {
+	path string
+	node map[string]any
+}
+
+func appendPropSource(sources map[string][]schemaPropSource, key, path string, raw any) map[string][]schemaPropSource {
+	m, ok := raw.(map[string]any)
+	if !ok {
+		return sources
+	}
+	if sources == nil {
+		sources = make(map[string][]schemaPropSource)
+	}
+	sources[key] = append(sources[key], schemaPropSource{path: path, node: m})
+	return sources
+}
+
+func nonNullCombinatorBranchesIndexed(schema map[string]any, combKey string) []indexedSchemaBranch {
+	arr, ok := schema[combKey].([]any)
+	if !ok || len(arr) == 0 {
+		return nil
+	}
+	var nonNull []indexedSchemaBranch
+	for i, elem := range arr {
+		sub, ok := elem.(map[string]any)
+		if !ok {
+			continue
+		}
+		if t, _ := sub["type"].(string); t == "null" && len(sub) == 1 {
+			continue
+		}
+		nonNull = append(nonNull, indexedSchemaBranch{idx: i, node: sub})
+	}
+	return nonNull
+}
+
+func mergeObjectPropertiesAndRequired(
+	schema map[string]any,
+	baseDataPath string,
+	ctx *schemaExtractContext,
+) (map[string]any, []string, map[string]string, map[string]any, map[string][]schemaPropSource) {
 	var mergedProps map[string]any
 	var mergedReq []string
+	var propPaths map[string]string
+	var propRaws map[string]any
+	var propSources map[string][]schemaPropSource
+
+	ensureMetaMaps := func(sizeHint int) {
+		if propPaths == nil {
+			propPaths = make(map[string]string, sizeHint)
+		}
+		if propRaws == nil {
+			propRaws = make(map[string]any, sizeHint)
+		}
+	}
 
 	if props, ok := schema["properties"].(map[string]any); ok && len(props) > 0 {
 		mergedProps = make(map[string]any, len(props))
 		maps.Copy(mergedProps, props)
+		ensureMetaMaps(len(props))
+		propsBase := joinDetailRelPath(baseDataPath, "properties")
+		for k, v := range props {
+			p := joinDetailRelPath(propsBase, detailFieldRelPath(k))
+			propPaths[k] = p
+			propRaws[k] = v
+			propSources = appendPropSource(propSources, k, p, v)
+		}
 	}
 	mergedReq = append(mergedReq, parseStringSliceAny(schema["required"])...)
 
 	// Merge allOf object branches.
 	if allOf, ok := schema["allOf"].([]any); ok {
-		for _, elem := range allOf {
+		allOfBase := joinDetailRelPath(baseDataPath, "allOf")
+		for i, elem := range allOf {
 			sub, ok := elem.(map[string]any)
 			if !ok {
 				continue
@@ -728,7 +816,8 @@ func mergeObjectPropertiesAndRequired(schema map[string]any, ctx *schemaExtractC
 			if refKey != "" {
 				ctx.activeRefs[refKey] = true
 			}
-			subProps, subReq := mergeObjectPropertiesAndRequired(resolvedSub, ctx)
+			branchPath := resolveNodeDataPath(sub, fmt.Sprintf("%s[%d]", allOfBase, i), ctx)
+			subProps, subReq, subPaths, subRaws, subSources := mergeObjectPropertiesAndRequired(resolvedSub, branchPath, ctx)
 			if refKey != "" {
 				delete(ctx.activeRefs, refKey)
 			}
@@ -736,9 +825,18 @@ func mergeObjectPropertiesAndRequired(schema map[string]any, ctx *schemaExtractC
 				if mergedProps == nil {
 					mergedProps = make(map[string]any, len(subProps))
 				}
+				ensureMetaMaps(len(subProps))
 				for k, v := range subProps {
 					if _, exists := mergedProps[k]; !exists {
 						mergedProps[k] = v
+						propPaths[k] = subPaths[k]
+						propRaws[k] = subRaws[k]
+						if srcs := subSources[k]; len(srcs) > 0 {
+							if propSources == nil {
+								propSources = make(map[string][]schemaPropSource)
+							}
+							propSources[k] = append([]schemaPropSource(nil), srcs...)
+						}
 					}
 				}
 			}
@@ -746,24 +844,49 @@ func mergeObjectPropertiesAndRequired(schema map[string]any, ctx *schemaExtractC
 		}
 	}
 
+	mergeBranchMeta := func(subProps map[string]any, subPaths map[string]string, subRaws map[string]any, subSources map[string][]schemaPropSource) {
+		if len(subProps) == 0 {
+			return
+		}
+		ensureMetaMaps(len(subProps))
+		for k := range subProps {
+			if _, exists := propPaths[k]; !exists {
+				propPaths[k] = subPaths[k]
+				propRaws[k] = subRaws[k]
+			}
+			if srcs := subSources[k]; len(srcs) > 0 {
+				if propSources == nil {
+					propSources = make(map[string][]schemaPropSource)
+				}
+				propSources[k] = append(propSources[k], srcs...)
+			} else {
+				propSources = appendPropSource(propSources, k, subPaths[k], subRaws[k])
+			}
+		}
+	}
+
 	// Merge non-null anyOf / oneOf object alternatives, intersecting required fields across
 	// multi-branch unions so branch-specific required properties are not marked universally required.
 	for _, combKey := range []string{"anyOf", "oneOf"} {
-		nonNull := nonNullCombinatorBranches(schema, combKey)
+		nonNull := nonNullCombinatorBranchesIndexed(schema, combKey)
 		if len(nonNull) == 0 {
 			continue
 		}
+		combBase := joinDetailRelPath(baseDataPath, combKey)
 		if len(nonNull) == 1 {
-			resolvedSub, refKey, isCycle := resolveSchemaNode(nonNull[0], ctx)
+			b := nonNull[0]
+			resolvedSub, refKey, isCycle := resolveSchemaNode(b.node, ctx)
 			if !isCycle {
 				if refKey != "" {
 					ctx.activeRefs[refKey] = true
 				}
-				subProps, subReq := mergeObjectPropertiesAndRequired(resolvedSub, ctx)
+				branchPath := resolveNodeDataPath(b.node, fmt.Sprintf("%s[%d]", combBase, b.idx), ctx)
+				subProps, subReq, subPaths, subRaws, subSources := mergeObjectPropertiesAndRequired(resolvedSub, branchPath, ctx)
 				if refKey != "" {
 					delete(ctx.activeRefs, refKey)
 				}
 				mergedProps = mergeUnionObjectProperties(mergedProps, subProps)
+				mergeBranchMeta(subProps, subPaths, subRaws, subSources)
 				mergedReq = append(mergedReq, subReq...)
 			}
 			continue
@@ -772,8 +895,8 @@ func mergeObjectPropertiesAndRequired(schema map[string]any, ctx *schemaExtractC
 		var commonReq map[string]bool
 		var commonOrder []string
 		validBranches := 0
-		for _, branch := range nonNull {
-			resolvedSub, refKey, isCycle := resolveSchemaNode(branch, ctx)
+		for _, b := range nonNull {
+			resolvedSub, refKey, isCycle := resolveSchemaNode(b.node, ctx)
 			if isCycle {
 				continue
 			}
@@ -781,11 +904,13 @@ func mergeObjectPropertiesAndRequired(schema map[string]any, ctx *schemaExtractC
 			if refKey != "" {
 				ctx.activeRefs[refKey] = true
 			}
-			subProps, subReq := mergeObjectPropertiesAndRequired(resolvedSub, ctx)
+			branchPath := resolveNodeDataPath(b.node, fmt.Sprintf("%s[%d]", combBase, b.idx), ctx)
+			subProps, subReq, subPaths, subRaws, subSources := mergeObjectPropertiesAndRequired(resolvedSub, branchPath, ctx)
 			if refKey != "" {
 				delete(ctx.activeRefs, refKey)
 			}
 			mergedProps = mergeUnionObjectProperties(mergedProps, subProps)
+			mergeBranchMeta(subProps, subPaths, subRaws, subSources)
 			branchSet := make(map[string]bool, len(subReq))
 			for _, r := range subReq {
 				branchSet[r] = true
@@ -811,7 +936,7 @@ func mergeObjectPropertiesAndRequired(schema map[string]any, ctx *schemaExtractC
 		}
 	}
 
-	return mergedProps, mergedReq
+	return mergedProps, mergedReq, propPaths, propRaws, propSources
 }
 
 func nonNullCombinatorBranches(schema map[string]any, combKey string) []map[string]any {
@@ -874,6 +999,22 @@ func extractPropertyMap(
 	props map[string]any,
 	required []string,
 	parentPath string,
+	dataParentPath string,
+	depth int,
+	fieldOrder []string,
+	ctx *schemaExtractContext,
+) []SchemaDocField {
+	return extractPropertyMapWithSources(props, required, parentPath, dataParentPath, nil, nil, nil, depth, fieldOrder, ctx)
+}
+
+func extractPropertyMapWithSources(
+	props map[string]any,
+	required []string,
+	parentPath string,
+	dataParentPath string,
+	propPaths map[string]string,
+	propRaws map[string]any,
+	propSources map[string][]schemaPropSource,
 	depth int,
 	fieldOrder []string,
 	ctx *schemaExtractContext,
@@ -905,6 +1046,12 @@ func extractPropertyMap(
 		if parentPath != "" {
 			path = parentPath + "." + name
 		}
+		propDataPath := joinDetailRelPath(dataParentPath, detailFieldRelPath(name))
+		if propPaths != nil {
+			if explicitPath, ok := propPaths[name]; ok {
+				propDataPath = explicitPath
+			}
+		}
 
 		if boolSchema, isBool := rawProp.(bool); isBool {
 			typ := "any"
@@ -916,6 +1063,7 @@ func extractPropertyMap(
 				Path:     path,
 				Type:     typ,
 				Required: reqSet[name],
+				dataPath: propDataPath,
 			})
 			continue
 		}
@@ -928,7 +1076,18 @@ func extractPropertyMap(
 			continue
 		}
 
-		out = append(out, extractJSONSchemaProperty(name, path, propMap, reqSet[name], depth, ctx))
+		sourceRaw := rawProp
+		if propRaws != nil {
+			if explicitRaw, ok := propRaws[name]; ok {
+				sourceRaw = explicitRaw
+			}
+		}
+		var sources []schemaPropSource
+		if propSources != nil {
+			sources = propSources[name]
+		}
+
+		out = append(out, extractJSONSchemaProperty(name, path, propDataPath, propMap, sourceRaw, sources, reqSet[name], depth, ctx))
 	}
 	return out
 }
@@ -936,7 +1095,10 @@ func extractPropertyMap(
 func extractJSONSchemaProperty(
 	name string,
 	path string,
+	dataPath string,
 	propMap map[string]any,
+	sourceRaw any,
+	sources []schemaPropSource,
 	required bool,
 	depth int,
 	ctx *schemaExtractContext,
@@ -946,6 +1108,20 @@ func extractJSONSchemaProperty(
 	if !isCycle && refKey != "" {
 		ctx.activeRefs[refKey] = true
 		defer delete(ctx.activeRefs, refKey)
+	}
+
+	targetNode := sourceRaw
+	if targetNode == nil {
+		targetNode = propMap
+	}
+	targetDataPath := dataPath
+	refResolved := false
+	if !isCycle && refKey != "" {
+		if ptrPath, ok := resolveNodeRefTargetPath(propMap, ctx); ok {
+			targetDataPath = ptrPath
+			targetNode = resolved
+			refResolved = true
+		}
 	}
 
 	dep, _ := effective["deprecated"].(bool)
@@ -978,6 +1154,8 @@ func extractJSONSchemaProperty(
 		Description: desc,
 		Enum:        extractEnumDisplayList(effective["enum"]),
 		Validation:  buildValidationSummary(effective),
+		rawNode:     targetNode,
+		dataPath:    targetDataPath,
 	}
 
 	if defVal, exists := effective["default"]; exists && defVal != nil {
@@ -1006,7 +1184,11 @@ func extractJSONSchemaProperty(
 			field.Truncated = true
 			return field
 		}
-		field.Children = extractNormalizedFieldSlice(fieldsArr, path, depth+1, nil, ctx)
+		fieldsBase := targetDataPath
+		if _, hasLocal := propMap["fields"].([]any); hasLocal {
+			fieldsBase = dataPath
+		}
+		field.Children = extractNormalizedFieldSlice(fieldsArr, path, joinDetailRelPath(fieldsBase, "fields"), depth+1, nil, ctx)
 		return field
 	}
 	if childrenArr, ok := effective["children"].([]any); ok && len(childrenArr) > 0 {
@@ -1014,11 +1196,62 @@ func extractJSONSchemaProperty(
 			field.Truncated = true
 			return field
 		}
-		field.Children = extractNormalizedFieldSlice(childrenArr, path, depth+1, nil, ctx)
+		childrenBase := targetDataPath
+		if _, hasLocal := propMap["children"].([]any); hasLocal {
+			childrenBase = dataPath
+		}
+		field.Children = extractNormalizedFieldSlice(childrenArr, path, joinDetailRelPath(childrenBase, "children"), depth+1, nil, ctx)
 		return field
 	}
 
-	children, childCycle, childTrunc := extractChildrenFromSchemaNode(effective, path, depth+1, ctx)
+	var children []SchemaDocField
+	var childCycle, childTrunc bool
+	switch {
+	case len(sources) > 1:
+		// Extract union-merged children via effective so union types and required
+		// intersection stay exact, then patch each descendant's real dataPath from
+		// its concrete source branch in ctx.root.
+		children, childCycle, childTrunc = extractChildrenFromSchemaNode(effective, path, targetDataPath, depth+1, ctx)
+		sourcePaths := make(map[string]string)
+		for _, src := range sources {
+			branchChildren, _, _ := extractChildrenFromSchemaNode(src.node, path, src.path, depth+1, ctx)
+			collectSchemaFieldDataPaths(branchChildren, "", sourcePaths)
+		}
+		applySchemaFieldDataPaths(children, "", sourcePaths)
+	case refKey != "" && len(propMap) > 1:
+		// $ref with sibling keywords: local sibling properties keep dataPath
+		// while referenced definition properties keep targetDataPath.
+		localOnly := make(map[string]any, len(propMap)-1)
+		for k, v := range propMap {
+			if k != "$ref" {
+				localOnly[k] = v
+			}
+		}
+		localChildren, lCyc, lTrunc := extractChildrenFromSchemaNode(localOnly, path, dataPath, depth+1, ctx)
+		childCycle = lCyc
+		childTrunc = lTrunc
+		children = localChildren
+		if refResolved {
+			refChildren, rCyc, rTrunc := extractChildrenFromSchemaNode(resolved, path, targetDataPath, depth+1, ctx)
+			childCycle = childCycle || rCyc
+			childTrunc = childTrunc || rTrunc
+			children = mergeSchemaDocFieldLists(children, refChildren)
+			// Re-apply sibling required constraints (direct or via local allOf) to referenced children.
+			if _, localReq, _, _, _ := mergeObjectPropertiesAndRequired(localOnly, dataPath, ctx); len(localReq) > 0 {
+				reqSet := make(map[string]bool, len(localReq))
+				for _, r := range localReq {
+					reqSet[r] = true
+				}
+				for i := range children {
+					if reqSet[children[i].Name] {
+						children[i].Required = true
+					}
+				}
+			}
+		}
+	default:
+		children, childCycle, childTrunc = extractChildrenFromSchemaNode(effective, path, targetDataPath, depth+1, ctx)
+	}
 	field.Children = children
 	if childCycle {
 		field.Recursive = true
@@ -1037,7 +1270,7 @@ func extractJSONSchemaProperty(
 	return field
 }
 
-func extractChildrenFromSchemaNode(node map[string]any, path string, nextDepth int, ctx *schemaExtractContext) (children []SchemaDocField, recursive bool, truncated bool) {
+func extractChildrenFromSchemaNode(node map[string]any, path, dataPath string, nextDepth int, ctx *schemaExtractContext) (children []SchemaDocField, recursive bool, truncated bool) {
 	resolved, refKey, isCycle := resolveSchemaNode(node, ctx)
 	if isCycle {
 		return nil, true, false
@@ -1046,21 +1279,22 @@ func extractChildrenFromSchemaNode(node map[string]any, path string, nextDepth i
 		ctx.activeRefs[refKey] = true
 		defer delete(ctx.activeRefs, refKey)
 	}
+	nodeDataPath := resolveNodeDataPath(node, dataPath, ctx)
 
-	props, reqList := mergeObjectPropertiesAndRequired(resolved, ctx)
+	props, reqList, propPaths, propRaws, propSources := mergeObjectPropertiesAndRequired(resolved, nodeDataPath, ctx)
 	if len(props) > 0 {
 		if nextDepth > ctx.maxDepth {
 			return nil, false, true
 		}
-		return extractPropertyMap(props, reqList, path, nextDepth, nil, ctx), false, false
+		return extractPropertyMapWithSources(props, reqList, path, joinDetailRelPath(nodeDataPath, "properties"), propPaths, propRaws, propSources, nextDepth, nil, ctx), false, false
 	}
 
 	if itemsMap, ok := resolved["items"].(map[string]any); ok {
-		return extractChildrenFromSchemaNode(itemsMap, path, nextDepth, ctx)
+		return extractChildrenFromSchemaNode(itemsMap, path, joinDetailRelPath(nodeDataPath, "items"), nextDepth, ctx)
 	}
 
 	if addProps, ok := resolved["additionalProperties"].(map[string]any); ok {
-		return extractChildrenFromSchemaNode(addProps, path, nextDepth, ctx)
+		return extractChildrenFromSchemaNode(addProps, path, joinDetailRelPath(nodeDataPath, "additionalProperties"), nextDepth, ctx)
 	}
 
 	var unionChildren []SchemaDocField
@@ -1068,8 +1302,10 @@ func extractChildrenFromSchemaNode(node map[string]any, path string, nextDepth i
 	unionRecursive := false
 	unionTruncated := false
 	for _, combKey := range []string{"allOf", "anyOf", "oneOf"} {
-		for _, branch := range nonNullCombinatorBranches(resolved, combKey) {
-			children, rec, trunc := extractChildrenFromSchemaNode(branch, path, nextDepth, ctx)
+		combBase := joinDetailRelPath(nodeDataPath, combKey)
+		for _, b := range nonNullCombinatorBranchesIndexed(resolved, combKey) {
+			branchPath := fmt.Sprintf("%s[%d]", combBase, b.idx)
+			children, rec, trunc := extractChildrenFromSchemaNode(b.node, path, branchPath, nextDepth, ctx)
 			if rec {
 				unionRecursive = true
 			}
@@ -1090,6 +1326,114 @@ func extractChildrenFromSchemaNode(node map[string]any, path string, nextDepth i
 	}
 
 	return nil, false, false
+}
+
+func collectSchemaFieldDataPaths(fields []SchemaDocField, prefix string, out map[string]string) {
+	for _, f := range fields {
+		key := joinDetailRelPath(prefix, detailFieldRelPath(f.Name))
+		if f.dataPath != "" {
+			if _, exists := out[key]; !exists {
+				out[key] = f.dataPath
+			}
+		}
+		if len(f.Children) > 0 {
+			collectSchemaFieldDataPaths(f.Children, key, out)
+		}
+	}
+}
+
+func applySchemaFieldDataPaths(fields []SchemaDocField, prefix string, sourcePaths map[string]string) {
+	for i := range fields {
+		key := joinDetailRelPath(prefix, detailFieldRelPath(fields[i].Name))
+		if p, ok := sourcePaths[key]; ok {
+			fields[i].dataPath = p
+		} else {
+			fields[i].dataPath = ""
+		}
+		if len(fields[i].Children) > 0 {
+			applySchemaFieldDataPaths(fields[i].Children, key, sourcePaths)
+		}
+	}
+}
+
+func mergeSchemaDocFieldLists(base, extra []SchemaDocField) []SchemaDocField {
+	if len(extra) == 0 {
+		return base
+	}
+	if len(base) == 0 {
+		return extra
+	}
+	idxByName := make(map[string]int, len(base))
+	for i, f := range base {
+		idxByName[f.Name] = i
+	}
+	for _, ch := range extra {
+		if prevIdx, exists := idxByName[ch.Name]; exists {
+			if len(ch.Children) > 0 {
+				base[prevIdx].Children = mergeSchemaDocFieldLists(base[prevIdx].Children, ch.Children)
+			}
+			base[prevIdx].Recursive = base[prevIdx].Recursive || ch.Recursive
+			base[prevIdx].Truncated = base[prevIdx].Truncated || ch.Truncated
+			continue
+		}
+		idxByName[ch.Name] = len(base)
+		base = append(base, ch)
+	}
+	return base
+}
+
+func jsonPointerToRelPath(ref string) (string, bool) {
+	trimmed := strings.TrimSpace(ref)
+	if trimmed == "#" {
+		return "", true
+	}
+	if !strings.HasPrefix(trimmed, "#/") {
+		return "", false
+	}
+	segs := strings.Split(trimmed[2:], "/")
+	cur := ""
+	for _, rawSeg := range segs {
+		seg := strings.ReplaceAll(strings.ReplaceAll(rawSeg, "~1", "/"), "~0", "~")
+		cur = joinDetailRelPath(cur, detailFieldRelPath(seg))
+	}
+	return cur, true
+}
+
+func resolveNodeRefTargetPath(node map[string]any, ctx *schemaExtractContext) (string, bool) {
+	if node == nil || ctx == nil {
+		return "", false
+	}
+	cur := node
+	finalRef := ""
+	visited := make(map[string]bool)
+	for step := 0; step < 32; step++ {
+		r, ok := cur["$ref"].(string)
+		if !ok || strings.TrimSpace(r) == "" {
+			if finalRef == "" {
+				return "", false
+			}
+			return jsonPointerToRelPath(finalRef)
+		}
+		r = strings.TrimSpace(r)
+		if visited[r] {
+			return "", false
+		}
+		visited[r] = true
+		target, found := lookupJSONPointer(ctx.root, r)
+		if !found {
+			return "", false
+		}
+		finalRef = r
+		cur = target
+	}
+	return "", false
+}
+
+func resolveNodeDataPath(node map[string]any, fallbackPath string, ctx *schemaExtractContext) string {
+	if ptrPath, ok := resolveNodeRefTargetPath(node, ctx); ok {
+		return ptrPath
+	}
+	return fallbackPath
 }
 
 func mergeSchemaOverlay(resolved, local map[string]any) map[string]any {
@@ -1603,9 +1947,10 @@ func renderSchemaDocFields(
 	cfg DetailRenderConfig,
 	collapsed map[string]bool,
 	selectedPath string,
-) (lines []string, extraLines int) {
+	fieldRelBase string,
+) (lines []string, extraLines int, targets []detailNavTarget) {
 	if len(fields) == 0 {
-		return nil, 0
+		return nil, 0, nil
 	}
 	if width < 8 {
 		width = 8
@@ -1712,6 +2057,7 @@ func renderSchemaDocFields(
 				foldGlyph = "▸ "
 			}
 
+			startLine := len(lines)
 			for _, headerLine := range renderSchemaHeaderLines(
 				ind,
 				foldGlyph,
@@ -1766,6 +2112,21 @@ func renderSchemaDocFields(
 				emitMetaLine(depth, "Example", formatSchemaValue(f.Example))
 			}
 
+			ownEndLine := len(lines) - 1
+			if ownEndLine >= startLine && isDrillableDetailValue(f.rawNode) {
+				relPath := joinDetailRelPath(fieldRelBase, f.dataPath)
+				if relPath == "" {
+					relPath = joinDetailRelPath(fieldRelBase, detailFieldRelPath(f.Name))
+				}
+				targets = append(targets, detailNavTarget{
+					Label:     f.Name,
+					RelPath:   relPath,
+					Node:      normalizeDetailDrillNode(f.rawNode),
+					LineStart: startLine,
+					LineEnd:   ownEndLine,
+				})
+			}
+
 			if f.Truncated {
 				truncInd := indentForDepth(depth + 1)
 				msg := "... (nested properties omitted at max depth)"
@@ -1780,7 +2141,7 @@ func renderSchemaDocFields(
 	}
 
 	walk(fields, 0)
-	return lines, extraLines
+	return lines, extraLines, targets
 }
 
 type schemaHeaderToken struct {
