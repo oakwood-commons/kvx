@@ -1236,6 +1236,18 @@ func extractJSONSchemaProperty(
 			childCycle = childCycle || rCyc
 			childTrunc = childTrunc || rTrunc
 			children = mergeSchemaDocFieldLists(children, refChildren)
+			// Re-apply sibling required constraints (direct or via local allOf) to referenced children.
+			if _, localReq, _, _, _ := mergeObjectPropertiesAndRequired(localOnly, dataPath, ctx); len(localReq) > 0 {
+				reqSet := make(map[string]bool, len(localReq))
+				for _, r := range localReq {
+					reqSet[r] = true
+				}
+				for i := range children {
+					if reqSet[children[i].Name] {
+						children[i].Required = true
+					}
+				}
+			}
 		}
 	default:
 		children, childCycle, childTrunc = extractChildrenFromSchemaNode(effective, path, targetDataPath, depth+1, ctx)

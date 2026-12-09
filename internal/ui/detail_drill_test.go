@@ -1195,3 +1195,38 @@ func TestDetailView_SchemaTargets_DistinguishesDottedKeyFromNestedPathInMergedBr
 	require.True(t, ok)
 	assert.Equal(t, "nested property", nestedNode["description"])
 }
+
+func TestSchemaDocRefSiblingRequiredPreserved(t *testing.T) {
+	schema := map[string]any{
+		"type": "object",
+		"$defs": map[string]any{
+			"Base": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string"},
+					"note": map[string]any{"type": "string"},
+				},
+			},
+		},
+		"properties": map[string]any{
+			"item": map[string]any{
+				"$ref":     "#/$defs/Base",
+				"required": []any{"name"},
+			},
+		},
+	}
+
+	fields := ExtractSchemaDocFields(schema, 4, nil)
+	require.Len(t, fields, 1)
+	item := fields[0]
+	assert.Equal(t, "item", item.Name)
+	require.Len(t, item.Children, 2)
+
+	byName := make(map[string]SchemaDocField, len(item.Children))
+	for _, c := range item.Children {
+		byName[c.Name] = c
+	}
+	assert.True(t, byName["name"].Required, "sibling required constraint must mark referenced child required")
+	assert.False(t, byName["note"].Required)
+	assert.Equal(t, `["$defs"].Base.properties.name`, byName["name"].dataPath)
+}
