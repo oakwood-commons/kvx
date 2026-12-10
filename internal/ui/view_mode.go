@@ -1123,7 +1123,7 @@ func (m *Model) drillIntoDetailTarget(dv *DetailViewModel, target detailNavTarge
 		CollapsedPaths: collapsed,
 	})
 
-	newModel := m.NavigateTo(target.Node, childPath)
+	newModel := m.NavigateTo(normalizeDetailDrillNode(target.Node), childPath)
 	newModel.PathKeys = parsePathKeys(newModel.Path)
 	newModel.applyLayout(true)
 	return newModel

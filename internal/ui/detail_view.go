@@ -680,7 +680,7 @@ func renderDetailSectionWith(obj map[string]interface{}, section DetailSection, 
 	case DisplayLayoutSchema:
 		rs.Lines, rs.Targets = renderSchemaSectionWith(obj, section.Fields, width, hidden, section.ColumnOrder, cfg, cfg.SchemaCollapsed, "", cfg.SchemaSearchQuery, cfg.SchemaFilter)
 	default: // table
-		rs.Lines, rs.Targets = renderTableSectionWith(obj, section.Fields, width, hidden, section.ColumnOrder, cfg)
+		rs.Lines, rs.Targets = renderTableSectionLinesWith(obj, section.Fields, width, hidden, section.ColumnOrder, section.Title, strings.TrimSpace(section.Title) != "", cfg)
 	}
 
 	return rs
@@ -1813,13 +1813,310 @@ func renderTagsSectionWith(obj map[string]interface{}, fields []string, width in
 
 // renderTableSection renders fields as KEY/VALUE rows.
 // When a field contains []map[string]any, it renders an inline columnar table
-// instead of the placeholder "[N items]" text.
+// instead of the placeholder "[N items]" text. Non-empty string-keyed map
+// fields expand into aligned multi-row KEY/VALUE entries with drillable child
+// targets.
 func renderTableSection(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, columnOrder []string) []string {
 	lines, _ := renderTableSectionWith(obj, fields, width, hidden, columnOrder, DetailRenderConfig{Theme: CurrentTheme()})
 	return lines
 }
 
+func orderedMapKeys(m map[string]any, columnOrder []string) []string {
+	keys := make([]string, 0, len(m))
+	used := make(map[string]bool, len(columnOrder))
+	for _, c := range columnOrder {
+		if _, ok := m[c]; ok && !used[c] {
+			keys = append(keys, c)
+			used[c] = true
+		}
+	}
+	remaining := make([]string, 0, len(m)-len(keys))
+	for k := range m {
+		if !used[k] {
+			remaining = append(remaining, k)
+		}
+	}
+	sort.Strings(remaining)
+	keys = append(keys, remaining...)
+	return keys
+}
+
+func normalizeDetailStringValue(v any, clampBytes bool) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	var s string
+	if str, ok := v.(string); ok {
+		s = str
+	} else if rv := reflect.ValueOf(v); rv.Kind() == reflect.String {
+		s = rv.String()
+	} else {
+		return "", false
+	}
+	if clampBytes && len(s) > maxDecodePreviewBytes {
+		s, _ = clampPreviewBytes(s)
+	}
+	return s, true
+}
+
+func formatTableRowValue(v any, hint formatter.ColumnHint, valMaxW int, cfg DetailRenderConfig) (val, rawScalar string) {
+	if hint.Format != "" && !isDrillableDetailValue(v) {
+		clamp := cfg.MaxCollectionItems > 0 || cfg.MaxTextLines > 0
+		if str, isStr := normalizeDetailStringValue(v, clamp); isStr {
+			rawScalar = formatter.Stringify(str)
+		} else {
+			rawScalar = formatter.Stringify(v)
+		}
+		val = formatter.FormatSemanticValue(rawScalar, hint, cfg.NoColor)
+		if cfg.EscapeControls {
+			val = escapeDiffControlChars(val)
+		}
+		if runewidth.StringWidth(val) > valMaxW {
+			val = truncatePlain(val, valMaxW)
+		}
+		return val, rawScalar
+	}
+	return stringifyValueWithEscape(v, valMaxW, cfg.EscapeControls), ""
+}
+
+func sanitizeTableLabel(label string, escapeControls bool) string {
+	if escapeControls {
+		return escapeDiffControlChars(label)
+	}
+	return formatter.Stringify(label)
+}
+
+func clampTableKeyWidth(maxKeyLen, availWidth int) int {
+	maxAllowed := availWidth / 3
+	if maxAllowed < 3 {
+		maxAllowed = max(availWidth-5, 1)
+	}
+	if maxKeyLen > maxAllowed {
+		return maxAllowed
+	}
+	return maxKeyLen
+}
+
+func renderNestedMapRowsWith(
+	fieldName string,
+	m map[string]any,
+	width int,
+	columnOrder []string,
+	omitSubheading bool,
+	baseLine int,
+	keyStyle lipgloss.Style,
+	styles formatter.RenderStyles,
+	cfg DetailRenderConfig,
+) ([]string, []detailNavTarget) {
+	var lines []string
+	var targets []detailNavTarget
+
+	allKeys := orderedMapKeys(m, columnOrder)
+	keys := make([]string, 0, len(allKeys))
+	for _, k := range allKeys {
+		if cfg.ColumnHints[k].Hidden {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	if len(keys) == 0 {
+		return nil, nil
+	}
+
+	fieldRel := detailFieldRelPath(fieldName)
+	indent := ""
+	if !omitSubheading {
+		fieldLabel := fieldName
+		if h, ok := cfg.ColumnHints[fieldName]; ok && h.DisplayName != "" {
+			fieldLabel = h.DisplayName
+		}
+		fieldLabel = sanitizeTableLabel(fieldLabel, cfg.EscapeControls)
+		if runewidth.StringWidth(fieldLabel) > width {
+			fieldLabel = truncatePlain(fieldLabel, width)
+		}
+		subheadLine := baseLine + len(lines)
+		if cfg.NoColor {
+			lines = append(lines, fieldLabel)
+		} else {
+			lines = append(lines, keyStyle.Bold(true).Render(fieldLabel))
+		}
+		targets = append(targets, detailNavTarget{
+			Label:     fieldName,
+			RelPath:   fieldRel,
+			Node:      m,
+			LineStart: subheadLine,
+			LineEnd:   subheadLine,
+		})
+		if width-2 >= 6 {
+			indent = "  "
+		}
+	}
+
+	availWidth := width - len(indent)
+	if availWidth < 1 {
+		availWidth = 1
+	}
+
+	extraKeys := 0
+	if cfg.MaxCollectionItems > 0 && len(keys) > cfg.MaxCollectionItems {
+		extraKeys = len(keys) - cfg.MaxCollectionItems
+		keys = keys[:cfg.MaxCollectionItems]
+	}
+
+	dispKeys := make([]string, len(keys))
+	maxKeyLen := 0
+	for i, k := range keys {
+		label := k
+		if h, ok := cfg.ColumnHints[k]; ok && h.DisplayName != "" {
+			label = h.DisplayName
+		}
+		label = sanitizeTableLabel(label, cfg.EscapeControls)
+		dispKeys[i] = label
+		if w := runewidth.StringWidth(label); w > maxKeyLen {
+			maxKeyLen = w
+		}
+	}
+	maxKeyLen = clampTableKeyWidth(maxKeyLen, availWidth)
+
+	valMaxW := availWidth - maxKeyLen - 2
+	if valMaxW < 3 {
+		valMaxW = 3
+	}
+
+	firstRowLine := baseLine + len(lines)
+	childTargetsAdded := 0
+	for i, childKey := range keys {
+		childVal := m[childKey]
+		dispKey := dispKeys[i]
+		if runewidth.StringWidth(dispKey) > maxKeyLen {
+			dispKey = truncatePlain(dispKey, maxKeyLen)
+		}
+		if pad := maxKeyLen - runewidth.StringWidth(dispKey); pad > 0 {
+			dispKey += strings.Repeat(" ", pad)
+		}
+
+		drillable := isDrillableDetailValue(childVal)
+		var hint formatter.ColumnHint
+		if !drillable {
+			hint = cfg.ColumnHints[childKey]
+		}
+		val, rawScalar := formatTableRowValue(childVal, hint, valMaxW, cfg)
+
+		rowLine := baseLine + len(lines)
+		if cfg.NoColor {
+			lines = append(lines, indent+dispKey+"  "+val)
+		} else {
+			styledVal := formatter.StyleSemanticCell(val, rawScalar, hint, false, styles)
+			lines = append(lines, indent+keyStyle.Render(dispKey)+"  "+styledVal)
+		}
+
+		if drillable {
+			targets = append(targets, detailNavTarget{
+				Label:     fmt.Sprintf("%s.%s", fieldName, childKey),
+				RelPath:   joinDetailRelPath(fieldRel, detailFieldRelPath(childKey)),
+				Node:      childVal,
+				LineStart: rowLine,
+				LineEnd:   rowLine,
+			})
+			childTargetsAdded++
+		}
+	}
+	lastRowLine := baseLine + len(lines) - 1
+
+	// When a single-field titled map omits its subheading and has only scalar
+	// children, expose the map itself as one selectable target so Enter and y/Y
+	// still work on the section.
+	if omitSubheading && childTargetsAdded == 0 && len(keys) > 0 {
+		targets = append(targets, detailNavTarget{
+			Label:     fieldName,
+			RelPath:   fieldRel,
+			Node:      m,
+			LineStart: firstRowLine,
+			LineEnd:   lastRowLine,
+		})
+	}
+
+	if extraKeys > 0 {
+		notice := indent + renderDetailTruncatedNotice(extraKeys, "keys", cfg)
+		if lipgloss.Width(notice) > width {
+			notice = clampANSITextWidth(notice, width)
+		}
+		lines = append(lines, notice)
+	}
+
+	return lines, targets
+}
+
 func renderTableSectionWith(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, columnOrder []string, cfg DetailRenderConfig) ([]string, []detailNavTarget) {
+	return renderTableSectionLinesWith(obj, fields, width, hidden, columnOrder, "", true, cfg)
+}
+
+func extractMultilineString(v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	var s string
+	if str, ok := v.(string); ok {
+		s = str
+	} else if rv := reflect.ValueOf(v); rv.Kind() == reflect.String {
+		s = rv.String()
+	} else {
+		return "", false
+	}
+	if !strings.ContainsAny(s, "\n\r") {
+		return "", false
+	}
+	return s, true
+}
+
+func renderMultilineScalarLines(rawStr string, width int, styles formatter.RenderStyles, cfg DetailRenderConfig) []string {
+	byteTruncated := 0
+	if cfg.MaxTextLines > 0 && len(rawStr) > maxDecodePreviewBytes {
+		rawStr, byteTruncated = clampPreviewBytes(rawStr)
+	}
+	normalized := strings.ReplaceAll(rawStr, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+
+	rawLines := strings.Split(normalized, "\n")
+	var out []string
+	extraLines := 0
+	for idx, rawLine := range rawLines {
+		if cfg.MaxTextLines > 0 && len(out) >= cfg.MaxTextLines {
+			extraLines += len(rawLines) - idx
+			break
+		}
+		if cfg.EscapeControls {
+			rawLine = escapeDiffControlChars(rawLine)
+		}
+		var wrapped []string
+		var remLines int
+		switch {
+		case rawLine == "":
+			wrapped = []string{""}
+		case cfg.MaxTextLines > 0:
+			budget := cfg.MaxTextLines - len(out)
+			wrapped, remLines = wrapPlainWithHardBreakLimited(rawLine, width, budget)
+			extraLines += remLines
+		default:
+			wrapped, _ = wrapPlainWithHardBreakLimited(rawLine, width, 0)
+		}
+		for _, wl := range wrapped {
+			if cfg.NoColor {
+				out = append(out, wl)
+			} else {
+				out = append(out, styles.Value.Render(wl))
+			}
+		}
+	}
+	if extraLines > 0 {
+		out = append(out, renderDetailTruncatedNotice(extraLines, "lines", cfg))
+	} else if byteTruncated > 0 {
+		out = append(out, renderDetailTruncatedNotice(byteTruncated, "bytes", cfg))
+	}
+	return out
+}
+
+func renderTableSectionLinesWith(obj map[string]interface{}, fields []string, width int, hidden map[string]bool, columnOrder []string, secTitle string, hasSectionTitle bool, cfg DetailRenderConfig) ([]string, []detailNavTarget) {
 	styles := formatter.StylesFromColors(TableColorsFromTheme(cfg.Theme))
 	keyStyle := lipgloss.NewStyle()
 	if cfg.Theme.KeyColor != nil {
@@ -1839,35 +2136,54 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 		visibleFields = append(visibleFields, f)
 	}
 
+	type preparedTableField struct {
+		name      string
+		val       any
+		tblRows   []map[string]any
+		tblCols   []string
+		tblExtra  int
+		nestedMap map[string]any
+	}
+
+	prepared := make([]preparedTableField, 0, len(visibleFields))
 	maxKeyLen := 0
 	for _, f := range visibleFields {
-		label := f
-		if h, ok := cfg.ColumnHints[f]; ok && h.DisplayName != "" {
-			label = h.DisplayName
+		v := obj[f]
+		pf := preparedTableField{name: f, val: v}
+		if rows, cols, extraNestedRows := extractNestedTableLimited(v, columnOrder, cfg.MaxCollectionItems); rows != nil {
+			pf.tblRows = rows
+			pf.tblCols = cols
+			pf.tblExtra = extraNestedRows
+		} else if m, isMap := coerceDetailMap(v); isMap && len(m) > 0 {
+			pf.nestedMap = m
+		} else {
+			label := f
+			if h, ok := cfg.ColumnHints[f]; ok && h.DisplayName != "" {
+				label = h.DisplayName
+			}
+			label = sanitizeTableLabel(label, cfg.EscapeControls)
+			if w := runewidth.StringWidth(label); w > maxKeyLen {
+				maxKeyLen = w
+			}
 		}
-		if cfg.EscapeControls {
-			label = escapeDiffControlChars(label)
-		}
-		if w := runewidth.StringWidth(label); w > maxKeyLen {
-			maxKeyLen = w
-		}
+		prepared = append(prepared, pf)
 	}
-	if maxKeyLen > width/3 && width/3 >= 3 {
-		maxKeyLen = width / 3
-	}
+	maxKeyLen = clampTableKeyWidth(maxKeyLen, width)
 
+	omitSubheading := hasSectionTitle && len(fields) == 1
 	var lines []string
 	var targets []detailNavTarget
-	for _, f := range visibleFields {
-		v := obj[f]
+	for _, pf := range prepared {
+		f := pf.name
+		v := pf.val
 
-		if rows, cols, extraNestedRows := extractNestedTableLimited(v, columnOrder, cfg.MaxCollectionItems); rows != nil {
+		if pf.tblRows != nil {
 			baseLine := len(lines)
-			tbl := renderInlineColumnarTableWith(cols, rows, width, cfg)
+			tbl := renderInlineColumnarTableWith(pf.tblCols, pf.tblRows, width, cfg)
 			lines = append(lines, tbl...)
 			if len(tbl) > 1 {
 				fieldRel := detailFieldRelPath(f)
-				for r, row := range rows {
+				for r, row := range pf.tblRows {
 					rowLine := baseLine + 1 + r
 					if rowLine >= len(lines) {
 						break
@@ -1881,19 +2197,70 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 					})
 				}
 			}
-			if extraNestedRows > 0 {
-				lines = append(lines, renderDetailTruncatedNotice(extraNestedRows, "items", cfg))
+			if pf.tblExtra > 0 {
+				lines = append(lines, renderDetailTruncatedNotice(pf.tblExtra, "items", cfg))
 			}
 			continue
 		}
 
-		key := f
+		if pf.nestedMap != nil {
+			mapLines, mapTargets := renderNestedMapRowsWith(
+				f,
+				pf.nestedMap,
+				width,
+				columnOrder,
+				omitSubheading,
+				len(lines),
+				keyStyle,
+				styles,
+				cfg,
+			)
+			lines = append(lines, mapLines...)
+			targets = append(targets, mapTargets...)
+			continue
+		}
+
+		rawFieldLabel := f
 		if h, ok := cfg.ColumnHints[f]; ok && h.DisplayName != "" {
-			key = h.DisplayName
+			rawFieldLabel = h.DisplayName
 		}
-		if cfg.EscapeControls {
-			key = escapeDiffControlChars(key)
+		drillable := isDrillableDetailValue(v)
+		var hint formatter.ColumnHint
+		if !drillable {
+			hint = cfg.ColumnHints[f]
 		}
+
+		trimmedSecTitle := strings.TrimSpace(secTitle)
+		omitScalarLabel := len(visibleFields) == 1 && trimmedSecTitle != "" && strings.EqualFold(strings.TrimSpace(rawFieldLabel), trimmedSecTitle)
+		if omitScalarLabel {
+			if !drillable && hint.Format == "" {
+				if mlStr, isMultiline := extractMultilineString(v); isMultiline {
+					lines = append(lines, renderMultilineScalarLines(mlStr, width, styles, cfg)...)
+					continue
+				}
+			}
+			valMaxW := max(width, 3)
+			val, rawScalar := formatTableRowValue(v, hint, valMaxW, cfg)
+			rowLine := len(lines)
+			if cfg.NoColor {
+				lines = append(lines, val)
+			} else {
+				styledVal := formatter.StyleSemanticCell(val, rawScalar, hint, false, styles)
+				lines = append(lines, styledVal)
+			}
+			if drillable {
+				targets = append(targets, detailNavTarget{
+					Label:     f,
+					RelPath:   detailFieldRelPath(f),
+					Node:      v,
+					LineStart: rowLine,
+					LineEnd:   rowLine,
+				})
+			}
+			continue
+		}
+
+		key := sanitizeTableLabel(rawFieldLabel, cfg.EscapeControls)
 		if runewidth.StringWidth(key) > maxKeyLen {
 			key = truncatePlain(key, maxKeyLen)
 		}
@@ -1905,26 +2272,7 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 		if valMaxW < 3 {
 			valMaxW = 3
 		}
-		hint := cfg.ColumnHints[f]
-		var val string
-		var rawScalar string
-		if hint.Format != "" {
-			if str, ok := v.(string); ok && len(str) > maxDecodePreviewBytes && (cfg.MaxCollectionItems > 0 || cfg.MaxTextLines > 0) {
-				trimmed, _ := clampPreviewBytes(str)
-				rawScalar = formatter.Stringify(trimmed)
-			} else {
-				rawScalar = formatter.Stringify(v)
-			}
-			val = formatter.FormatSemanticValue(rawScalar, hint, cfg.NoColor)
-			if cfg.EscapeControls {
-				val = escapeDiffControlChars(val)
-			}
-			if runewidth.StringWidth(val) > valMaxW {
-				val = truncatePlain(val, valMaxW)
-			}
-		} else {
-			val = stringifyValueWithEscape(v, valMaxW, cfg.EscapeControls)
-		}
+		val, rawScalar := formatTableRowValue(v, hint, valMaxW, cfg)
 
 		rowLine := len(lines)
 		if cfg.NoColor {
@@ -1933,11 +2281,11 @@ func renderTableSectionWith(obj map[string]interface{}, fields []string, width i
 			styledVal := formatter.StyleSemanticCell(val, rawScalar, hint, false, styles)
 			lines = append(lines, keyStyle.Render(key)+"  "+styledVal)
 		}
-		if isDrillableDetailValue(v) {
+		if drillable {
 			targets = append(targets, detailNavTarget{
 				Label:     f,
 				RelPath:   detailFieldRelPath(f),
-				Node:      normalizeDetailDrillNode(v),
+				Node:      v,
 				LineStart: rowLine,
 				LineEnd:   rowLine,
 			})
@@ -1954,6 +2302,47 @@ func stringifyValue(v interface{}, maxWidth int) string {
 	return stringifyValueWithEscape(v, maxWidth, false)
 }
 
+func formatSliceElementSummary(elem any) string {
+	if elem == nil {
+		return ""
+	}
+	switch val := elem.(type) {
+	case map[string]any:
+		if len(val) == 0 {
+			return "{}"
+		}
+		return fmt.Sprintf("{%d keys}", len(val))
+	case []any:
+		if len(val) == 0 {
+			return "[]"
+		}
+		return fmt.Sprintf("[%d items]", len(val))
+	case []byte:
+		if len(val) == 0 {
+			return "[]"
+		}
+		return fmt.Sprintf("[%d bytes]", len(val))
+	}
+	if str, isStr := normalizeDetailStringValue(elem, true); isStr {
+		return formatter.Stringify(str)
+	}
+	rv := reflect.ValueOf(elem)
+	switch rv.Kind() { //nolint:exhaustive // summarize composite elements in O(1) without full serialization
+	case reflect.Map:
+		if rv.Len() == 0 {
+			return "{}"
+		}
+		return fmt.Sprintf("{%d keys}", rv.Len())
+	case reflect.Slice, reflect.Array:
+		if rv.Len() == 0 {
+			return "[]"
+		}
+		return fmt.Sprintf("[%d items]", rv.Len())
+	default:
+		return formatter.Stringify(elem)
+	}
+}
+
 func stringifyValueWithEscape(v interface{}, maxWidth int, escapeControls bool) string {
 	if maxWidth < 3 {
 		maxWidth = 3
@@ -1967,7 +2356,7 @@ func stringifyValueWithEscape(v interface{}, maxWidth int, escapeControls bool) 
 				b.WriteString(", ")
 				curW += 2
 			}
-			elemStr := formatter.Stringify(elemAt(i))
+			elemStr := formatSliceElementSummary(elemAt(i))
 			if escapeControls {
 				elemStr = escapeDiffControlChars(elemStr)
 			}
@@ -1989,7 +2378,10 @@ func stringifyValueWithEscape(v interface{}, maxWidth int, escapeControls bool) 
 	case []interface{}:
 		return formatSliceBounded(len(val), func(i int) interface{} { return val[i] })
 	case map[string]interface{}:
-		return fmt.Sprintf("{%d keys}", len(val))
+		if len(val) == 0 {
+			return "{}"
+		}
+		return truncatePlain(fmt.Sprintf("{%d keys}", len(val)), maxWidth)
 	case string:
 		if len(val) > maxDecodePreviewBytes {
 			trimmed, _ := clampPreviewBytes(val)
@@ -2007,6 +2399,23 @@ func stringifyValueWithEscape(v interface{}, maxWidth int, escapeControls bool) 
 		rv := reflect.ValueOf(v)
 		if rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) {
 			return formatSliceBounded(rv.Len(), func(i int) interface{} { return rv.Index(i).Interface() })
+		}
+		if rv.IsValid() && rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
+			if rv.Len() == 0 {
+				return "{}"
+			}
+			return truncatePlain(fmt.Sprintf("{%d keys}", rv.Len()), maxWidth)
+		}
+		if rv.IsValid() && rv.Kind() == reflect.String {
+			str, _ := normalizeDetailStringValue(v, true)
+			s := formatter.Stringify(str)
+			if escapeControls {
+				s = escapeDiffControlChars(s)
+			}
+			if runewidth.StringWidth(s) > maxWidth {
+				s = runewidth.Truncate(s, maxWidth-3, "") + "..."
+			}
+			return s
 		}
 		s := formatter.Stringify(v)
 		if escapeControls {

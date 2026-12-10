@@ -174,7 +174,7 @@ Attach a JSON Schema containing `x-kvx-list`, `x-kvx-detail`, and property-level
 
 Inside interactive `x-kvx-detail` views:
 
-- **Drillable targets**: Composite fields in `table` sections, object rows inside inline columnar tables, and nested nodes in `layout: "schema"` property trees are selectable with `j`/`k` (`Up`/`Down`).
+- **Drillable targets**: Composite fields in `table` sections, expanded nested-map child rows, object rows inside inline columnar tables, and nested nodes in `layout: "schema"` property trees are selectable with `j`/`k` (`Up`/`Down`).
 - **Breadcrumbs and stack navigation**: Press `Enter`, `l`, or `Right` to drill into the highlighted target (re-applying `x-kvx-detail` when the child object matches `TitleField` or `Sections`, or opening the generic explorer table for arbitrary nested maps). Non-root paths remain visible as breadcrumbs in the bottom panel border. Press `Esc`, `h`, `Left`, or `Backspace` to pop back while restoring your prior selection, scroll offset, filter, search, and schema fold state.
 - **Direct copy (`y` / `Y`)**: `y` (`Alt+w` / `F5`) copies the selected target's `_`-rooted CEL path and `Y` (`Alt+W`) copies its value (raw scalar or pretty JSON), falling back to the current detail object when a card has no drillable targets.
 - **Raw toggle (`v`)**: Press `v` (`Alt+v` / `F2`) at any time to switch between the schema view and the underlying raw `KEY`/`VALUE` table (for example to inspect `hiddenFields`).

@@ -3,6 +3,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -76,42 +77,55 @@ func TestDetailView_TargetExtractionAndStepping(t *testing.T) {
 	require.Equal(t, "detail", m.ViewMode)
 	require.NotNil(t, m.DetailViewState)
 
-	// Scalar "environment" is excluded; composite fields "spec", "my-config" and
-	// inline table rows "steps[0]", "steps[1]" are targets in visual order.
+	// Scalar "environment" is excluded; composite fields ("spec", "my-config"),
+	// drillable nested map children ("spec.labels", "spec.workflow"), and inline
+	// table rows ("steps[0]", "steps[1]") are targets in visual order.
 	dv := m.DetailViewState
-	require.Len(t, dv.Targets, 4)
+	require.Len(t, dv.Targets, 6)
 	assert.Equal(t, "spec", dv.Targets[0].RelPath)
-	assert.Equal(t, `["my-config"]`, dv.Targets[1].RelPath)
-	assert.Equal(t, "steps[0]", dv.Targets[2].RelPath)
-	assert.Equal(t, "steps[1]", dv.Targets[3].RelPath)
+	assert.Equal(t, "spec.labels", dv.Targets[1].RelPath)
+	assert.Equal(t, "spec.workflow", dv.Targets[2].RelPath)
+	assert.Equal(t, `["my-config"]`, dv.Targets[3].RelPath)
+	assert.Equal(t, "steps[0]", dv.Targets[4].RelPath)
+	assert.Equal(t, "steps[1]", dv.Targets[5].RelPath)
 
 	count, sel, label := dv.RowCount()
-	assert.Equal(t, 4, count)
+	assert.Equal(t, 6, count)
 	assert.Equal(t, 1, sel)
-	assert.Equal(t, "detail: 1/4", label)
+	assert.Equal(t, "detail: 1/6", label)
 
 	// Cursor indicator appears on target 0.
 	rendered0 := dv.Render(80, 12, true)
 	assert.Contains(t, rendered0, "▸ spec")
 
-	// Step down through all targets with j/Down and back up with k/Up.
+	// Step down through nested map targets and inline table rows with j/Down and back up with k/Up.
 	_, res, _ := m.handleDetailViewKey("j")
 	m = *res.(*Model)
 	assert.Equal(t, 1, m.DetailViewState.SelectedTarget)
-	assert.Contains(t, m.DetailViewState.Render(80, 12, true), "▸ my-config")
+	assert.Contains(t, m.DetailViewState.Render(80, 12, true), "▸   labels")
 
 	_, res, _ = m.handleDetailViewKey("down")
 	m = *res.(*Model)
 	assert.Equal(t, 2, m.DetailViewState.SelectedTarget)
+	assert.Contains(t, m.DetailViewState.Render(80, 12, true), "▸   workflow")
+
+	_, res, _ = m.handleDetailViewKey("down")
+	m = *res.(*Model)
+	assert.Equal(t, 3, m.DetailViewState.SelectedTarget)
+	assert.Contains(t, m.DetailViewState.Render(80, 12, true), "▸ my-config")
+
+	_, res, _ = m.handleDetailViewKey("down")
+	m = *res.(*Model)
+	assert.Equal(t, 4, m.DetailViewState.SelectedTarget)
 	assert.Contains(t, m.DetailViewState.Render(80, 12, true), "▸ init")
 
 	_, res, _ = m.handleDetailViewKey("G")
 	m = *res.(*Model)
-	assert.Equal(t, 3, m.DetailViewState.SelectedTarget)
+	assert.Equal(t, 5, m.DetailViewState.SelectedTarget)
 
 	_, res, _ = m.handleDetailViewKey("k")
 	m = *res.(*Model)
-	assert.Equal(t, 2, m.DetailViewState.SelectedTarget)
+	assert.Equal(t, 4, m.DetailViewState.SelectedTarget)
 
 	_, res, _ = m.handleDetailViewKey("g")
 	m = *res.(*Model)
@@ -206,11 +220,13 @@ func TestDetailView_MultiLevelDrillHeuristicAndBackRestoration(t *testing.T) {
 	renderedSpec := RenderPanelLayout(specState)
 	assert.Contains(t, renderedSpec, "_.spec")
 
-	// Move selection inside spec from "workflow" (0) to "labels" (1) and drill in.
+	// Move selection inside spec from "workflow" (0) past "workflow.actions" (1) to "labels" (2) and drill in.
 	// "labels" has only {"env", "tier"} which match no schema field -> generic table view.
 	_, res, _ = m.handleDetailViewKey("j")
 	m = *res.(*Model)
-	require.Equal(t, 1, m.DetailViewState.SelectedTarget)
+	_, res, _ = m.handleDetailViewKey("j")
+	m = *res.(*Model)
+	require.Equal(t, 2, m.DetailViewState.SelectedTarget)
 	selTarget, ok := m.DetailViewState.selectedNavTarget()
 	require.True(t, ok)
 	assert.Equal(t, "labels", selTarget.RelPath)
@@ -223,16 +239,18 @@ func TestDetailView_MultiLevelDrillHeuristicAndBackRestoration(t *testing.T) {
 	require.Len(t, m.DetailDrillStack, 2)
 
 	// Press Esc from the generic table at the drilled child path -> pops back to _.spec
-	// with SelectedTarget == 1 ("labels") preserved.
+	// with SelectedTarget == 2 ("labels") preserved.
 	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = *updated.(*Model)
 	require.Equal(t, "detail", m.ViewMode)
 	assert.Equal(t, "_.spec", m.Path)
 	require.NotNil(t, m.DetailViewState)
-	assert.Equal(t, 1, m.DetailViewState.SelectedTarget)
+	assert.Equal(t, 2, m.DetailViewState.SelectedTarget)
 	require.Len(t, m.DetailDrillStack, 1)
 
 	// Step back up to "workflow" (0) and drill in -> recursive detail card!
+	_, res, _ = m.handleDetailViewKey("k")
+	m = *res.(*Model)
 	_, res, _ = m.handleDetailViewKey("k")
 	m = *res.(*Model)
 	require.Equal(t, 0, m.DetailViewState.SelectedTarget)
@@ -307,18 +325,23 @@ func TestDetailView_CopyPathAndValueForSelectedTargetAndFallback(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(*captured), &copiedMap))
 	assert.Equal(t, "solution-spec", copiedMap["name"])
 
-	// Target 1: "my-config" (bracket-quoted special key) -> CLI-safe path copied.
+	// Target 3: "my-config" (bracket-quoted special key) -> CLI-safe path copied.
 	_, res, _ = m.handleDetailViewKey("j")
 	m = *res.(*Model)
 	// Next keypress clears prior flash feedback.
 	flashMsg, _ = m.DetailViewState.FlashMessage()
 	assert.Empty(t, flashMsg)
 
+	_, res, _ = m.handleDetailViewKey("j")
+	m = *res.(*Model)
+	_, res, _ = m.handleDetailViewKey("j")
+	m = *res.(*Model)
+
 	_, res, _ = m.handleDetailViewKey("y")
 	m = *res.(*Model)
 	assert.Contains(t, *captured, `_["my-config"]`)
 
-	// Target 3: inline table row steps[1] -> y copies steps[1], Y copies that row object.
+	// Target 5: inline table row steps[1] -> y copies steps[1], Y copies that row object.
 	_, res, _ = m.handleDetailViewKey("G")
 	m = *res.(*Model)
 	_, res, _ = m.handleDetailViewKey("y")
@@ -771,6 +794,8 @@ func TestDetailView_LiveUpdatePrunesStackWhenDrilledChildRemoved(t *testing.T) {
 
 		// Drill into _.spec (detail) -> _.spec.labels (generic table).
 		_, res, _ := m.handleDetailViewKey("enter")
+		m = *res.(*Model)
+		_, res, _ = m.handleDetailViewKey("j")
 		m = *res.(*Model)
 		_, res, _ = m.handleDetailViewKey("j")
 		m = *res.(*Model)
@@ -1451,5 +1476,261 @@ func TestSchemaDocRefSiblingRequiredPreserved(t *testing.T) {
 		assert.Equal(t, "extra", item.Children[1].Name)
 		assert.False(t, item.Children[1].Required)
 		assert.Equal(t, "properties.item.additionalProperties.properties.extra", item.Children[1].dataPath)
+	})
+}
+
+func TestDetailView_NestedMapChildDrillBreadcrumbsCopyAndSplitPreview(t *testing.T) {
+	t.Run("single-field nested map drills into composite children with special keys, breadcrumbs, Esc back, and y/Y copy", func(t *testing.T) {
+		captured := withCapturedClipboard(t)
+		doc := map[string]any{
+			"name": "fetch-user",
+			"value": map[string]any{
+				"status": 200,
+				"headers": map[string]any{
+					"content-type": "application/json",
+					"x-request-id": "req-42",
+				},
+				"special-key": map[string]any{
+					"enabled": true,
+					"retries": 3,
+				},
+				"items": []any{"alpha", "beta"},
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{
+						Title:       "Value",
+						Fields:      []string{"value"},
+						Layout:      DisplayLayoutTable,
+						ColumnOrder: []string{"status", "headers", "special-key", "items"},
+					},
+				},
+			},
+		}
+
+		m := InitialModel(doc)
+		m.Root = doc
+		m.Node = doc
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 90
+		m.WinHeight = 20
+		m.DisplaySchema = schema
+		m.updateViewMode(doc)
+		m.applyLayout(true)
+
+		require.Equal(t, "detail", m.ViewMode)
+		require.NotNil(t, m.DetailViewState)
+		dv := m.DetailViewState
+
+		// Scalar "status" is excluded; drillable children follow ColumnOrder.
+		require.Len(t, dv.Targets, 3)
+		assert.Equal(t, "value.headers", dv.Targets[0].RelPath)
+		assert.Equal(t, `value["special-key"]`, dv.Targets[1].RelPath)
+		assert.Equal(t, "value.items", dv.Targets[2].RelPath)
+
+		// Every target RelPath must resolve to the exact child value via navigator.Resolve.
+		for _, target := range dv.Targets {
+			fullPath := appendDetailRelPath("", target.RelPath)
+			resolved, err := navigator.Resolve(doc, fullPath)
+			require.NoError(t, err, "target %q path %q must resolve", target.Label, fullPath)
+			assert.Equal(t, target.Node, resolved)
+		}
+
+		// Target 0 ("headers"): Enter drills into _.value.headers with breadcrumb, Esc pops back.
+		_, res, _ := m.handleDetailViewKey("enter")
+		m = *res.(*Model)
+		assert.Equal(t, "", m.ViewMode)
+		assert.Equal(t, "_.value.headers", m.Path)
+		require.Len(t, m.DetailDrillStack, 1)
+
+		hdrState := panelLayoutStateFromModel(&m, PanelLayoutModelOptions{})
+		assert.True(t, strings.HasPrefix(hdrState.PathLabel, "_.value.headers"), "got breadcrumb %q", hdrState.PathLabel)
+
+		updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = *updated.(*Model)
+		require.Equal(t, "detail", m.ViewMode)
+		assert.Equal(t, "", m.Path)
+		assert.Equal(t, 0, m.DetailViewState.SelectedTarget)
+		assert.Empty(t, m.DetailDrillStack)
+
+		// Target 1 ("special-key"): y copies CLI-safe bracket path, Y copies JSON, Enter drills and Esc returns.
+		_, res, _ = m.handleDetailViewKey("j")
+		m = *res.(*Model)
+		require.Equal(t, 1, m.DetailViewState.SelectedTarget)
+
+		_, res, _ = m.handleDetailViewKey("y")
+		m = *res.(*Model)
+		assert.Contains(t, *captured, `_.value["special-key"]`)
+
+		_, res, _ = m.handleDetailViewKey("Y")
+		m = *res.(*Model)
+		var copied map[string]any
+		require.NoError(t, json.Unmarshal([]byte(*captured), &copied))
+		assert.Equal(t, true, copied["enabled"])
+		assert.Equal(t, float64(3), copied["retries"])
+
+		_, res, _ = m.handleDetailViewKey("enter")
+		m = *res.(*Model)
+		assert.Equal(t, "", m.ViewMode)
+		assert.Equal(t, `_.value["special-key"]`, m.Path)
+
+		updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = *updated.(*Model)
+		require.Equal(t, "detail", m.ViewMode)
+		assert.Equal(t, 1, m.DetailViewState.SelectedTarget)
+
+		// Target 2 ("items"): Enter drills into slice child _.value.items and Esc returns.
+		_, res, _ = m.handleDetailViewKey("j")
+		m = *res.(*Model)
+		_, res, _ = m.handleDetailViewKey("enter")
+		m = *res.(*Model)
+		assert.Equal(t, "", m.ViewMode)
+		assert.Equal(t, "_.value.items", m.Path)
+
+		updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = *updated.(*Model)
+		require.Equal(t, "detail", m.ViewMode)
+		assert.Equal(t, 2, m.DetailViewState.SelectedTarget)
+	})
+
+	t.Run("single-field scalar-only map exposes map itself as one selectable target", func(t *testing.T) {
+		captured := withCapturedClipboard(t)
+		doc := map[string]any{
+			"name": "db-action",
+			"inputs": map[string]any{
+				"engine":  "postgres",
+				"version": "16",
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Inputs", Fields: []string{"inputs"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		m := InitialModel(doc)
+		m.Root = doc
+		m.Node = doc
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 80
+		m.WinHeight = 16
+		m.DisplaySchema = schema
+		m.updateViewMode(doc)
+		m.applyLayout(true)
+
+		require.NotNil(t, m.DetailViewState)
+		require.Len(t, m.DetailViewState.Targets, 1)
+		assert.Equal(t, "inputs", m.DetailViewState.Targets[0].RelPath)
+
+		rendered := m.DetailViewState.Render(80, 14, true)
+		assert.Contains(t, rendered, "▸ engine   postgres")
+		assert.Contains(t, rendered, "version  16")
+		assert.NotContains(t, rendered, "\n  inputs\n")
+
+		_, res, _ := m.handleDetailViewKey("y")
+		m = *res.(*Model)
+		assert.Equal(t, "_.inputs", *captured)
+
+		_, res, _ = m.handleDetailViewKey("enter")
+		m = *res.(*Model)
+		assert.Equal(t, "", m.ViewMode)
+		assert.Equal(t, "_.inputs", m.Path)
+	})
+
+	t.Run("bracket-quoted map field and bracket-quoted child key resolve cleanly", func(t *testing.T) {
+		doc := map[string]any{
+			"name": "special-nested",
+			"env":  "dev",
+			"my-data": map[string]any{
+				"special-key": map[string]any{"nested": 1},
+				"plain":       "ok",
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Details", Fields: []string{"env", "my-data"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		dv := buildDetailViewModel(doc, schema, 80, 20)
+		require.NotNil(t, dv)
+		require.Len(t, dv.Targets, 2)
+		assert.Equal(t, `["my-data"]`, dv.Targets[0].RelPath)
+		assert.Equal(t, `["my-data"]["special-key"]`, dv.Targets[1].RelPath)
+
+		for _, target := range dv.Targets {
+			fullPath := appendDetailRelPath("", target.RelPath)
+			resolved, err := navigator.Resolve(doc, fullPath)
+			require.NoError(t, err, "target %q path %q must resolve", target.Label, fullPath)
+			assert.Equal(t, target.Node, resolved)
+		}
+	})
+
+	t.Run("split preview renders nested map rows and truncates above cap", func(t *testing.T) {
+		totalKeys := unfocusedCollectionPreviewCap + 12
+		manyKeys := make(map[string]any, totalKeys)
+		for i := range totalKeys {
+			manyKeys[fmt.Sprintf("key_%03d", i)] = i
+		}
+		items := []any{
+			map[string]any{
+				"name":   "resolver-output",
+				"status": "succeeded",
+				"value":  manyKeys,
+			},
+		}
+		schema := &DisplaySchema{
+			List: &ListDisplayConfig{
+				TitleField: "name",
+			},
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Status", Fields: []string{"status"}, Layout: DisplayLayoutInline},
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		// Direct split preview content verifies the exact unfocusedCollectionPreviewCap truncation.
+		m := InitialModel(items)
+		m.Root = items
+		m.Node = items
+		m.NoColor = true
+		m.DisplaySchema = schema
+		_, previewLines, isDetail := m.buildSplitPreviewContent(items[0], "resolver-output", 60, true, nil)
+		require.True(t, isDetail)
+		joinedPreview := strings.Join(previewLines, "\n")
+		assert.Contains(t, joinedPreview, "key_000  0")
+		assert.Contains(t, joinedPreview, "... (12 more keys)")
+		assert.NotContains(t, joinedPreview, fmt.Sprintf("{%d keys}", totalKeys))
+
+		// Full split-pane snapshot renders the map rows cleanly within width budget.
+		snap := RenderModelSnapshot(items, ModelSnapshotConfig{
+			Width:   120,
+			Height:  28,
+			NoColor: true,
+			Configure: func(m *Model) {
+				m.DisplaySchema = schema
+				m.KeyMode = KeyModeVim
+			},
+		})
+		assert.Contains(t, snap, "Value")
+		assert.Contains(t, snap, "key_000  0")
+		assert.NotContains(t, snap, fmt.Sprintf("{%d keys}", totalKeys))
+		for _, ln := range strings.Split(strings.TrimRight(snap, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), 120)
+		}
 	})
 }
