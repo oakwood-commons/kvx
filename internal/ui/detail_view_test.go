@@ -503,6 +503,11 @@ func TestStringifyValue(t *testing.T) {
 		{"nil", nil, 80, ""},
 		{"array", []interface{}{"a", "b"}, 80, "[a, b]"},
 		{"map", map[string]interface{}{"a": 1, "b": 2}, 80, "{2 keys}"},
+		{"empty map", map[string]interface{}{}, 80, "{}"},
+		{"typed map", map[string]string{"a": "1", "b": "2"}, 80, "{2 keys}"},
+		{"empty typed map", map[string]string{}, 80, "{}"},
+		{"non-string-keyed map", map[int]string{200: "OK"}, 80, `{"200":"OK"}`},
+		{"truncated map summary", map[string]interface{}{"a": 1, "b": 2}, 5, "{2..."},
 		{"truncated string", "very long string that should be truncated", 10, "very lo..."},
 	}
 
@@ -888,4 +893,634 @@ func TestRenderDetailCard_HonorsHiddenColumnHints(t *testing.T) {
 	assert.Contains(t, out, "shown-val")
 	assert.NotContains(t, out, "hidden-in-section")
 	assert.NotContains(t, out, "hidden-in-remaining")
+}
+
+func TestRenderTableSection_NestedMapFields(t *testing.T) {
+	t.Run("single-field map renders aligned KEY VALUE rows without duplicate field label", func(t *testing.T) {
+		obj := map[string]any{
+			"name": "http-call",
+			"value": map[string]any{
+				"status":  200,
+				"headers": map[string]any{"content-type": "application/json"},
+				"body":    map[string]any{"ok": true},
+				"method":  "GET",
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		dv := buildDetailViewModelWithConfig(obj, schema, 80, 30, DetailRenderConfig{
+			Theme:   DefaultTheme(),
+			NoColor: true,
+		})
+		require.NotNil(t, dv)
+		require.Len(t, dv.Sections, 1)
+		sec := dv.Sections[0]
+		assert.Equal(t, "Value", sec.Title)
+		require.Equal(t, []string{
+			"body     {1 keys}",
+			"headers  {1 keys}",
+			"method   GET",
+			"status   200",
+		}, sec.Lines)
+
+		// No duplicate "value" subheading line emitted under "Value".
+		for _, ln := range sec.Lines {
+			assert.NotEqual(t, "value", strings.TrimSpace(ln))
+		}
+
+		// Only drillable children (body, headers) are targets; scalars (method, status) are excluded.
+		require.Len(t, sec.Targets, 2)
+		assert.Equal(t, "value.body", sec.Targets[0].RelPath)
+		assert.Equal(t, 0, sec.Targets[0].LineStart)
+		assert.Equal(t, "value.headers", sec.Targets[1].RelPath)
+		assert.Equal(t, 1, sec.Targets[1].LineStart)
+
+		// Static RenderDetailCard uses the exact same structured rendering.
+		cardPlain := RenderDetailCard(obj, schema, StaticCardOptions{Width: 72, NoColor: true})
+		assert.NotContains(t, cardPlain, "\x1b")
+		assert.Contains(t, cardPlain, "Value\nbody     {1 keys}\nheaders  {1 keys}\nmethod   GET\nstatus   200")
+
+		th := DefaultTheme()
+		th.KeyColor = lipgloss.Color("39")
+		cardColored := RenderDetailCard(obj, schema, StaticCardOptions{Width: 72, NoColor: false, Theme: &th})
+		assert.Contains(t, cardColored, "\x1b[")
+		assert.Contains(t, stripANSI(cardColored), "headers  {1 keys}")
+	})
+
+	t.Run("columnOrder controls key order with deterministic fallback for remaining keys", func(t *testing.T) {
+		obj := map[string]any{
+			"payload": map[string]any{
+				"zeta":   "last",
+				"alpha":  "first",
+				"status": "ok",
+				"method": "POST",
+			},
+		}
+		lines, _ := renderTableSectionWith(obj, []string{"payload"}, 60, map[string]bool{}, []string{"method", "missing", "status", "method"}, DetailRenderConfig{
+			Theme:   DefaultTheme(),
+			NoColor: true,
+		})
+		require.Equal(t, []string{
+			"method  POST",
+			"status  ok",
+			"alpha   first",
+			"zeta    last",
+		}, lines)
+	})
+
+	t.Run("multi-field section mixes scalar, nested map subheading, and array-of-objects table", func(t *testing.T) {
+		obj := map[string]any{
+			"env": "staging",
+			"config": map[string]string{
+				"region":  "us-east-1",
+				"timeout": "30s",
+			},
+			"steps": []any{
+				map[string]any{"step": "build", "state": "ok"},
+				map[string]any{"step": "test", "state": "ok"},
+			},
+		}
+		lines, targets := renderTableSectionWith(obj, []string{"env", "config", "steps"}, 60, map[string]bool{}, []string{"step", "state"}, DetailRenderConfig{
+			Theme:   DefaultTheme(),
+			NoColor: true,
+		})
+		require.Equal(t, []string{
+			"env  staging",
+			"config",
+			"  region   us-east-1",
+			"  timeout  30s",
+			"step   state",
+			"build  ok   ",
+			"test   ok   ",
+		}, lines)
+
+		// Targets: config subheading + steps[0] + steps[1] (scalar env and scalar map entries excluded).
+		require.Len(t, targets, 3)
+		assert.Equal(t, "config", targets[0].RelPath)
+		assert.Equal(t, 1, targets[0].LineStart)
+		assert.Equal(t, "steps[0]", targets[1].RelPath)
+		assert.Equal(t, "steps[1]", targets[2].RelPath)
+	})
+
+	t.Run("empty map and typed nil map render cleanly without stray blank lines", func(t *testing.T) {
+		var nilMap map[string]any
+		obj := map[string]any{
+			"empty":    map[string]any{},
+			"typedNil": nilMap,
+			"scalar":   "ok",
+		}
+		lines, targets := renderTableSectionWith(obj, []string{"empty", "typedNil", "scalar"}, 60, map[string]bool{}, nil, DetailRenderConfig{
+			Theme:   DefaultTheme(),
+			NoColor: true,
+		})
+		require.Equal(t, []string{
+			"empty     {}",
+			"typedNil  {}",
+			"scalar    ok",
+		}, lines)
+		// Only non-nil empty map is drillable; typed nil map and scalar are not.
+		require.Len(t, targets, 1)
+		assert.Equal(t, "empty", targets[0].RelPath)
+
+		// Single-field empty map also renders cleanly as one line.
+		singleLines, _ := renderTableSectionWith(map[string]any{"value": map[string]any{}}, []string{"value"}, 60, map[string]bool{}, nil, DetailRenderConfig{
+			Theme:   DefaultTheme(),
+			NoColor: true,
+		})
+		require.Equal(t, []string{"value  {}"}, singleLines)
+	})
+
+	t.Run("MaxCollectionItems truncates nested map entries with count notice", func(t *testing.T) {
+		obj := map[string]any{
+			"value": map[string]any{
+				"k1": "v1",
+				"k2": "v2",
+				"k3": "v3",
+				"k4": "v4",
+				"k5": "v5",
+			},
+		}
+		lines, _ := renderTableSectionWith(obj, []string{"value"}, 60, map[string]bool{}, nil, DetailRenderConfig{
+			Theme:              DefaultTheme(),
+			NoColor:            true,
+			MaxCollectionItems: 2,
+		})
+		require.Equal(t, []string{
+			"k1  v1",
+			"k2  v2",
+			"... (3 more keys)",
+		}, lines)
+	})
+
+	t.Run("EscapeControls neutralizes ANSI and control chars in map keys, subheadings, and values", func(t *testing.T) {
+		obj := map[string]any{
+			"status": "ok",
+			"bad\x07map": map[string]any{
+				"hdr\x1b[31m": "val\x07line",
+			},
+		}
+		lines, _ := renderTableSectionWith(obj, []string{"status", "bad\x07map"}, 60, map[string]bool{}, nil, DetailRenderConfig{
+			Theme:          DefaultTheme(),
+			NoColor:        true,
+			EscapeControls: true,
+		})
+		joined := strings.Join(lines, "\n")
+		assert.NotContains(t, joined, "\x1b")
+		assert.NotContains(t, joined, "\x07")
+		assert.Contains(t, joined, `bad\amap`)
+		assert.Contains(t, joined, `hdr\x1b[31m`)
+		assert.Contains(t, joined, `val\aline`)
+	})
+
+	t.Run("narrow split and wide widths keep every line within width budget", func(t *testing.T) {
+		obj := map[string]any{
+			"name": "response",
+			"env":  "production",
+			"value": map[string]any{
+				"very-long-header-name-that-must-truncate": "a-very-long-header-value-exceeding-narrow-panes",
+				"nested-object": map[string]any{"a": 1, "b": 2, "c": 3},
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Single", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+					{Title: "Mixed", Fields: []string{"env", "value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+		for _, w := range []int{20, 32, 48, 80, 120} {
+			for _, noColor := range []bool{true, false} {
+				card := RenderDetailCard(obj, schema, StaticCardOptions{
+					Width:    w,
+					NoColor:  noColor,
+					Bordered: true,
+				})
+				require.NotEmpty(t, card)
+				if noColor {
+					assert.NotContains(t, card, "\x1b")
+				}
+				for _, ln := range strings.Split(strings.TrimRight(card, "\n"), "\n") {
+					assert.LessOrEqual(t, lipgloss.Width(ln), w, "width=%d noColor=%v line=%q", w, noColor, ln)
+				}
+			}
+		}
+	})
+
+	t.Run("untitled uncovered catch-all map and multi-field section with nil siblings keep subheading", func(t *testing.T) {
+		obj := map[string]any{
+			"name": "svc",
+			"workflow": map[string]any{
+				"steps": map[string]any{"build": "ok"},
+			},
+			"extra": map[string]any{
+				"owner": "platform",
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					// Multi-field section where sibling "missing" is nil on this instance.
+					{Title: "Metadata", Fields: []string{"missing", "workflow"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		dv := buildDetailViewModelWithConfig(obj, schema, 80, 30, DetailRenderConfig{
+			Theme:   DefaultTheme(),
+			NoColor: true,
+		})
+		require.NotNil(t, dv)
+		require.Len(t, dv.Sections, 2)
+
+		// Section 0 ("Metadata") retains "workflow" subheading and both "workflow" and "workflow.steps" targets.
+		assert.Equal(t, []string{
+			"workflow",
+			"  steps  {1 keys}",
+		}, dv.Sections[0].Lines)
+		require.Len(t, dv.Sections[0].Targets, 2)
+		assert.Equal(t, "workflow", dv.Sections[0].Targets[0].RelPath)
+		assert.Equal(t, "workflow.steps", dv.Sections[0].Targets[1].RelPath)
+
+		// Section 1 (untitled catch-all for uncovered "extra") retains "extra" subheading and target.
+		assert.Empty(t, dv.Sections[1].Title)
+		assert.Equal(t, []string{
+			"extra",
+			"  owner  platform",
+		}, dv.Sections[1].Lines)
+		require.Len(t, dv.Sections[1].Targets, 1)
+		assert.Equal(t, "extra", dv.Sections[1].Targets[0].RelPath)
+	})
+
+	t.Run("embedded newlines in map keys stay single-line when EscapeControls is false", func(t *testing.T) {
+		obj := map[string]any{
+			"name": "multiline-key",
+			"value": map[string]any{
+				"line1\nline2": "val1",
+				"nested\rkey":  map[string]any{"ok": true},
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		dv := buildDetailViewModelWithConfig(obj, schema, 80, 20, DetailRenderConfig{
+			Theme:          DefaultTheme(),
+			NoColor:        true,
+			EscapeControls: false,
+		})
+		require.NotNil(t, dv)
+		require.Len(t, dv.Sections, 1)
+		require.Len(t, dv.Sections[0].Lines, 2)
+		for _, ln := range dv.Sections[0].Lines {
+			assert.NotContains(t, ln, "\n")
+			assert.NotContains(t, ln, "\r")
+		}
+		assert.Contains(t, dv.Sections[0].Lines[0], `line1\nline2`)
+		assert.Contains(t, dv.Sections[0].Lines[1], `nested\nkey`)
+
+		card := RenderDetailCard(obj, schema, StaticCardOptions{
+			Width:    50,
+			NoColor:  true,
+			Bordered: true,
+		})
+		for _, ln := range strings.Split(strings.TrimRight(card, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), 50)
+		}
+	})
+
+	t.Run("named string values stay single-line when EscapeControls is false", func(t *testing.T) {
+		type detailText string
+		obj := map[string]any{
+			"name": "named-str",
+			"value": map[string]any{
+				"note":  detailText("first\nsecond"),
+				"tags":  []detailText{"a\nb", "ok"},
+				"child": map[string]any{"x": 1},
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		dv := buildDetailViewModelWithConfig(obj, schema, 80, 20, DetailRenderConfig{
+			Theme:          DefaultTheme(),
+			NoColor:        true,
+			EscapeControls: false,
+		})
+		require.NotNil(t, dv)
+		require.Len(t, dv.Sections, 1)
+		require.Len(t, dv.Sections[0].Lines, 3)
+		for _, ln := range dv.Sections[0].Lines {
+			assert.NotContains(t, ln, "\n")
+			assert.NotContains(t, ln, "\r")
+		}
+		assert.Contains(t, dv.Sections[0].Lines[1], `first\nsecond`)
+		assert.Contains(t, dv.Sections[0].Lines[2], `a\nb`)
+		require.Len(t, dv.Sections[0].Targets, 2)
+		assert.Equal(t, 0, dv.Sections[0].Targets[0].LineStart)
+		assert.Equal(t, 2, dv.Sections[0].Targets[1].LineStart)
+	})
+
+	t.Run("hidden ColumnHints filter nested map entries before cap, width, and targets", func(t *testing.T) {
+		obj := map[string]any{
+			"name": "auth-res",
+			"value": map[string]any{
+				"alpha":  "visible-a",
+				"token":  map[string]any{"secret": "s3cr3t"},
+				"z_item": "visible-z",
+			},
+			"allHidden": map[string]any{
+				"token": "top-secret",
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+					{Title: "Secrets", Fields: []string{"allHidden"}, Layout: DisplayLayoutTable},
+				},
+			},
+			ColumnHints: map[string]formatter.ColumnHint{
+				"token": {Hidden: true},
+			},
+		}
+
+		dv := buildDetailViewModelWithConfig(obj, schema, 80, 20, DetailRenderConfig{
+			Theme:              DefaultTheme(),
+			NoColor:            true,
+			ColumnHints:        schema.ColumnHints,
+			MaxCollectionItems: 2,
+		})
+		require.NotNil(t, dv)
+		// allHidden section produces zero lines and is omitted; Value shows both visible entries without truncation.
+		require.Len(t, dv.Sections, 1)
+		assert.Equal(t, []string{
+			"alpha   visible-a",
+			"z_item  visible-z",
+		}, dv.Sections[0].Lines)
+		for _, target := range dv.Targets {
+			assert.NotContains(t, target.RelPath, "token")
+		}
+	})
+
+	t.Run("typed child slice is retained lazily without eager copy and normalized on drill", func(t *testing.T) {
+		nums := []int{10, 20, 30}
+		obj := map[string]any{
+			"name": "typed-slice",
+			"value": map[string]any{
+				"nums": nums,
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		m := InitialModel(obj)
+		m.Root = obj
+		m.Node = obj
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 80
+		m.WinHeight = 16
+		m.DisplaySchema = schema
+		m.updateViewMode(obj)
+		m.applyLayout(true)
+
+		require.NotNil(t, m.DetailViewState)
+		require.Len(t, m.DetailViewState.Targets, 1)
+		// Target holds original []int lazily rather than eagerly allocating []any during render.
+		_, isTypedIntSlice := m.DetailViewState.Targets[0].Node.([]int)
+		assert.True(t, isTypedIntSlice, "expected original []int slice to be retained lazily")
+
+		// Drilling normalizes the slice so generic table exploration works cleanly.
+		_, res, _ := m.handleDetailViewKey("enter")
+		m = *res.(*Model)
+		assert.Equal(t, "_.value.nums", m.Path)
+		drilled, isAnySlice := m.Node.([]any)
+		require.True(t, isAnySlice)
+		assert.Equal(t, []any{10, 20, 30}, drilled)
+	})
+
+	t.Run("nested composite elements inside slice child are summarized without full serialization", func(t *testing.T) {
+		largeInner := make([]int, 50000)
+		items := []any{
+			largeInner,
+			map[string]any{"a": 1, "b": 2},
+			[]any{},
+			map[string]any{},
+			"scalar",
+		}
+		obj := map[string]any{
+			"name": "nested-collections",
+			"value": map[string]any{
+				"items": items,
+			},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		dv := buildDetailViewModelWithConfig(obj, schema, 80, 20, DetailRenderConfig{
+			Theme:              DefaultTheme(),
+			NoColor:            true,
+			MaxCollectionItems: 10,
+		})
+		require.NotNil(t, dv)
+		require.Len(t, dv.Sections, 1)
+		assert.Equal(t, []string{
+			"items  [[50000 items], {2 keys}, [], {}, scalar]",
+		}, dv.Sections[0].Lines)
+		require.Len(t, dv.Sections[0].Targets, 1)
+		assert.Equal(t, "value.items", dv.Sections[0].Targets[0].RelPath)
+		targetItems, ok := dv.Sections[0].Targets[0].Node.([]any)
+		require.True(t, ok)
+		assert.Len(t, targetItems, len(items))
+	})
+}
+
+func TestRenderTableSection_SingleFieldMatchingTitleScalarAndMultiline(t *testing.T) {
+	t.Run("matching section title omits redundant left-hand label for scalar, scalar-array, and empty map", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			val       any
+			wantLine  string
+			wantDrill bool
+		}{
+			{name: "string scalar", val: "production", wantLine: "production"},
+			{name: "int scalar", val: 8080, wantLine: "8080"},
+			{name: "scalar array", val: []any{"a", "b"}, wantLine: "[a, b]", wantDrill: true},
+			{name: "empty map", val: map[string]any{}, wantLine: "{}", wantDrill: true},
+		}
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				obj := map[string]any{"name": "item", "value": tc.val}
+				dv := buildDetailViewModelWithConfig(obj, schema, 60, 20, DetailRenderConfig{
+					Theme:   DefaultTheme(),
+					NoColor: true,
+				})
+				require.NotNil(t, dv)
+				require.Len(t, dv.Sections, 1)
+				assert.Equal(t, []string{tc.wantLine}, dv.Sections[0].Lines)
+				if tc.wantDrill {
+					require.Len(t, dv.Sections[0].Targets, 1)
+					assert.Equal(t, "value", dv.Sections[0].Targets[0].RelPath)
+				} else {
+					assert.Empty(t, dv.Sections[0].Targets)
+				}
+			})
+		}
+
+		// Also matches via DisplayName column hint (case-insensitive).
+		hintSchema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"raw_val"}, Layout: DisplayLayoutTable},
+				},
+			},
+			ColumnHints: map[string]formatter.ColumnHint{
+				"raw_val": {DisplayName: "value"},
+			},
+		}
+		dv := buildDetailViewModelWithConfig(
+			map[string]any{"name": "item", "raw_val": "production"},
+			hintSchema,
+			60,
+			20,
+			DetailRenderConfig{
+				Theme:       DefaultTheme(),
+				NoColor:     true,
+				ColumnHints: hintSchema.ColumnHints,
+			},
+		)
+		require.NotNil(t, dv)
+		require.Len(t, dv.Sections, 1)
+		assert.Equal(t, []string{"production"}, dv.Sections[0].Lines)
+	})
+
+	t.Run("non-matching section title preserves KEY VALUE label", func(t *testing.T) {
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Execution", Fields: []string{"provider_calls", "duration"}, Layout: DisplayLayoutTable},
+				},
+			},
+			ColumnHints: map[string]formatter.ColumnHint{
+				"provider_calls": {DisplayName: "Provider Calls"},
+			},
+		}
+		obj := map[string]any{
+			"name":           "run-1",
+			"provider_calls": 1,
+		}
+		dv := buildDetailViewModelWithConfig(obj, schema, 60, 20, DetailRenderConfig{
+			Theme:       DefaultTheme(),
+			NoColor:     true,
+			ColumnHints: schema.ColumnHints,
+		})
+		require.NotNil(t, dv)
+		require.Len(t, dv.Sections, 1)
+		assert.Equal(t, []string{"Provider Calls  1"}, dv.Sections[0].Lines)
+	})
+
+	t.Run("matching-title multiline string renders wrapped lines with EscapeControls and MaxTextLines cap", func(t *testing.T) {
+		schema := &DisplaySchema{
+			Detail: &DetailDisplayConfig{
+				TitleField: "name",
+				Sections: []DetailSection{
+					{Title: "Value", Fields: []string{"value"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+		obj := map[string]any{
+			"name":  "script",
+			"value": "first line\nsecond line with extra words to wrap\nthird\x07line\nfourth line",
+		}
+
+		// Full detail view (unbounded): preserves all lines wrapped cleanly to width.
+		dvFull := buildDetailViewModelWithConfig(obj, schema, 32, 20, DetailRenderConfig{
+			Theme:          DefaultTheme(),
+			NoColor:        true,
+			EscapeControls: true,
+		})
+		require.NotNil(t, dvFull)
+		require.Len(t, dvFull.Sections, 1)
+		linesFull := dvFull.Sections[0].Lines
+		require.GreaterOrEqual(t, len(linesFull), 5)
+		assert.Equal(t, "first line", linesFull[0])
+		joinedFull := strings.Join(linesFull, "\n")
+		assert.NotContains(t, joinedFull, `\n`, "newlines must render across lines rather than literal \\n")
+		assert.Contains(t, joinedFull, `third\aline`)
+		assert.NotContains(t, joinedFull, "\x07")
+		assert.Contains(t, joinedFull, "fourth line")
+		for _, ln := range linesFull {
+			assert.LessOrEqual(t, lipgloss.Width(ln), 28) // contentWidth = 32 - 4
+		}
+
+		// Split preview (MaxTextLines cap): bounds emitted lines and appends truncation notice.
+		dvCapped := buildDetailViewModelWithConfig(obj, schema, 60, 20, DetailRenderConfig{
+			Theme:          DefaultTheme(),
+			NoColor:        true,
+			EscapeControls: true,
+			MaxTextLines:   2,
+		})
+		require.NotNil(t, dvCapped)
+		require.Len(t, dvCapped.Sections, 1)
+		require.Equal(t, []string{
+			"first line",
+			"second line with extra words to wrap",
+			"... (2 more lines)",
+		}, dvCapped.Sections[0].Lines)
+
+		// Colored mode renders without crashing and matches plain text when ANSI stripped.
+		dvColored := buildDetailViewModelWithConfig(obj, schema, 60, 20, DetailRenderConfig{
+			Theme:   DefaultTheme(),
+			NoColor: false,
+		})
+		require.NotNil(t, dvColored)
+		require.Len(t, dvColored.Sections, 1)
+		assert.Equal(t, "first line", stripANSI(dvColored.Sections[0].Lines[0]))
+		assert.Equal(t, "fourth line", stripANSI(dvColored.Sections[0].Lines[3]))
+	})
 }

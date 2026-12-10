@@ -137,12 +137,12 @@ Each entry in `x-kvx-detail.sections` groups one or more `fields` under an optio
 | `paragraph` | Full-width word-wrapped prose block that preserves embedded `\n` line and paragraph breaks and styles inline backtick spans |
 | `tags` | Individual colored pill badges for string slices (`[]string`, named Go slice types, and `[]any` all render element-by-element rather than as a raw JSON array string) |
 | `code` | Width-wrapped shell/YAML command examples with distinct styling for `# comment` and `$ command` lines |
-| `table` *(default)* | Two-column `KEY`/`VALUE` rows (or columnar sub-tables using optional `columnOrder` when a field holds an array of objects) |
+| `table` *(default)* | Two-column `KEY`/`VALUE` rows (columnar sub-tables for arrays of objects and aligned multi-row `KEY`/`VALUE` entries for non-empty maps, both honoring optional `columnOrder`) |
 | `schema` | Recursive width-wrapped property-tree documentation (JSON Schema objects or normalized field lists; supports `Space` fold/expand, `f` property filtering, and `Enter` drill-in) |
 
 Any object properties not listed in `sections` (and not excluded via `hiddenFields`) are automatically collected into a trailing `Other` table section so no data is hidden accidentally.
 
-In interactive mode (`-i`), composite fields in `table` sections, object rows in inline tables, and nested property nodes in `schema` sections are selectable with `j`/`k` (`Up`/`Down`). Press `Enter`, `l`, or `Right` to drill into a selected child node (re-applying `x-kvx-detail` for matching recursive objects or falling back to the generic explorer view for arbitrary nested maps), and `Esc`, `h`, `Left`, or `Backspace` to return while restoring your selection and scroll position. Non-root paths remain visible as breadcrumbs in the bottom panel border, and `y`/`Y` (`Alt+w`/`Alt+W`) copy the selected target's path or value (falling back to the current detail object when a card has no drillable targets).
+In interactive mode (`-i`), composite fields in `table` sections, expanded nested-map child rows, object rows in inline tables, and nested property nodes in `schema` sections are selectable with `j`/`k` (`Up`/`Down`). Press `Enter`, `l`, or `Right` to drill into a selected child node (re-applying `x-kvx-detail` for matching recursive objects or falling back to the generic explorer view for arbitrary nested maps), and `Esc`, `h`, `Left`, or `Backspace` to return while restoring your selection and scroll position. Non-root paths remain visible as breadcrumbs in the bottom panel border, and `y`/`Y` (`Alt+w`/`Alt+W`) copy the selected target's path or value (falling back to the current detail object when a card has no drillable targets).
 
 ### Non-Interactive Static Card Output (`-o card` and `tui.RenderCard`)
 
