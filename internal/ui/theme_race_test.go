@@ -11,6 +11,8 @@ import (
 // reliably tripped `-race` (concurrent map read/write on loadedThemes, plus
 // a write-on-read-path race on currentTheme via CurrentTheme()).
 func TestThemeConcurrency_Race(t *testing.T) {
+	snapshotThemeGlobals(t)
+
 	cfg := &ThemeConfigFile{
 		Themes: map[string]ThemeConfig{
 			"dark":  {},

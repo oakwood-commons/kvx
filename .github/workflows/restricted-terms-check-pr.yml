@@ -1,7 +1,7 @@
 name: Restricted Terms Check (PR)
 
 # Runs the restricted-terms check against EVERY pull request, including ones
-# opened from forks -- unlike ci.yml's "restricted-terms" job (which only
+# opened from forks -- unlike ci.yaml's "restricted-terms" job (which only
 # fires for non-fork events, since ordinary `pull_request` never grants a
 # fork PR access to secrets), this uses `pull_request_target`, which always
 # has secret access regardless of who opened the PR.

@@ -62,7 +62,25 @@ func TestApplyFunctionExamples_WithData(t *testing.T) {
 	applyFunctionExamples(cfg, false)
 }
 
+func restoreLoadedThemes(t *testing.T) {
+	t.Helper()
+	origCurrent := ui.CurrentTheme()
+	available := ui.GetAvailableThemes()
+	origCfg := &ui.ThemeConfigFile{
+		Themes: make(map[string]ui.ThemeConfig, len(available)),
+	}
+	for name, th := range available {
+		origCfg.Themes[name] = ui.ThemeConfigFromTheme(th)
+	}
+	t.Cleanup(func() {
+		_ = ui.InitializeThemes(origCfg)
+		ui.SetTheme(origCurrent)
+	})
+}
+
 func TestApplyThemeFromConfig(t *testing.T) {
+	restoreLoadedThemes(t)
+
 	cfg := ui.ThemeConfigFile{
 		Themes: map[string]ui.ThemeConfig{
 			"dark": {},
@@ -78,6 +96,8 @@ func TestApplyThemeFromConfig(t *testing.T) {
 }
 
 func TestApplyThemeFromConfig_UnknownTheme(t *testing.T) {
+	restoreLoadedThemes(t)
+
 	cfg := ui.ThemeConfigFile{
 		Themes: map[string]ui.ThemeConfig{
 			"dark": {},

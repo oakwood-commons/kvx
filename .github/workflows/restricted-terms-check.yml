@@ -10,7 +10,7 @@ name: Restricted Terms Check
 # Configure it by setting an organization or repository secret (conventionally
 # named RESTRICTED_TERMS) containing one case-insensitive extended-regex
 # pattern per line, then pass it through from a calling workflow (see the
-# "restricted-terms" job in ci.yml in this repo for the reference call site).
+# "restricted-terms" job in ci.yaml in this repo for the reference call site).
 #
 # Any other repo in the org can reuse this same check without duplicating the
 # logic by calling:
@@ -26,7 +26,7 @@ name: Restricted Terms Check
 # substitute for not committing the material in the first place.
 #
 # CALL SITES in this repo:
-#   - ci.yml's "restricted-terms" job -- push to main only.
+#   - ci.yaml's "restricted-terms" job -- push to main only.
 #   - restricted-terms-check-pr.yml -- all pull requests, including forks
 #     (via pull_request_target, which has secret access even for fork PRs;
 #     see that file's header comment for why this is safe here).

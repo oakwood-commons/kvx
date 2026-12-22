@@ -191,7 +191,7 @@ def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
     kvx_bin = repo_root / "dist" / "kvx"
     if not kvx_bin.is_file():
-        print(f"error: {kvx_bin} not found; run 'task build' first", file=sys.stderr)
+        print(f"error: {kvx_bin} not found; run 'scafctl run action build' first", file=sys.stderr)
         return 1
 
     data_file = repo_root / "examples" / "data" / "demo_services.json"

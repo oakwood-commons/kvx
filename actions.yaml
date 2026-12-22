@@ -1,0 +1,381 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: kvx-actions
+  version: 1.0.0
+  displayName: kvx Actions
+  description: Build, format, lint, test, benchmark, documentation, release, and clean actions for kvx.
+  category: developer-tools
+  tags:
+    - ci
+    - build
+    - lint
+    - test
+    - cli
+    - tui
+
+bundle:
+  plugins:
+    - name: directory
+      kind: provider
+      version: ">=0.2.1"
+    - name: exec
+      kind: provider
+      version: ">=0.7.1"
+
+spec:
+  resolvers:
+    runtimeInfo:
+      description: Host platform metadata
+      resolve:
+        with:
+          - provider: metadata
+
+    binaryPath:
+      description: Platform-aware CLI binary output path (.exe on Windows)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '"dist/kvx" + (_.runtimeInfo.os == "windows" ? ".exe" : "")'
+
+  workflow:
+    env:
+      CGO_ENABLED: "0"
+    actions:
+      ensure-dist-dir:
+        description: Ensure the dist directory exists
+        explicit: true
+        internal: true
+        when:
+          expr: '!filepath.exists("dist")'
+        provider: directory
+        inputs:
+          operation: mkdir
+          path: dist
+          createDirs: true
+
+      ensure-cover-dir:
+        description: Ensure the cover directory exists
+        explicit: true
+        internal: true
+        when:
+          expr: '!filepath.exists("cover")'
+        provider: directory
+        inputs:
+          operation: mkdir
+          path: cover
+          createDirs: true
+
+      build-cli:
+        description: Build the kvx CLI binary into dist/kvx(.exe on Windows)
+        explicit: true
+        dependsOn:
+          - ensure-dist-dir
+        sources:
+          - "**/*.go"
+          - "internal/ui/default_config.yaml"
+          - "go.mod"
+          - "go.sum"
+        generates:
+          - "dist/kvx{,.exe}"
+        fingerprint:
+          scope: files
+        provider: exec
+        inputs:
+          command: go
+          args:
+            expr: '["build", "-ldflags", "-s -w", "-o", _.binaryPath, "."]'
+          echo: true
+
+      build:
+        description: Compile all Go packages and build dist/kvx(.exe on Windows)
+        explicit: true
+        dependsOn:
+          - build-cli
+        provider: exec
+        inputs:
+          command: go
+          args:
+            - build
+            - ./...
+          echo: true
+
+      build-examples:
+        description: Compile all runnable Go examples
+        explicit: true
+        provider: exec
+        inputs:
+          command: go
+          args:
+            - build
+            - ./examples/...
+          echo: true
+
+      test:
+        description: Run unit tests with race detection enabled
+        explicit: true
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "1"
+          command: go
+          args:
+            - test
+            - -race
+            - -shuffle=on
+            - -count=1
+            - -timeout
+            - 5m
+            - ./...
+          echo: true
+
+      test-cover:
+        description: Run unit tests with race detection and atomic coverage output
+        explicit: true
+        dependsOn:
+          - ensure-cover-dir
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "1"
+          command: go
+          args:
+            - test
+            - -race
+            - -shuffle=on
+            - -count=1
+            - -coverprofile=cover/cover.out
+            - -covermode=atomic
+            - ./...
+          echo: true
+
+      format-check:
+        description: Verify Go source files are formatted with gofmt -s
+        explicit: true
+        provider: exec
+        inputs:
+          command: |
+            set -e
+            unformatted="$(gofmt -s -l .)"
+            if [ -n "$unformatted" ]; then
+              printf '%s\n' "$unformatted"
+              echo "Run 'gofmt -s -w .' to format the listed files." >&2
+              exit 1
+            fi
+
+      lint:
+        description: Run golangci-lint across the module
+        explicit: true
+        provider: exec
+        inputs:
+          command: golangci-lint
+          args:
+            - run
+            - ./...
+          echo: true
+
+      lint-fix:
+        description: Run golangci-lint with auto-fix across the module
+        explicit: true
+        provider: exec
+        inputs:
+          command: golangci-lint
+          args:
+            - run
+            - --fix
+            - ./...
+          echo: true
+
+      mod-check:
+        description: Verify go.mod and go.sum are tidy
+        explicit: true
+        provider: exec
+        inputs:
+          command: go
+          args:
+            - mod
+            - tidy
+            - -diff
+          echo: true
+
+      govulncheck:
+        description: Run govulncheck vulnerability scan across the module
+        explicit: true
+        provider: exec
+        inputs:
+          command: go
+          args:
+            - run
+            - golang.org/x/vuln/cmd/govulncheck@latest
+            - ./...
+          echo: true
+
+      bench:
+        description: Run Go benchmarks with memory allocation stats
+        explicit: true
+        provider: exec
+        inputs:
+          command: go
+          args:
+            - test
+            - -bench=.
+            - -benchmem
+            - "-run=^$"
+            - -count=1
+            - ./...
+          echo: true
+
+      docs-build:
+        description: Build the Hugo documentation site into public/
+        explicit: true
+        provider: exec
+        inputs:
+          command: hugo
+          args:
+            - --source
+            - site
+            - --gc
+            - --minify
+            - --cleanDestinationDir
+          echo: true
+
+      docs-serve:
+        description: Serve the Hugo documentation site locally with live reload
+        explicit: true
+        provider: exec
+        inputs:
+          command: hugo
+          args:
+            - server
+            - --source
+            - site
+          echo: true
+
+      docs-media:
+        description: Regenerate TUI SVG snapshots, asciinema hero cast, and README demo GIF
+        explicit: true
+        provider: exec
+        inputs:
+          command: ./scripts/render-docs-media.sh
+          echo: true
+
+      release-check:
+        description: Validate GoReleaser v2 configuration
+        explicit: true
+        provider: exec
+        inputs:
+          command: goreleaser
+          args:
+            - check
+          echo: true
+
+      release-preview:
+        description: Validate GoReleaser config and run a local snapshot release preview
+        explicit: true
+        dependsOn:
+          - release-check
+        provider: exec
+        inputs:
+          command: goreleaser
+          args:
+            - release
+            - --snapshot
+            - --clean
+            - --skip=publish,sign
+          echo: true
+
+      winget-pr:
+        description: Open a winget PR to microsoft/winget-pkgs for the latest stable release tag
+        explicit: true
+        provider: exec
+        inputs:
+          command: |
+            set -euo pipefail
+            if ! command -v gh >/dev/null 2>&1; then
+              echo "gh CLI is not installed. Install it from https://cli.github.com/" >&2
+              exit 1
+            fi
+            if ! gh auth status >/dev/null 2>&1; then
+              echo "gh CLI is not authenticated. Run: gh auth login" >&2
+              exit 1
+            fi
+            VERSION="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
+            if [ -z "$VERSION" ]; then
+              echo "Error: no stable release tag found" >&2
+              exit 1
+            fi
+            BRANCH="kvx-${VERSION#v}"
+            echo "Submitting winget PR for $VERSION (branch: $BRANCH)..."
+            BODY_FILE="$(mktemp)"
+            trap 'rm -f "$BODY_FILE"' EXIT
+            printf '## Automated winget manifest update\n\nRelease: https://github.com/oakwood-commons/kvx/releases/tag/%s\n' "$VERSION" > "$BODY_FILE"
+            gh pr create \
+              --repo microsoft/winget-pkgs \
+              --head "oakwood-commons:$BRANCH" \
+              --base master \
+              --title "New version: OakwoodCommons.kvx version ${VERSION#v}" \
+              --body-file "$BODY_FILE"
+
+      clean-dist:
+        description: Remove dist build artifact directory
+        explicit: true
+        internal: true
+        when:
+          expr: 'filepath.exists("dist")'
+        provider: directory
+        inputs:
+          operation: rmdir
+          path: dist
+          force: true
+
+      clean-cover:
+        description: Remove cover output directory
+        explicit: true
+        internal: true
+        when:
+          expr: 'filepath.exists("cover")'
+        provider: directory
+        inputs:
+          operation: rmdir
+          path: cover
+          force: true
+
+      clean-coverage-file:
+        description: Remove root coverage.out file
+        explicit: true
+        internal: true
+        when:
+          expr: 'filepath.exists("coverage.out")'
+        provider: file
+        inputs:
+          operation: delete
+          path: coverage.out
+
+      clean:
+        description: Remove local build and coverage artifacts
+        explicit: true
+        dependsOn:
+          - clean-dist
+          - clean-cover
+          - clean-coverage-file
+        provider: message
+        inputs:
+          type: success
+          message: "Cleaned build and coverage artifacts."
+
+      ci:
+        description: Full local CI pipeline (format-check, lint, test, and build)
+        explicit: true
+        dependsOn:
+          - format-check
+          - lint
+          - test
+          - build
+        provider: message
+        inputs:
+          type: success
+          message: "CI checks passed (format-check, lint, test, build)."

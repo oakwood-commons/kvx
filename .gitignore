@@ -18,6 +18,7 @@ kvx.exe
 coverage
 coverage.out
 cover.out
+/cover/
 profile.out
 cpu.out
 mem.out
@@ -53,7 +54,7 @@ desktop.ini
 # local
 local/
 temp/
-.task/
+/.scafctl/
 embed-tui
 CHANGELOG-release.md
 

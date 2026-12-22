@@ -1,20 +1,39 @@
 package ui
 
 import (
+	"maps"
 	"testing"
 
 	"charm.land/lipgloss/v2"
+	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/stretchr/testify/assert"
 	"gopkg.in/yaml.v3"
 )
 
-func TestSetThemeByName(t *testing.T) {
-	original := loadedThemes
+// snapshotThemeGlobals clones package-level theme maps and active theme state
+// and restores them when the test finishes so shuffled test ordering stays isolated.
+func snapshotThemeGlobals(t *testing.T) {
+	t.Helper()
+	_ = DefaultTheme()
+
+	themeMu.RLock()
+	origLoaded := maps.Clone(loadedThemes)
+	origPresets := maps.Clone(ThemePresets)
 	origCurrent := currentTheme
+	themeMu.RUnlock()
+
 	t.Cleanup(func() {
-		loadedThemes = original
-		SetTheme(origCurrent)
+		themeMu.Lock()
+		loadedThemes = origLoaded
+		ThemePresets = origPresets
+		currentTheme = origCurrent
+		themeMu.Unlock()
+		formatter.SetTableTheme(TableColorsFromTheme(CurrentTheme()))
 	})
+}
+
+func TestSetThemeByName(t *testing.T) {
+	snapshotThemeGlobals(t)
 
 	// No themes loaded
 	loadedThemes = map[string]Theme{}
@@ -36,8 +55,7 @@ func TestSetThemeByName(t *testing.T) {
 }
 
 func TestGetAvailableThemeNames(t *testing.T) {
-	original := loadedThemes
-	t.Cleanup(func() { loadedThemes = original })
+	snapshotThemeGlobals(t)
 
 	loadedThemes = map[string]Theme{}
 	assert.Equal(t, "(none)", getAvailableThemeNames())
@@ -52,9 +70,7 @@ func TestGetAvailableThemeNames(t *testing.T) {
 }
 
 func TestGetTheme(t *testing.T) {
-	original := loadedThemes
-	origPresets := ThemePresets
-	t.Cleanup(func() { loadedThemes = original; ThemePresets = origPresets })
+	snapshotThemeGlobals(t)
 
 	loadedThemes = map[string]Theme{
 		"test": fallbackDefaultTheme(),
@@ -69,9 +85,7 @@ func TestGetTheme(t *testing.T) {
 }
 
 func TestGetAvailableThemes(t *testing.T) {
-	original := loadedThemes
-	origPresets := ThemePresets
-	t.Cleanup(func() { loadedThemes = original; ThemePresets = origPresets })
+	snapshotThemeGlobals(t)
 
 	loadedThemes = map[string]Theme{"dark": fallbackDefaultTheme()}
 	ThemePresets = map[string]Theme{"preset1": fallbackDefaultTheme()}
@@ -125,14 +139,7 @@ func TestColorValueMarshalYAML(t *testing.T) {
 }
 
 func TestInitializeThemes(t *testing.T) {
-	original := loadedThemes
-	origPresets := ThemePresets
-	origCurrent := currentTheme
-	t.Cleanup(func() {
-		loadedThemes = original
-		ThemePresets = origPresets
-		SetTheme(origCurrent)
-	})
+	snapshotThemeGlobals(t)
 
 	// Nil config
 	err := InitializeThemes(nil)
