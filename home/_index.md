@@ -17,7 +17,7 @@ type: docs
   <div class="bp-hero__badges">
     <a href="https://pkg.go.dev/github.com/oakwood-commons/kvx"><img src="https://pkg.go.dev/badge/github.com/oakwood-commons/kvx.svg" alt="Go Reference"></a>
     <a href="https://goreportcard.com/report/github.com/oakwood-commons/kvx"><img src="https://goreportcard.com/badge/github.com/oakwood-commons/kvx" alt="Go Report Card"></a>
-    <a href="https://github.com/oakwood-commons/kvx/actions/workflows/ci.yml"><img src="https://github.com/oakwood-commons/kvx/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/oakwood-commons/kvx/actions/workflows/ci.yaml"><img src="https://github.com/oakwood-commons/kvx/actions/workflows/ci.yaml/badge.svg" alt="CI"></a>
     <a href="https://github.com/oakwood-commons/kvx/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License"></a>
     <a href="https://github.com/oakwood-commons/kvx/releases"><img src="https://img.shields.io/github/v/release/oakwood-commons/kvx" alt="Release"></a>
   </div>

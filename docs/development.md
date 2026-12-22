@@ -10,7 +10,7 @@ Guide for building, testing, linting, and maintaining documentation and TUI medi
 ## Prerequisites
 
 - **Go 1.27+** ([go.dev/dl](https://go.dev/dl/))
-- **[Task](https://taskfile.dev/)** (optional convenience runner for `taskfile.yaml`)
+- **[scafctl](https://github.com/oakwood-commons/scafctl)** (optional convenience runner for `actions.yaml`)
 - **C toolchain** (`gcc` or `clang`) when running race-detector suites (`CGO_ENABLED=1 go test -race ./...`)
 - **Hugo Extended** (`0.155+` / `0.158+`) when building or previewing the documentation site locally
 
@@ -19,8 +19,8 @@ Guide for building, testing, linting, and maintaining documentation and TUI medi
 Always output local binaries to `dist/kvx` (which is gitignored) rather than the repository root:
 
 ```bash
-# Recommended via Task
-task build
+# Recommended via scafctl
+scafctl run action build
 
 # Direct Go command
 mkdir -p dist && go build -o dist/kvx .
@@ -40,8 +40,8 @@ CGO_ENABLED=1 go test -race ./...
 # Strict golangci-lint suite (configured in .golangci.yaml, including gofumpt + goimports)
 golangci-lint run ./...
 
-# Full local CI pipeline (mod + lint + test + coverage + govulncheck)
-task ci
+# Full local CI pipeline (format-check, lint, test, and build)
+scafctl run action ci
 ```
 
 > [!IMPORTANT]
@@ -55,12 +55,12 @@ The documentation site (`https://kvx.oakwood-commons.org/`) uses [Hugo](https://
 
 ```bash
 # Build minified static site into public/
-task docs:build
+scafctl run action docs-build
 # or directly:
-(cd site && hugo --gc --minify --cleanDestinationDir -d ../public)
+hugo --source site --gc --minify --cleanDestinationDir
 
 # Live-reload local preview server
-task docs:serve
+scafctl run action docs-serve
 ```
 
 ### Regenerating `.svg` Terminal Cards, `.cast` Recording, and `demo.gif`
@@ -70,7 +70,7 @@ All TUI visuals under `static/images/tui/*.svg`, `static/casts/demo.cast`, and `
 1. Install [Charmbracelet `freeze`](https://github.com/charmbracelet/freeze) (`go install github.com/charmbracelet/freeze@latest`) for vector `.svg` terminal snapshots, and install [`asciinema/agg`](https://github.com/asciinema/agg) in `PATH` to re-render `static/images/demo.gif` from `static/casts/demo.cast` (or set `SKIP_GIF=1` to update `.svg` cards and `demo.cast` only).
 2. Run the media pipeline:
    ```bash
-   task docs:media
+   scafctl run action docs-media
    # or directly:
    ./scripts/render-docs-media.sh
    ```
@@ -82,6 +82,8 @@ All TUI visuals under `static/images/tui/*.svg`, `static/casts/demo.cast`, and `
 ~~~text
 .
 |-- main.go                 # CLI entry point
+|-- actions.yaml            # Root scafctl Solution defining build, lint, test, docs, and release actions
+|-- AGENTS.md               # AI agent guide, package layout, and invariants
 |-- cmd/                    # Cobra root/config/version commands and CLI flag wiring
 |-- pkg/
 |   |-- core/               # Public headless loader, CEL Engine, and FilterWhere API

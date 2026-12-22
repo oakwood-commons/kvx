@@ -9,6 +9,7 @@ not to restate style preferences.
 
 Read the repository's own guidance directly rather than inventing parallel rules:
 
+- `AGENTS.md` -- package layout, `scafctl run action` commands, and repository invariants.
 - `.github/copilot-instructions.md` -- repository architecture, build/test/lint commands, and coding conventions.
 - `.github/instructions/` -- path- and role-specific implementation constraints.
 
@@ -57,13 +58,18 @@ Repo-specific (`kvx`):
 - **Bubble Tea state transitions**: verify key routing across modes (normal
   navigation, search/filter, help, inline status/input) does not swallow keys
   intended for text entry or leave stale mode flags on `<esc>`/cancel.
-- **Formatting & lint**: Go code uses `gofumpt` + `goimports` and strict
-  `golangci-lint` rules (`.golangci.yml`); flag panics outside CLI startup or
+- **Formatting & lint**: Go code uses `gofmt -s` + `goimports` and strict
+  `golangci-lint` rules (`.golangci.yaml`); flag panics outside CLI startup or
   unwrapped errors (`fmt.Errorf("context: %w", err)`).
-- **Publish hygiene**: this repo is public -- flag any employer- or
-  organization-specific reference (internal tool names, hostnames/domains,
-  codenames, employee/user IDs, credentials) in the diff, including in docs,
-  examples, and test fixtures.
+- **Coverage & race safety**: require `-race`-clean tests and 70%+ patch
+  coverage covering both happy and failure paths.
+- **Publish hygiene**: this repo is public -- flag any **non-public** employer-
+  or organization-specific reference (internal tool names, private
+  hostnames/domains, internal codenames, employee/user IDs, or real
+  credentials) in the diff, including in docs, examples, and test fixtures.
+  Legitimate public project/dependency identifiers (such as
+  `oakwood-commons/*` module paths and release URLs) and clearly fictional
+  placeholders (`example.com`, `myorg`) are expected and must not be flagged.
 - **PR title/body accuracy**: the repo squash-merges pull requests using the PR
   title and body -- the PR title must be a valid conventional-commit subject
   and the body must describe the change as it stands at `HEAD`, not an earlier
@@ -111,9 +117,9 @@ rather than re-reviewing the entire pull request from scratch:
    issue is resolved, and check the immediate implications of that fix (e.g.
    whether the fix introduced a regression or missed a sibling occurrence of
    the same defect in adjacent paths).
-2. **Scope file inspection to changed files + newly affected callers**: review
-   only the files modified since `<last_reviewed_commit>`, plus callers or
-   consumers of any interface whose signature or behavior changed in that
-   delta. **Do not re-read or re-audit untouched files** that already passed an
+2. **Scope review to changed files + relevant context**: audit only the files
+   modified since `<last_reviewed_commit>`, reading callers, consumers, tests,
+   or contract definitions in unchanged files only as needed to verify the
+   delta. **Do not re-audit unrelated, untouched files** that already passed an
    earlier review round.
 3. **Check PR body sync**: confirm the PR title and body still match `HEAD`.

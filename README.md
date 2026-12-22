@@ -3,7 +3,7 @@
 [![Documentation](https://img.shields.io/badge/docs-kvx.oakwood--commons.org-00e9f2?labelColor=071e3d)](https://kvx.oakwood-commons.org/)
 [![Go Reference](https://pkg.go.dev/badge/github.com/oakwood-commons/kvx.svg)](https://pkg.go.dev/github.com/oakwood-commons/kvx)
 [![Go Report Card](https://goreportcard.com/badge/github.com/oakwood-commons/kvx)](https://goreportcard.com/report/github.com/oakwood-commons/kvx)
-[![CI](https://github.com/oakwood-commons/kvx/actions/workflows/ci.yml/badge.svg)](https://github.com/oakwood-commons/kvx/actions/workflows/ci.yml)
+[![CI](https://github.com/oakwood-commons/kvx/actions/workflows/ci.yaml/badge.svg)](https://github.com/oakwood-commons/kvx/actions/workflows/ci.yaml)
 [![codecov](https://codecov.io/gh/oakwood-commons/kvx/graph/badge.svg)](https://codecov.io/gh/oakwood-commons/kvx)
 [![Release](https://img.shields.io/github/v/release/oakwood-commons/kvx)](https://github.com/oakwood-commons/kvx/releases)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)

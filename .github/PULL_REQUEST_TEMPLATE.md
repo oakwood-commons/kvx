@@ -17,8 +17,8 @@ Fixes #(issue number)
 ## Checklist
 
 - [ ] My code follows the project's style guidelines
-- [ ] I have run `golangci-lint run` and fixed any issues
-- [ ] I have run `go test ./...` and all tests pass
+- [ ] I have run `scafctl run action lint` (`golangci-lint run ./...`) and fixed any issues
+- [ ] I have run `scafctl run action test` (`go test -race ./...`) and all tests pass
 - [ ] I have added tests for new functionality
 - [ ] I have updated documentation if needed
 

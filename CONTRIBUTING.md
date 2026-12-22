@@ -7,13 +7,13 @@ Thank you for your interest in contributing to `kvx`! This document provides gui
 ### Prerequisites
 
 - **Go 1.27+**: [Download Go](https://go.dev/dl/)
-- **Task** (optional but recommended): [Install Task](https://taskfile.dev/installation/)
+- **scafctl** (optional but recommended for running `actions.yaml` tasks): [oakwood-commons/scafctl](https://github.com/oakwood-commons/scafctl)
 
 ### Building from Source
 
 ```bash
-# Using task (recommended)
-task build
+# Using scafctl (recommended)
+scafctl run action build
 
 # Or using go directly
 mkdir -p dist && go build -o dist/kvx .
@@ -66,10 +66,10 @@ golangci-lint run --fix ./...
 
 ### Pull Request Checklist
 
-- [ ] Tests pass (`CGO_ENABLED=1 go test -race ./...`)
-- [ ] Linter passes (`golangci-lint run ./...`)
+- [ ] Tests pass (`scafctl run action test` or `CGO_ENABLED=1 go test -race ./...`)
+- [ ] Linter passes (`scafctl run action lint` or `golangci-lint run ./...`)
 - [ ] Code follows project style guidelines
-- [ ] Documentation (and `task docs:build` if docs changed) updated as needed
+- [ ] Documentation (and `scafctl run action docs-build` if docs changed) updated as needed
 - [ ] Commits are signed (`git commit -s -S`) and use Conventional Commits
 
 ### Commit Messages
