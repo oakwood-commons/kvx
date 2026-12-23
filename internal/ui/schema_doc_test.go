@@ -187,6 +187,17 @@ func TestSchemaDocExtractionAndRendering(t *testing.T) {
 		assert.Contains(t, out, "... (nested properties omitted at max depth)")
 		assert.NotContains(t, out, "deepLeaf")
 
+		// MaxTextLines caps emitted body lines and appends a truncation notice with the remaining count.
+		capped := RenderSchemaDocWith(specs, SchemaDocRenderOptions{
+			Width:        60,
+			NoColor:      true,
+			MaxDepth:     1,
+			MaxTextLines: 3,
+		})
+		cappedLines := strings.Split(strings.TrimRight(capped, "\n"), "\n")
+		assert.Equal(t, 4, len(cappedLines))
+		assert.Contains(t, cappedLines[len(cappedLines)-1], "more lines")
+
 		// Direct map of property descriptors (without top-level "properties" wrapper).
 		var propMap map[string]any
 		require.NoError(t, json.Unmarshal([]byte(`{

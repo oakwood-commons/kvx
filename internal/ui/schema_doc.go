@@ -2008,16 +2008,15 @@ func renderSchemaDocFields(
 		return strings.Repeat(" ", n)
 	}
 
-	emitLine := func(line string) bool {
+	emitLine := func(line string) {
 		if cfg.MaxTextLines > 0 && len(lines) >= cfg.MaxTextLines {
 			extraLines++
-			return false
+			return
 		}
 		if lipgloss.Width(line) > width {
 			line = clampANSITextWidth(line, width)
 		}
 		lines = append(lines, line)
-		return true
 	}
 
 	emitMetaLine := func(depth int, label, value string) {
@@ -2043,7 +2042,7 @@ func renderSchemaDocFields(
 			if !cfg.NoColor {
 				styled = metaStyle.Render(wl)
 			}
-			_ = emitLine(prefix + styled)
+			emitLine(prefix + styled)
 		}
 	}
 
@@ -2093,7 +2092,7 @@ func renderSchemaDocFields(
 				reqStyle,
 				metaStyle,
 			) {
-				_ = emitLine(headerLine)
+				emitLine(headerLine)
 			}
 
 			// Wrapped description (supports `inline_code` spans).
@@ -2113,7 +2112,7 @@ func renderSchemaDocFields(
 						if !cfg.NoColor && !strings.Contains(dl, "\x1b") {
 							dl = descStyle.Render(dl)
 						}
-						_ = emitLine(descInd + dl)
+						emitLine(descInd + dl)
 					}
 				}
 			}
@@ -2152,7 +2151,7 @@ func renderSchemaDocFields(
 				if !cfg.NoColor {
 					msg = metaStyle.Render(msg)
 				}
-				_ = emitLine(truncInd + msg)
+				emitLine(truncInd + msg)
 			} else if len(f.Children) > 0 && !isFolded {
 				walk(f.Children, depth+1)
 			}

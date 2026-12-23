@@ -404,8 +404,22 @@ func loadInputData(args []string, expr string, debugLog bool, dc *debugCollector
 	var data []byte
 	var fromStdin bool
 	var err error
+	var filePath string
 
-	if len(args) == 0 {
+	if len(args) > 0 {
+		// File argument provided
+		filePath = args[0]
+		if debugLog {
+			dc.Printf("DBG: Reading file: %s\n", filePath)
+		}
+		data, err = os.ReadFile(filePath)
+		if err != nil {
+			return nil, false, fmt.Errorf("failed to read file %s: %w", filePath, err)
+		}
+		if debugLog {
+			dc.Printf("DBG: Read %d bytes from file\n", len(data))
+		}
+	} else {
 		// No file argument - check if stdin is piped or if expression provided
 		stat, _ := os.Stdin.Stat()
 		isPiped := (stat.Mode() & os.ModeCharDevice) == 0
@@ -443,26 +457,9 @@ func loadInputData(args []string, expr string, debugLog bool, dc *debugCollector
 				dc.Printf("DBG: Read %d bytes from stdin\n", len(data))
 			}
 		}
-	} else {
-		// File argument provided
-		filePath := args[0]
-		if debugLog {
-			dc.Printf("DBG: Reading file: %s\n", filePath)
-		}
-		data, err = os.ReadFile(filePath)
-		if err != nil {
-			return nil, false, fmt.Errorf("failed to read file %s: %w", filePath, err)
-		}
-		if debugLog {
-			dc.Printf("DBG: Read %d bytes from file\n", len(data))
-		}
 	}
 
 	var root interface{}
-	var filePath string
-	if len(args) > 0 {
-		filePath = args[0]
-	}
 
 	// Check if this is a CSV file (by extension for files, or by content for stdin)
 	isCSV := false

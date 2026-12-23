@@ -1578,8 +1578,8 @@ func TestLoadInputData_WithFile(t *testing.T) {
 	}
 	tmpFile.Close()
 
-	dc := newDebugCollector(false, 100)
-	root, fromStdin, err := loadInputData([]string{tmpFile.Name()}, "", false, dc, logr.Discard())
+	dc := newDebugCollector(true, 100)
+	root, fromStdin, err := loadInputData([]string{tmpFile.Name()}, "", true, dc, logr.Discard())
 	if err != nil {
 		t.Errorf("loadInputData with file failed: %v", err)
 	}
@@ -1592,6 +1592,13 @@ func TestLoadInputData_WithFile(t *testing.T) {
 	}
 	if m["test"] != "value" {
 		t.Errorf("expected test=value, got %v", m["test"])
+	}
+
+	// Missing file returns wrapped read error.
+	missingPath := filepath.Join(t.TempDir(), "does-not-exist.json")
+	_, _, err = loadInputData([]string{missingPath}, "", true, dc, logr.Discard())
+	if err == nil {
+		t.Fatal("expected error for missing file, got nil")
 	}
 }
 
