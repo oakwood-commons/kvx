@@ -16,6 +16,8 @@ jobs:
   CI:
     name: CI
     uses: oakwood-commons/.github/.github/workflows/go-ci.yml@v1
+    with:
+      golangci_lint_version: v2.16.0
     permissions:
       contents: read
     secrets:
