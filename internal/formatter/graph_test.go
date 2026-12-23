@@ -325,6 +325,228 @@ func TestBuildGraphPlanAndFormatAsGraph(t *testing.T) {
 	})
 }
 
+func TestGraphStageLabelField(t *testing.T) {
+	t.Parallel()
+
+	pipelineNodes := func() []any {
+		// Unconnected bookend stages ("Resolvers" in phase 1, "Finally" in phase 3,
+		// "Outputs" in phase 4) have empty dependsOn; numeric phaseField preserves
+		// pipeline order instead of sorting stage labels alphabetically.
+		return []any{
+			map[string]any{"id": "emit-url", "label": "Emit Endpoint", "phase": 4, "stageLabel": "Outputs", "status": "pending"},
+			map[string]any{"id": "cleanup-temp", "label": "Cleanup Temp", "phase": 3, "stageLabel": "Finally", "status": "pending"},
+			map[string]any{"id": "deploy-svc", "label": "Deploy Service", "phase": 2, "stageLabel": "Action Phase 1", "status": "running", "dependsOn": []any{"resolve-env"}},
+			map[string]any{"id": "resolve-env", "label": "Resolve Env", "phase": 1, "stageLabel": "Resolvers", "status": "succeeded"},
+		}
+	}
+
+	cases := []struct {
+		name           string
+		nodes          any
+		cfg            *GraphDisplayConfig
+		wantStageNames []string
+		wantStageNodes [][]string
+	}{
+		{
+			name:  "numeric phaseField with stageLabelField preserves numeric order across unconnected bookends",
+			nodes: pipelineNodes(),
+			cfg: &GraphDisplayConfig{
+				IDField:         "id",
+				LabelField:      "label",
+				DependsOnField:  "dependsOn",
+				PhaseField:      "phase",
+				StageLabelField: "stageLabel",
+				StatusField:     "status",
+			},
+			wantStageNames: []string{"Resolvers", "Action Phase 1", "Finally", "Outputs"},
+			wantStageNodes: [][]string{
+				{"resolve-env"},
+				{"deploy-svc"},
+				{"cleanup-temp"},
+				{"emit-url"},
+			},
+		},
+		{
+			name: "partial stageLabelField falls back to Phase N on unlabeled stages",
+			nodes: []any{
+				map[string]any{"id": "resolve", "phase": 1, "stageLabel": "Resolvers"},
+				map[string]any{"id": "build", "phase": 2, "stageLabel": "   ", "dependsOn": []any{"resolve"}},
+				map[string]any{"id": "verify", "phase": 3, "stageLabel": []any{"non-scalar-ignored"}, "dependsOn": []any{"build"}},
+				map[string]any{"id": "outputs", "phase": 4, "stageLabel": "Outputs"},
+			},
+			cfg: &GraphDisplayConfig{
+				IDField:         "id",
+				PhaseField:      "phase",
+				StageLabelField: " stageLabel ",
+			},
+			wantStageNames: []string{"Resolvers", "Phase 2", "Phase 3", "Outputs"},
+			wantStageNodes: [][]string{
+				{"resolve"},
+				{"build"},
+				{"verify"},
+				{"outputs"},
+			},
+		},
+		{
+			name: "omitted stageLabelField keeps Phase N headers unchanged",
+			nodes: []any{
+				map[string]any{"id": "resolve", "phase": 1, "stageLabel": "Resolvers", "": "ignored-empty-key"},
+				map[string]any{"id": "deploy", "phase": 2, "stageLabel": "Action Phase 1"},
+			},
+			cfg: &GraphDisplayConfig{
+				IDField:    "id",
+				PhaseField: "phase",
+			},
+			wantStageNames: []string{"Phase 1", "Phase 2"},
+			wantStageNodes: [][]string{
+				{"resolve"},
+				{"deploy"},
+			},
+		},
+		{
+			name: "deterministic first non-empty stageLabel in ID-sorted node order",
+			nodes: []any{
+				map[string]any{"id": "c-step", "phase": 1, "stageLabel": "Later Label"},
+				map[string]any{"id": "a-step", "phase": 1, "stageLabel": ""},
+				map[string]any{"id": "b-step", "phase": 1, "stageLabel": "Action Phase 1"},
+			},
+			cfg: &GraphDisplayConfig{
+				IDField:         "id",
+				PhaseField:      "phase",
+				StageLabelField: "stageLabel",
+			},
+			wantStageNames: []string{"Action Phase 1"},
+			wantStageNodes: [][]string{
+				{"a-step", "b-step", "c-step"},
+			},
+		},
+		{
+			name: "topological Kahn waves without phaseField apply stageLabelField and Phase N fallback",
+			nodes: []any{
+				map[string]any{"id": "init", "stageLabel": "Bootstrap"},
+				map[string]any{"id": "compile", "dependsOn": []any{"init"}},
+				map[string]any{"id": "publish", "dependsOn": []any{"compile"}, "stageLabel": "Release"},
+			},
+			cfg: &GraphDisplayConfig{
+				IDField:         "id",
+				DependsOnField:  "dependsOn",
+				StageLabelField: "stageLabel",
+			},
+			wantStageNames: []string{"Bootstrap", "Phase 2", "Release"},
+			wantStageNodes: [][]string{
+				{"init"},
+				{"compile"},
+				{"publish"},
+			},
+		},
+		{
+			name: "cycle stage keeps cycle warning header even when cyclic nodes carry stageLabelField",
+			nodes: []any{
+				map[string]any{"id": "init", "phase": 1, "stageLabel": "Resolvers"},
+				map[string]any{"id": "loop-a", "phase": 2, "stageLabel": "HiddenCycleLabel", "dependsOn": []any{"loop-b"}},
+				map[string]any{"id": "loop-b", "phase": 2, "stageLabel": "HiddenCycleLabel", "dependsOn": []any{"loop-a"}},
+			},
+			cfg: &GraphDisplayConfig{
+				IDField:         "id",
+				PhaseField:      "phase",
+				StageLabelField: "stageLabel",
+			},
+			wantStageNames: []string{"Resolvers", "[cycle]"},
+			wantStageNodes: [][]string{
+				{"init"},
+				{"loop-a", "loop-b"},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			plan, ok := BuildGraphPlan(tc.nodes, tc.cfg, nil, true)
+			require.True(t, ok)
+			require.Len(t, plan.Stages, len(tc.wantStageNames))
+			for i, wantName := range tc.wantStageNames {
+				assert.Equal(t, wantName, plan.Stages[i].Name)
+				assert.Equal(t, tc.wantStageNodes[i], stageNodeIDs(plan.Stages[i]))
+			}
+		})
+	}
+
+	t.Run("renders custom stage headers cleanly in both LR and TD layouts and single-object fallback", func(t *testing.T) {
+		t.Parallel()
+		cfg := &GraphDisplayConfig{
+			IDField:         "id",
+			LabelField:      "label",
+			DependsOnField:  "dependsOn",
+			PhaseField:      "phase",
+			StageLabelField: "stageLabel",
+			StatusField:     "status",
+		}
+		plan, ok := BuildGraphPlan(pipelineNodes(), cfg, nil, true)
+		require.True(t, ok)
+
+		styles := CurrentRenderStyles()
+		lrOut, _, lrDir := RenderGraphPlanWith(plan, GraphOptions{Width: 140, NoColor: true, Config: cfg}, styles)
+		assert.Equal(t, "LR", lrDir)
+		assert.Contains(t, lrOut, "──▶")
+		headerLine := strings.SplitN(lrOut, "\n", 2)[0]
+		idxResolvers := strings.Index(headerLine, "Resolvers")
+		idxActions := strings.Index(headerLine, "Action Phase 1")
+		idxFinally := strings.Index(headerLine, "Finally")
+		idxOutputs := strings.Index(headerLine, "Outputs")
+		require.NotEqual(t, -1, idxResolvers)
+		require.NotEqual(t, -1, idxActions)
+		require.NotEqual(t, -1, idxFinally)
+		require.NotEqual(t, -1, idxOutputs)
+		assert.Less(t, idxResolvers, idxActions)
+		assert.Less(t, idxActions, idxFinally)
+		assert.Less(t, idxFinally, idxOutputs)
+
+		tdOut, _, tdDir := RenderGraphPlanWith(plan, GraphOptions{Width: 50, NoColor: true, Config: cfg}, styles)
+		assert.Equal(t, "TD", tdDir)
+		assert.Contains(t, tdOut, "▼")
+		tdPosResolvers := strings.Index(tdOut, "Resolvers")
+		tdPosActions := strings.Index(tdOut, "Action Phase 1")
+		tdPosFinally := strings.Index(tdOut, "Finally")
+		tdPosOutputs := strings.Index(tdOut, "Outputs")
+		require.NotEqual(t, -1, tdPosResolvers)
+		assert.Less(t, tdPosResolvers, tdPosActions)
+		assert.Less(t, tdPosActions, tdPosFinally)
+		assert.Less(t, tdPosFinally, tdPosOutputs)
+		for _, ln := range strings.Split(strings.TrimRight(tdOut, "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(ln), 50)
+		}
+
+		// Single-object fallback uses StageLabel when non-empty and "Phase 1" when empty, escaping control chars.
+		singleCustom := FormatAsGraph(map[string]any{
+			"id":         "solo",
+			"stageLabel": "Resolvers\x1b]52;c;bad\x07",
+		}, GraphOptions{
+			Width:   80,
+			NoColor: true,
+			Config:  &GraphDisplayConfig{StageLabelField: "stageLabel"},
+		})
+		assert.NotContains(t, singleCustom, "\x1b]52;")
+		assert.Contains(t, singleCustom, "Resolvers")
+		assert.NotContains(t, singleCustom, "Phase 1")
+
+		singleFallback := FormatAsGraph(map[string]any{
+			"id": "solo",
+		}, GraphOptions{
+			Width:   80,
+			NoColor: true,
+			Config:  &GraphDisplayConfig{StageLabelField: "stageLabel"},
+		})
+		assert.Contains(t, singleFallback, "Phase 1")
+
+		// Schemaless explicit-config slice detection recognizes stageLabelField when dependsOn/phaseField are absent.
+		labelOnlySlice := []any{
+			map[string]any{"id": "step-a", "stageLabel": "Discovery"},
+		}
+		assert.True(t, IsGraphCollection(labelOnlySlice, &GraphDisplayConfig{StageLabelField: "stageLabel"}, false))
+	})
+}
+
 func stageNodeIDs(st GraphStage) []string {
 	out := make([]string, len(st.Nodes))
 	for i, n := range st.Nodes {

@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/oakwood-commons/kvx/pkg/core"
 )
 
 func TestParseGraphDisplaySchemaAndRenderFormatGraph(t *testing.T) {
@@ -323,5 +325,147 @@ func TestParseGraphDisplaySchemaAndRenderFormatGraph(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("tui.Run timed out after Updates channel closed")
 		}
+	})
+
+	t.Run("stageLabelField parses in JSON Schema and DisplaySchema and renders ordered headers in RenderGraph and RenderSnapshot", func(t *testing.T) {
+		schemaJSON := []byte(`{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"type": "object",
+			"x-kvx-collectionTitle": "Pipeline Stages",
+			"x-kvx-graph": {
+				"nodesField": "steps",
+				"idField": "id",
+				"labelField": "title",
+				"dependsOnField": "dependsOn",
+				"phaseField": "phase",
+				"stageLabelField": "stageLabel",
+				"statusField": "status"
+			},
+			"properties": {
+				"steps": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"id": { "type": "string" },
+							"title": { "type": "string" },
+							"phase": { "type": "integer", "x-kvx-visible": false },
+							"stageLabel": { "type": "string", "x-kvx-visible": false },
+							"status": { "type": "string", "x-kvx-format": "status" }
+						}
+					}
+				}
+			}
+		}`)
+
+		hints, ds, err := ParseSchemaWithDisplay(schemaJSON)
+		require.NoError(t, err)
+		require.NotNil(t, ds)
+		require.NotNil(t, ds.Graph)
+		assert.Equal(t, "phase", ds.Graph.PhaseField)
+		assert.Equal(t, "stageLabel", ds.Graph.StageLabelField)
+		assert.True(t, hints["phase"].Hidden)
+		assert.True(t, hints["stageLabel"].Hidden)
+
+		// Standalone displaySchema v1 supports stageLabelField under both "graph" and "x-kvx-graph".
+		standaloneGraph, err := ParseDisplaySchema([]byte(`{
+			"displaySchema": "v1",
+			"graph": {
+				"nodesField": "steps",
+				"phaseField": "phase",
+				"stageLabelField": "stageLabel"
+			}
+		}`))
+		require.NoError(t, err)
+		assert.Equal(t, "stageLabel", standaloneGraph.Graph.StageLabelField)
+
+		standaloneExt, err := ParseDisplaySchema([]byte(`{
+			"displaySchema": "v1",
+			"x-kvx-graph": {
+				"nodesField": "steps",
+				"phaseField": "phase",
+				"stageLabelField": "stageLabel"
+			}
+		}`))
+		require.NoError(t, err)
+		assert.Equal(t, "stageLabel", standaloneExt.Graph.StageLabelField)
+
+		type stepItem struct {
+			ID         string   `json:"id"`
+			Title      string   `json:"title"`
+			Phase      int      `json:"phase"`
+			StageLabel string   `json:"stageLabel,omitempty"`
+			Status     string   `json:"status"`
+			DependsOn  []string `json:"dependsOn,omitempty"`
+		}
+		type pipelineDoc struct {
+			Steps []stepItem `json:"steps"`
+		}
+
+		// Normalize typed Go structs through core.LoadObject before RenderGraph / RenderSnapshot.
+		fullDoc, err := core.LoadObject(pipelineDoc{
+			Steps: []stepItem{
+				{ID: "out-summary", Title: "Publish Outputs", Phase: 4, StageLabel: "Outputs", Status: "pending"},
+				{ID: "cleanup", Title: "Remove Workspace", Phase: 3, StageLabel: "Finally", Status: "pending"},
+				{ID: "apply", Title: "Apply Changes", Phase: 2, StageLabel: "Action Phase 1", Status: "running", DependsOn: []string{"resolve-vars"}},
+				{ID: "resolve-vars", Title: "Load Inputs", Phase: 1, StageLabel: "Resolvers", Status: "succeeded"},
+			},
+		})
+		require.NoError(t, err)
+
+		lrOut := RenderGraph(fullDoc, GraphOptions{
+			Width:       136,
+			NoColor:     true,
+			Direction:   "LR",
+			Config:      ds.Graph,
+			ColumnHints: hints,
+		})
+		firstLine := strings.SplitN(lrOut, "\n", 2)[0]
+		assert.Less(t, strings.Index(firstLine, "Resolvers"), strings.Index(firstLine, "Action Phase 1"))
+		assert.Less(t, strings.Index(firstLine, "Action Phase 1"), strings.Index(firstLine, "Finally"))
+		assert.Less(t, strings.Index(firstLine, "Finally"), strings.Index(firstLine, "Outputs"))
+		assert.NotContains(t, lrOut, "Phase 2")
+
+		tdOut := RenderGraph(fullDoc, GraphOptions{
+			Width:       46,
+			NoColor:     true,
+			Direction:   "TD",
+			Config:      ds.Graph,
+			ColumnHints: hints,
+		})
+		assert.Less(t, strings.Index(tdOut, "Resolvers"), strings.Index(tdOut, "Action Phase 1"))
+		assert.Less(t, strings.Index(tdOut, "Action Phase 1"), strings.Index(tdOut, "Finally"))
+		assert.Less(t, strings.Index(tdOut, "Finally"), strings.Index(tdOut, "Outputs"))
+
+		snapCfg := DefaultConfig()
+		snapCfg.Width = 140
+		snapCfg.Height = 24
+		snapCfg.NoColor = true
+		snapCfg.SplitPreview = SplitPreviewOff
+		snapCfg.DisplaySchema = ds
+		snapCfg.ColumnHints = hints
+		snapCfg.StartKeys = []string{"lll"}
+		snap := RenderSnapshot(fullDoc, snapCfg)
+		assert.Contains(t, snap, "Pipeline Stages")
+		assert.Contains(t, snap, "Resolvers")
+		assert.Contains(t, snap, "Action Phase 1")
+		assert.Contains(t, snap, "Finally")
+		assert.Contains(t, snap, "Outputs")
+		assert.Contains(t, snap, "▸ ○ Publish Outputs")
+		assert.Contains(t, snap, "graph: 4/4")
+
+		// Partial stageLabelField falls back to "Phase %d" on unlabeled stages.
+		partialDoc, err := core.LoadObject(pipelineDoc{
+			Steps: []stepItem{
+				{ID: "resolve-vars", Title: "Load Inputs", Phase: 1, StageLabel: "Resolvers", Status: "succeeded"},
+				{ID: "apply", Title: "Apply Changes", Phase: 2, Status: "running", DependsOn: []string{"resolve-vars"}},
+				{ID: "out-summary", Title: "Publish Outputs", Phase: 3, StageLabel: "Outputs", Status: "pending"},
+			},
+		})
+		require.NoError(t, err)
+		partialSnap := RenderSnapshot(partialDoc, snapCfg)
+		assert.Contains(t, partialSnap, "Resolvers")
+		assert.Contains(t, partialSnap, "Phase 2")
+		assert.Contains(t, partialSnap, "Outputs")
 	})
 }

@@ -1100,3 +1100,121 @@ func TestLiveUpdates_ProjectionFailureInvalidatesStaleProjection(t *testing.T) {
 	require.True(t, isMap)
 	assert.Equal(t, "beta", itemMap["name"])
 }
+
+func TestGraphViewStageLabelFieldNavigationAndFallback(t *testing.T) {
+	raw := map[string]any{
+		"steps": []any{
+			map[string]any{
+				"id":         "outputs",
+				"title":      "Emit Outputs",
+				"phase":      4,
+				"stageLabel": "Outputs",
+				"status":     "pending",
+				"summary":    "Render terminal outputs",
+			},
+			map[string]any{
+				"id":         "cleanup",
+				"title":      "Cleanup Scratch",
+				"phase":      3,
+				"stageLabel": "Finally",
+				"status":     "pending",
+				"summary":    "Release temporary handles",
+			},
+			map[string]any{
+				"id":         "deploy",
+				"title":      "Deploy Workload",
+				"phase":      2,
+				"stageLabel": "Action Phase 1",
+				"status":     "running",
+				"summary":    "Roll out target workload",
+				"dependsOn":  []any{"resolve"},
+			},
+			map[string]any{
+				"id":         "resolve",
+				"title":      "Resolve Parameters",
+				"phase":      1,
+				"stageLabel": "Resolvers",
+				"status":     "succeeded",
+				"summary":    "Load input parameters",
+			},
+		},
+	}
+	data, err := loader.LoadObject(raw)
+	require.NoError(t, err)
+
+	makeSchema := func(stageLabelField string) *DisplaySchema {
+		return &DisplaySchema{
+			Version:         "v1",
+			CollectionTitle: "Multi-Stage Pipeline",
+			Graph: &GraphDisplayConfig{
+				NodesField:      "steps",
+				IDField:         "id",
+				LabelField:      "title",
+				DependsOnField:  "dependsOn",
+				PhaseField:      "phase",
+				StageLabelField: stageLabelField,
+				StatusField:     "status",
+				SplitPreview:    SplitPreviewOff,
+			},
+			Detail: &DetailDisplayConfig{
+				TitleField: "title",
+				Sections: []DetailSection{
+					{Fields: []string{"id", "status"}, Layout: DisplayLayoutInline},
+					{Title: "Summary", Fields: []string{"summary"}, Layout: DisplayLayoutParagraph},
+				},
+			},
+		}
+	}
+
+	// Wide LR snapshot navigates stages 1..4 in numeric phase order ("Resolvers" -> "Action Phase 1" -> "Finally" -> "Outputs").
+	lrSnap := RenderModelSnapshot(data, ModelSnapshotConfig{
+		Width:     140,
+		Height:    24,
+		NoColor:   true,
+		StartKeys: []string{"ll"},
+		Configure: func(m *Model) {
+			m.DisplaySchema = makeSchema("stageLabel")
+			m.KeyMode = KeyModeVim
+		},
+	})
+	assert.Contains(t, lrSnap, "Resolvers")
+	assert.Contains(t, lrSnap, "Action Phase 1")
+	assert.Contains(t, lrSnap, "Finally")
+	assert.Contains(t, lrSnap, "Outputs")
+	assert.Contains(t, lrSnap, "▸ ○ Cleanup Scratch")
+	assert.Contains(t, lrSnap, "graph: 3/4")
+
+	// Narrow TD snapshot renders custom stage headers vertically and returns from detail drill-in cleanly.
+	tdSnap := RenderModelSnapshot(data, ModelSnapshotConfig{
+		Width:     52,
+		Height:    34,
+		NoColor:   true,
+		StartKeys: []string{"lll<Enter><Esc>"},
+		Configure: func(m *Model) {
+			m.DisplaySchema = makeSchema("stageLabel")
+			m.KeyMode = KeyModeVim
+		},
+	})
+	assert.Contains(t, tdSnap, "Resolvers")
+	assert.Contains(t, tdSnap, "Action Phase 1")
+	assert.Contains(t, tdSnap, "Finally")
+	assert.Contains(t, tdSnap, "Outputs")
+	assert.Contains(t, tdSnap, "▸ ○ Emit Outputs")
+	assert.Contains(t, tdSnap, "graph: 4/4")
+
+	// Omitted stageLabelField preserves "Phase 1".."Phase 4" headers.
+	omittedSnap := RenderModelSnapshot(data, ModelSnapshotConfig{
+		Width:   140,
+		Height:  24,
+		NoColor: true,
+		Configure: func(m *Model) {
+			m.DisplaySchema = makeSchema("")
+			m.KeyMode = KeyModeVim
+		},
+	})
+	assert.Contains(t, omittedSnap, "Phase 1")
+	assert.Contains(t, omittedSnap, "Phase 2")
+	assert.Contains(t, omittedSnap, "Phase 3")
+	assert.Contains(t, omittedSnap, "Phase 4")
+	assert.NotContains(t, omittedSnap, "Action Phase 1")
+}

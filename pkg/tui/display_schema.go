@@ -785,6 +785,9 @@ func parseGraphExtension(raw map[string]any) (*GraphDisplayConfig, error) {
 	if v, ok := raw["phaseField"].(string); ok {
 		gc.PhaseField = v
 	}
+	if v, ok := raw["stageLabelField"].(string); ok {
+		gc.StageLabelField = v
+	}
 	if v, ok := raw["statusField"].(string); ok {
 		gc.StatusField = v
 	}

@@ -45,6 +45,11 @@ type GraphDisplayConfig struct {
 	// topological phases are computed from DependsOnField via Kahn's algorithm.
 	PhaseField string `json:"phaseField,omitempty" yaml:"phaseField,omitempty"`
 
+	// StageLabelField names an optional property supplying custom stage header text
+	// (for example, "Resolvers", "Action Phase 1", "Finally") while keeping stage
+	// grouping and ordering driven by PhaseField or DependsOnField.
+	StageLabelField string `json:"stageLabelField,omitempty" yaml:"stageLabelField,omitempty"`
+
 	// StatusField names an optional execution status property styled with semantic theme tokens.
 	StatusField string `json:"statusField,omitempty" yaml:"statusField,omitempty"`
 
@@ -92,6 +97,7 @@ type GraphNode struct {
 	Subtitle   string
 	PhaseRaw   string
 	HasPhase   bool
+	StageLabel string
 	IsCycle    bool
 	RawObject  map[string]any
 	SourceKey  string
@@ -154,11 +160,12 @@ func FormatAsGraphWith(node any, opts GraphOptions, styles RenderStyles) string 
 
 func singleObjectGraphPlan(m map[string]any, cfg *GraphDisplayConfig, hints map[string]ColumnHint) GraphPlan {
 	n := extractSingleGraphNode(m, "", 0, false, cfg, hints)
+	stageNodes := []GraphNode{n}
 	return GraphPlan{
 		Stages: []GraphStage{
 			{
-				Name:  "Phase 1",
-				Nodes: []GraphNode{n},
+				Name:  resolveStageName(stageNodes, "Phase 1"),
+				Nodes: stageNodes,
 			},
 		},
 		TotalNodes: 1,
@@ -343,9 +350,16 @@ func sliceLooksLikeGraph(objs []map[string]any, cfg *GraphDisplayConfig) bool {
 		if _, ok := obj[depField]; ok {
 			return true
 		}
-		if cfg != nil && cfg.PhaseField != "" {
-			if _, ok := obj[cfg.PhaseField]; ok {
-				return true
+		if cfg != nil {
+			if pf := strings.TrimSpace(cfg.PhaseField); pf != "" {
+				if _, ok := obj[pf]; ok {
+					return true
+				}
+			}
+			if slf := strings.TrimSpace(cfg.StageLabelField); slf != "" {
+				if _, ok := obj[slf]; ok {
+					return true
+				}
 			}
 		}
 	}
@@ -568,6 +582,13 @@ func extractSingleGraphNode(obj map[string]any, mapKey string, index int, isMap 
 		}
 	}
 
+	stageLabel := ""
+	if cfg != nil {
+		if slf := strings.TrimSpace(cfg.StageLabelField); slf != "" {
+			stageLabel = cleanScalarString(obj[slf])
+		}
+	}
+
 	sourceKey := fmt.Sprintf("[%d]", index)
 	if isMap {
 		sourceKey = mapKey
@@ -596,6 +617,7 @@ func extractSingleGraphNode(obj map[string]any, mapKey string, index int, isMap 
 		Subtitle:   subtitle,
 		PhaseRaw:   phaseRaw,
 		HasPhase:   hasPhase,
+		StageLabel: stageLabel,
 		RawObject:  obj,
 		SourceKey:  sourceKey,
 		SearchText: searchBuf.String(),
@@ -783,7 +805,7 @@ func computeGraphStages(nodes []GraphNode, cfg *GraphDisplayConfig) []GraphStage
 				stageNodes = append(stageNodes, byID[id])
 			}
 			stages = append(stages, GraphStage{
-				Name:  fmt.Sprintf("Phase %d", i+1),
+				Name:  resolveStageName(stageNodes, fmt.Sprintf("Phase %d", i+1)),
 				Nodes: stageNodes,
 			})
 		}
@@ -873,11 +895,20 @@ func buildExplicitPhaseStages(allIDs []string, scheduled map[string]bool, byID m
 	stages := make([]GraphStage, 0, len(ordered))
 	for _, b := range ordered {
 		stages = append(stages, GraphStage{
-			Name:  b.label,
+			Name:  resolveStageName(b.nodeList, b.label),
 			Nodes: b.nodeList,
 		})
 	}
 	return stages
+}
+
+func resolveStageName(nodes []GraphNode, fallback string) string {
+	for _, n := range nodes {
+		if n.StageLabel != "" {
+			return n.StageLabel
+		}
+	}
+	return fallback
 }
 
 func normalizeExplicitPhaseLabel(raw string) (key, label string, num int, hasNum bool) {
