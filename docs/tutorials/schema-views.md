@@ -392,6 +392,7 @@ Workflow plans and dependency graphs where steps fan out in parallel phases and 
 | `labelField` | `string` | Optional display title property (falls back to node ID) |
 | `dependsOnField` | `string` | Dependency edge array/string property (default: `"dependsOn"`) |
 | `phaseField` | `string` | Optional explicit phase property; when omitted, topological stages are computed automatically via Kahn's algorithm |
+| `stageLabelField` | `string` | Optional stage header label property; overrides `"Phase N"` headings per stage while keeping stage grouping and ordering driven by `phaseField` or `dependsOnField` |
 | `statusField` | `string` | Optional status property styled with theme tokens (`StatusSuccess`, `StatusColor`, `StatusError`, `DebugColor`) |
 | `subtitleField` | `string` | Optional secondary metadata property (such as duration or provider) |
 | `splitPreview` / `splitRatio` | `string` / `number` | Optional master-detail split preview mode (`"auto"`, `"always"`, `"off"`) and left-pane width ratio (`0.2` to `0.8`) |
