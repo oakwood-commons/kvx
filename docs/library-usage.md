@@ -436,9 +436,16 @@ For manual wiring with `tui.Run`, create a publisher directly (`pub := tui.NewLi
 
 ## Custom CEL Functions
 
-Register application-specific CEL functions and autocomplete examples via `tui.NewCELExpressionProvider`:
+Register application-specific CEL functions and autocomplete examples via `tui.NewCELExpressionProvider` (using `cel.dev/cel-go`):
 
 ```go
+import (
+	"cel.dev/cel-go/cel"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
+	"github.com/oakwood-commons/kvx/pkg/tui"
+)
+
 env, _ := cel.NewEnv(
 	cel.Variable("_", cel.DynType),
 	cel.Function("double",

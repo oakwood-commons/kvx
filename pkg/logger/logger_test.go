@@ -209,8 +209,12 @@ func TestWithValuesPreservesOriginalLogger(t *testing.T) {
 func TestWithValuesHandlesNilLogger(t *testing.T) {
 	var logger *logr.Logger = nil
 	defer func() {
-		if r := recover(); r == nil {
-			t.Error("WithValues should panic when given a nil logger")
+		r := recover()
+		if r == nil {
+			t.Fatal("WithValues should panic when given a nil logger")
+		}
+		if r != "logger: nil *logr.Logger" {
+			t.Errorf("expected software panic %q, got %T (%v)", "logger: nil *logr.Logger", r, r)
 		}
 	}()
 	_ = WithValues(logger, "key", "value")

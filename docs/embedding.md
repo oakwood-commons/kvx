@@ -72,7 +72,7 @@ Attach a `DisplaySchema` parsed from JSON Schema `x-kvx-*` extensions (`tui.Pars
 
 ## Customizing CEL Functions & Intellisense
 
-Build a `*cel.Env` containing `_` (`cel.Variable("_", cel.DynType)`) plus your application's custom functions, wrap it with `tui.NewCELExpressionProvider(env, exampleHints)`, and assign `cfg.ExpressionProvider` on `tui.Config` (prefer `cfg.ExpressionProvider` over the process-global `tui.SetExpressionProvider` when multiple commands share a binary). Your custom functions automatically participate in live evaluation, ghost completions, and the `Ctrl+Space` Function Palette.
+Build a `*cel.Env` (from `cel.dev/cel-go/cel`) containing `_` (`cel.Variable("_", cel.DynType)`) plus your application's custom functions, wrap it with `tui.NewCELExpressionProvider(env, exampleHints)`, and assign `cfg.ExpressionProvider` on `tui.Config` (prefer `cfg.ExpressionProvider` over the process-global `tui.SetExpressionProvider` when multiple commands share a binary). Your custom functions automatically participate in live evaluation, ghost completions, and the `Ctrl+Space` Function Palette.
 
 ## Internal `ChildModel` Composition Architecture
 

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"cel.dev/cel-go/cel"
 	tea "charm.land/bubbletea/v2"
-	"github.com/google/cel-go/cel"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 

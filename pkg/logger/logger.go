@@ -66,7 +66,10 @@ func Get(logLevel int8) *logr.Logger {
 		// Determine the minimum log level
 		minimumLogLevel := zapcore.Level(logLevel)
 
-		buildInfo, _ := debug.ReadBuildInfo()
+		var goVersion string
+		if buildInfo, ok := debug.ReadBuildInfo(); ok && buildInfo != nil {
+			goVersion = buildInfo.GoVersion
+		}
 		// Create a Zap Core: Combines encoder, sink (output destination), and level
 		core := zapcore.NewCore(
 			zapcore.NewJSONEncoder(encoderCfg),    // Use JSON encoder
@@ -77,7 +80,7 @@ func Get(logLevel int8) *logr.Logger {
 				zap.String(CommitKey, settings.VersionInformation.Commit),
 				zap.String(VersionKey, settings.VersionInformation.BuildVersion),
 				zap.String(BuildTimeKey, settings.VersionInformation.BuildTime),
-				zap.String(GoVersionKey, buildInfo.GoVersion),
+				zap.String(GoVersionKey, goVersion),
 			},
 		)
 
@@ -172,10 +175,12 @@ func GetNoopLogger() *logr.Logger {
 
 // WithValues returns a new logr.Logger with additional key-value pairs for structured logging.
 // The provided keysAndValues are added to the logger's context, allowing for richer log output.
-// lgr: The base logger to augment.
-// keysAndValues: Variadic list of key-value pairs to associate with the logger.
-// Returns a pointer to the new logger with the added values.
+// Panics if lgr is nil; an explicit software panic avoids hardware nil-dereference faults that
+// can overflow small goroutine stacks during Windows SEH exception dispatch.
 func WithValues(lgr *logr.Logger, keysAndValues ...any) *logr.Logger {
+	if lgr == nil {
+		panic("logger: nil *logr.Logger")
+	}
 	nlgr := lgr.WithValues(keysAndValues...)
 	return &nlgr
 }
