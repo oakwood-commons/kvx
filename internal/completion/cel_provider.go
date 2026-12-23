@@ -10,7 +10,7 @@ import (
 
 	celhelper "github.com/oakwood-commons/kvx/internal/cel"
 
-	"github.com/google/cel-go/cel"
+	"cel.dev/cel-go/cel"
 )
 
 // FunctionExampleData holds both description and examples for a function

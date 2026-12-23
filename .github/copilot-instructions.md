@@ -10,7 +10,7 @@ For pull request code review, follow the review contract in [`REVIEW.md`](../REV
 
 ## Architecture & Key Components
 
-- **CLI & Terminal Libraries**: `cobra` (`cmd/`), `lipgloss/v2` + `bubbletea/v2` + `bubbles/v2` (`pkg/tui/`, `internal/ui/`), and `cel-go` (`pkg/core/`, `internal/cel/`).
+- **CLI & Terminal Libraries**: `cobra` (`cmd/`), `lipgloss/v2` + `bubbletea/v2` + `bubbles/v2` (`pkg/tui/`, `internal/ui/`), and `cel.dev/cel-go` (`pkg/core/`, `internal/cel/`).
 - **Logging Pattern**: Uses `logr` with `zapr` (`pkg/logger`). `logger.Get(verbosity)` creates loggers (negative numbers such as `-1` enable debug output), propagated via `logger.WithLogger(ctx, lgr)` and `logger.FromContext(ctx)`.
 
 ## Build & Test Commands

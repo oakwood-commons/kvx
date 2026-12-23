@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"cel.dev/cel-go/cel"
 	tea "charm.land/bubbletea/v2"
-	"github.com/google/cel-go/cel"
 	"golang.org/x/term"
 
 	"github.com/oakwood-commons/kvx/internal/ui"
@@ -116,14 +116,17 @@ func DefaultExpressionProvider() ExpressionProvider {
 	return ui.DefaultExpressionProvider()
 }
 
-// NewCELExpressionProvider creates an ExpressionProvider from a CEL environment.
-// This helper makes it easy to use custom CEL environments (with extended functions)
-// with the TUI. The environment should include the "_" variable for root data access.
+// NewCELExpressionProvider creates an ExpressionProvider from a CEL environment
+// (cel.dev/cel-go/cel). This helper makes it easy to use custom CEL environments
+// (with extended functions) with the TUI. The environment should include the "_"
+// variable for root data access.
 //
 // exampleHints is optional and can provide helpful usage examples for functions.
 // For example: map[string]string{"myFunc": "e.g. myFunc(arg)"}
 //
 // Example:
+//
+//	import "cel.dev/cel-go/cel"
 //
 //	env, _ := cel.NewEnv(
 //	    cel.Variable("_", cel.DynType),
