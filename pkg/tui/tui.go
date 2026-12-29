@@ -138,6 +138,13 @@ func NewCELExpressionProvider(env *cel.Env, exampleHints map[string]string) Expr
 	return ui.NewCELExpressionProvider(env, exampleHints)
 }
 
+// RunResult reports session exit metadata from an interactive TUI run.
+type RunResult struct {
+	// PrintedToStdout is true when the session exited via the output action
+	// (p / Alt+p / F11) and wrote output to os.Stdout.
+	PrintedToStdout bool
+}
+
 // Run starts the shell-backed Bubble Tea TUI with the provided root data and config.
 // Host applications can pass optional tea.ProgramOption values to control IO.
 // Returns ErrNonInteractive when no interactive terminal is available unless
@@ -147,9 +154,28 @@ func Run(root interface{}, cfg Config, opts ...tea.ProgramOption) error {
 	return runWithContext(context.Background(), root, cfg, opts...)
 }
 
+// RunWithResult starts the shell-backed Bubble Tea TUI with the provided root
+// data and config, returning RunResult to report whether output was written to
+// os.Stdout via the output action.
+func RunWithResult(root interface{}, cfg Config, opts ...tea.ProgramOption) (RunResult, error) {
+	return RunWithResultContext(context.Background(), root, cfg, opts...)
+}
+
+// RunWithResultContext starts the shell-backed Bubble Tea TUI with context
+// cancellation support and returns RunResult to report whether output was
+// written to os.Stdout via the output action.
+func RunWithResultContext(ctx context.Context, root interface{}, cfg Config, opts ...tea.ProgramOption) (RunResult, error) {
+	return runWithResultContext(ctx, root, cfg, opts...)
+}
+
 func runWithContext(ctx context.Context, root interface{}, cfg Config, opts ...tea.ProgramOption) error {
+	_, err := runWithResultContext(ctx, root, cfg, opts...)
+	return err
+}
+
+func runWithResultContext(ctx context.Context, root interface{}, cfg Config, opts ...tea.ProgramOption) (RunResult, error) {
 	if err := checkInteractiveTTY(cfg, opts); err != nil {
-		return err
+		return RunResult{}, err
 	}
 
 	cfg.Apply()
@@ -185,7 +211,8 @@ func runWithContext(ctx context.Context, root interface{}, cfg Config, opts ...t
 		configureModelFromConfig(m, cfg)
 	}
 
-	return ui.RunModelWithContext(ctx, appName, root, helpTitle, helpText, cfg.DebugEnabled, cfg.DebugSink, cfg.InitialExpr, cfg.Width, cfg.Height, cfg.StartKeys, cfg.NoColor, cfg.ExprModeEntryHelp, cfg.FunctionHelpOverrides, configure, opts...)
+	printed, err := ui.RunModelWithResultContext(ctx, appName, root, helpTitle, helpText, cfg.DebugEnabled, cfg.DebugSink, cfg.InitialExpr, cfg.Width, cfg.Height, cfg.StartKeys, cfg.NoColor, cfg.ExprModeEntryHelp, cfg.FunctionHelpOverrides, configure, opts...)
+	return RunResult{PrintedToStdout: printed}, err
 }
 
 // RunForm launches a schema-driven interactive form (x-kvx-form), exits the

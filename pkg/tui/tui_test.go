@@ -2,8 +2,10 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -606,13 +608,13 @@ func TestRenderSnapshot_DefaultExplorerPolish(t *testing.T) {
 		return cfg
 	}
 
-	// 1. Typing in '/' keeps the table visible and footer advertises 'p print' and 'q quit'.
+	// 1. Typing in '/' keeps the table visible and footer advertises 'p output' and 'q quit'.
 	typingSnap := RenderSnapshot(data, baseCfg("/mat"))
 	if !strings.Contains(typingSnap, "items") || !strings.Contains(typingSnap, "longLog") {
 		t.Fatalf("expected table rows to remain visible while typing search query, got:\n%s", typingSnap)
 	}
-	if !strings.Contains(typingSnap, "p print") || !strings.Contains(typingSnap, "q quit") {
-		t.Fatalf("expected footer to advertise 'p print' and 'q quit', got:\n%s", typingSnap)
+	if !strings.Contains(typingSnap, "p output") || !strings.Contains(typingSnap, "q quit") {
+		t.Fatalf("expected footer to advertise 'p output' and 'q quit', got:\n%s", typingSnap)
 	}
 
 	// 2. Committed search shows real paths (items[2].name) instead of (value).
@@ -749,5 +751,348 @@ func TestTTYGuard_RunAndRunForm(t *testing.T) {
 			tea.WithInput(bytes.NewReader(nil)),
 		)
 		require.NoError(t, err)
+	})
+}
+
+func captureTUIStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	orig := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = w
+	t.Cleanup(func() {
+		os.Stdout = orig
+		_ = r.Close()
+	})
+
+	outCh := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(r)
+		outCh <- string(b)
+	}()
+
+	fn()
+
+	_ = w.Close()
+	os.Stdout = orig
+	return <-outCh
+}
+
+func TestRenderSnapshot_DetailViewFooterShowsOutputLabel(t *testing.T) {
+	items, err := core.LoadObject([]map[string]any{
+		{
+			"name":        "catalog-demo",
+			"description": "Demonstrates detail view output.",
+			"tags":        []string{"demo"},
+			"content":     "line1\nline2",
+		},
+	})
+	require.NoError(t, err)
+
+	ds := &DisplaySchema{
+		Version: "v1",
+		List:    &ListDisplayConfig{TitleField: "name", SubtitleField: "description"},
+		Detail: &DetailDisplayConfig{
+			TitleField: "name",
+			Sections: []DetailSection{
+				{Title: "Description", Fields: []string{"description"}, Layout: DisplayLayoutParagraph},
+				{Title: "Tags", Fields: []string{"tags"}, Layout: DisplayLayoutTags},
+				{Title: "Content", Fields: []string{"content"}, Layout: DisplayLayoutCode},
+			},
+		},
+	}
+
+	cfg := DefaultConfig()
+	cfg.Width = 80
+	cfg.Height = 24
+	cfg.NoColor = true
+	cfg.DisplaySchema = ds
+	cfg.StartKeys = []string{"<Enter>"}
+
+	snap := RenderSnapshot(items, cfg)
+	assert.Contains(t, snap, "catalog-demo")
+	assert.Contains(t, snap, "Description")
+	assert.Contains(t, snap, "p output")
+}
+
+func TestRunWithResult_PrintedToStdoutAndDetailCard(t *testing.T) {
+	origIsTTY := isTerminalFileFn
+	origCanOpenTTY := canOpenTTYFn
+	t.Cleanup(func() {
+		isTerminalFileFn = origIsTTY
+		canOpenTTYFn = origCanOpenTTY
+	})
+
+	items, err := core.LoadObject([]map[string]any{
+		{
+			"name":        "catalog-cwd-demo",
+			"description": "First paragraph line.\nSecond paragraph line.",
+			"tags":        []string{"catalog", "solution"},
+			"content":     "# Build: example\n# Run: example\nline-three\nline-four",
+		},
+	})
+	require.NoError(t, err)
+
+	ds := &DisplaySchema{
+		Version: "v1",
+		List: &ListDisplayConfig{
+			TitleField:    "name",
+			SubtitleField: "description",
+		},
+		Detail: &DetailDisplayConfig{
+			TitleField: "name",
+			Sections: []DetailSection{
+				{Title: "Description", Fields: []string{"description"}, Layout: DisplayLayoutParagraph},
+				{Title: "Tags", Fields: []string{"tags"}, Layout: DisplayLayoutTags},
+				{Title: "Solution", Fields: []string{"content"}, Layout: DisplayLayoutCode},
+			},
+		},
+	}
+
+	t.Run("enforces ErrNonInteractive when no TTY is available", func(t *testing.T) {
+		isTerminalFileFn = func(_ *os.File) bool { return false }
+		canOpenTTYFn = func() bool { return false }
+
+		res, err := RunWithResult(items, DefaultConfig())
+		require.ErrorIs(t, err, ErrNonInteractive)
+		assert.False(t, res.PrintedToStdout)
+	})
+
+	t.Run("p inside x-kvx-detail returns PrintedToStdout true and emits unescaped detail card", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.NoColor = true
+		cfg.Width = 80
+		cfg.Height = 24
+		cfg.DisplaySchema = ds
+		cfg.StartKeys = []string{"<Enter>", "p"}
+
+		var (
+			res    RunResult
+			runErr error
+		)
+		out := captureTUIStdout(t, func() {
+			res, runErr = RunWithResult(
+				items,
+				cfg,
+				tea.WithoutRenderer(),
+				tea.WithInput(bytes.NewReader(nil)),
+			)
+		})
+		require.NoError(t, runErr)
+		assert.True(t, res.PrintedToStdout)
+		assert.Contains(t, out, "catalog-cwd-demo")
+		assert.Contains(t, out, "First paragraph line.\nSecond paragraph line.")
+		assert.Contains(t, out, "  # Build: example\n  # Run: example\n  line-three\n  line-four")
+		assert.NotContains(t, out, `\n`)
+	})
+
+	t.Run("q and F10 return PrintedToStdout false and write nothing to stdout", func(t *testing.T) {
+		for _, quitKey := range []string{"q", "<F10>"} {
+			cfg := DefaultConfig()
+			cfg.NoColor = true
+			cfg.Width = 80
+			cfg.Height = 24
+			cfg.DisplaySchema = ds
+			cfg.StartKeys = []string{"<Enter>", quitKey}
+
+			var (
+				res    RunResult
+				runErr error
+			)
+			out := captureTUIStdout(t, func() {
+				res, runErr = RunWithResult(
+					items,
+					cfg,
+					tea.WithoutRenderer(),
+					tea.WithInput(bytes.NewReader(nil)),
+				)
+			})
+			require.NoError(t, runErr)
+			assert.False(t, res.PrintedToStdout, "quit key %s must report PrintedToStdout=false", quitKey)
+			assert.Empty(t, out, "quit key %s must emit zero bytes to stdout", quitKey)
+		}
+	})
+
+	t.Run("RunWithResultContext returns false on pre-cancelled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		cfg := DefaultConfig()
+		cfg.NoColor = true
+		cfg.Width = 80
+		cfg.Height = 24
+
+		res, runErr := RunWithResultContext(
+			ctx,
+			items,
+			cfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, runErr)
+		assert.False(t, res.PrintedToStdout)
+	})
+
+	t.Run("escapes terminal controls across both color modes on detail output", func(t *testing.T) {
+		ctrlItems, err := core.LoadObject([]map[string]any{
+			{
+				"name":        "item\x1b[2J",
+				"description": "line1\tcol\nline2\x1b[31m",
+				"tags":        []string{"safe"},
+				"content":     "# cmd\x1b[2J\n\techo\tok\x07",
+			},
+		})
+		require.NoError(t, err)
+
+		for _, noColor := range []bool{true, false} {
+			t.Run(fmt.Sprintf("noColor_%v", noColor), func(t *testing.T) {
+				cfg := DefaultConfig()
+				cfg.NoColor = noColor
+				cfg.Width = 80
+				cfg.Height = 24
+				cfg.DisplaySchema = ds
+				cfg.StartKeys = []string{"<Enter>", "p"}
+
+				var (
+					res    RunResult
+					runErr error
+				)
+				out := captureTUIStdout(t, func() {
+					res, runErr = RunWithResult(
+						ctrlItems,
+						cfg,
+						tea.WithoutRenderer(),
+						tea.WithInput(bytes.NewReader(nil)),
+					)
+				})
+				require.NoError(t, runErr)
+				assert.True(t, res.PrintedToStdout)
+				assert.NotContains(t, out, "\x1b[2J")
+				assert.NotContains(t, out, "\x1b[31m")
+				assert.NotContains(t, out, "\x07")
+				assert.Contains(t, out, "line1\tcol\n")
+				assert.NotContains(t, out, `\t`)
+				if noColor {
+					assert.Contains(t, out, "\techo\tok\\a")
+					assert.NotContains(t, out, "\x1b")
+				} else {
+					assert.Contains(t, out, "    echo    ok\\a")
+					assert.Contains(t, out, "\x1b[")
+				}
+			})
+		}
+	})
+
+	t.Run("returns write error when stdout write fails", func(t *testing.T) {
+		orig := os.Stdout
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		require.NoError(t, w.Close())
+		os.Stdout = w
+		t.Cleanup(func() {
+			os.Stdout = orig
+			_ = r.Close()
+		})
+
+		cfg := DefaultConfig()
+		cfg.NoColor = true
+		cfg.Width = 80
+		cfg.Height = 24
+		cfg.DisplaySchema = ds
+		cfg.StartKeys = []string{"<Enter>", "p"}
+
+		res, runErr := RunWithResult(
+			items,
+			cfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.Error(t, runErr)
+		assert.ErrorIs(t, runErr, os.ErrClosed)
+		assert.False(t, res.PrintedToStdout)
+	})
+
+	t.Run("all-hidden detail card with CollectionTitle returns PrintedToStdout false and omits hidden nested table columns", func(t *testing.T) {
+		hiddenItems, err := core.LoadObject([]map[string]any{
+			{
+				"secret": "top-secret-title",
+				"credentials": []map[string]any{
+					{"label": "primary", "token": "top-secret-token"},
+				},
+			},
+		})
+		require.NoError(t, err)
+
+		allHiddenDS := &DisplaySchema{
+			Version:         "v1",
+			Icon:            "*",
+			CollectionTitle: "Secrets",
+			List:            &ListDisplayConfig{TitleField: "secret"},
+			Detail: &DetailDisplayConfig{
+				TitleField:   "secret",
+				HiddenFields: []string{"secret", "credentials"},
+				Sections: []DetailSection{
+					{Title: "Credentials", Fields: []string{"credentials"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+		cfg := DefaultConfig()
+		cfg.NoColor = true
+		cfg.Width = 80
+		cfg.Height = 24
+		cfg.DisplaySchema = allHiddenDS
+		cfg.StartKeys = []string{"<Enter>", "p"}
+
+		var (
+			res    RunResult
+			runErr error
+		)
+		out := captureTUIStdout(t, func() {
+			res, runErr = RunWithResult(
+				hiddenItems,
+				cfg,
+				tea.WithoutRenderer(),
+				tea.WithInput(bytes.NewReader(nil)),
+			)
+		})
+		require.NoError(t, runErr)
+		assert.False(t, res.PrintedToStdout)
+		assert.Empty(t, out)
+
+		partialDS := &DisplaySchema{
+			Version:         "v1",
+			CollectionTitle: "Credentials",
+			List:            &ListDisplayConfig{TitleField: "secret"},
+			Detail: &DetailDisplayConfig{
+				TitleField:   "secret",
+				HiddenFields: []string{"secret"},
+				Sections: []DetailSection{
+					{Title: "Credentials", Fields: []string{"credentials"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+		cfgPartial := DefaultConfig()
+		cfgPartial.NoColor = true
+		cfgPartial.Width = 80
+		cfgPartial.Height = 24
+		cfgPartial.DisplaySchema = partialDS
+		cfgPartial.ColumnHints = map[string]ColumnHint{
+			"token": {Hidden: true},
+		}
+		cfgPartial.StartKeys = []string{"<Enter>", "p"}
+
+		outPartial := captureTUIStdout(t, func() {
+			res, runErr = RunWithResult(
+				hiddenItems,
+				cfgPartial,
+				tea.WithoutRenderer(),
+				tea.WithInput(bytes.NewReader(nil)),
+			)
+		})
+		require.NoError(t, runErr)
+		assert.True(t, res.PrintedToStdout)
+		assert.Contains(t, outPartial, "primary")
+		assert.NotContains(t, outPartial, "top-secret-title")
+		assert.NotContains(t, outPartial, "top-secret-token")
 	})
 }

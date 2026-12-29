@@ -665,3 +665,159 @@ func BenchmarkLivePublisher_PublishSeqStale(b *testing.B) {
 		pub.PublishSeq(50, stale)
 	}
 }
+
+func TestRunLiveWithResult_PrintedToStdout(t *testing.T) {
+	t.Run("completed stream with p returns PrintedToStdout true and writes output", func(t *testing.T) {
+		inR, inW := io.Pipe()
+		defer func() { _ = inW.Close() }()
+		out := newSubstringNotifyWriter("completed-final")
+
+		go func() {
+			select {
+			case <-out.matched:
+			case <-time.After(5 * time.Second):
+			}
+			_, _ = inW.Write([]byte("p"))
+			_ = inW.Close()
+		}()
+
+		var (
+			res RunResult
+			err error
+		)
+		stdout := captureTUIStdout(t, func() {
+			res, err = RunLiveWithResult(
+				context.Background(),
+				map[string]any{"phase": "starting"},
+				headlessLiveConfig(),
+				func(_ context.Context, pub *LivePublisher) error {
+					pub.Publish(map[string]any{"phase": "completed-final"})
+					return nil
+				},
+				tea.WithoutSignalHandler(),
+				tea.WithInput(inR),
+				tea.WithOutput(out),
+			)
+		})
+		require.NoError(t, err)
+		assert.True(t, res.PrintedToStdout)
+		assert.Contains(t, stdout, "completed-final")
+	})
+
+	t.Run("completed stream with q returns PrintedToStdout false and empty stdout", func(t *testing.T) {
+		inR, inW := io.Pipe()
+		defer func() { _ = inW.Close() }()
+		out := newSubstringNotifyWriter("completed-final")
+
+		go func() {
+			select {
+			case <-out.matched:
+			case <-time.After(5 * time.Second):
+			}
+			_, _ = inW.Write([]byte("q"))
+			_ = inW.Close()
+		}()
+
+		var (
+			res RunResult
+			err error
+		)
+		stdout := captureTUIStdout(t, func() {
+			res, err = RunLiveWithResult(
+				context.Background(),
+				map[string]any{"phase": "starting"},
+				headlessLiveConfig(),
+				func(_ context.Context, pub *LivePublisher) error {
+					pub.Publish(map[string]any{"phase": "completed-final"})
+					return nil
+				},
+				tea.WithoutSignalHandler(),
+				tea.WithInput(inR),
+				tea.WithOutput(out),
+			)
+		})
+		require.NoError(t, err)
+		assert.False(t, res.PrintedToStdout)
+		assert.Empty(t, stdout)
+	})
+
+	t.Run("early exit with p preserves PrintedToStdout true alongside ErrCancelled", func(t *testing.T) {
+		inR, inW := io.Pipe()
+		defer func() { _ = inW.Close() }()
+		out := newSubstringNotifyWriter("running")
+		workStarted := make(chan struct{})
+
+		go func() {
+			<-workStarted
+			select {
+			case <-out.matched:
+			case <-time.After(5 * time.Second):
+			}
+			_, _ = inW.Write([]byte("p"))
+			_ = inW.Close()
+		}()
+
+		var (
+			res RunResult
+			err error
+		)
+		stdout := captureTUIStdout(t, func() {
+			res, err = RunLiveWithResult(
+				context.Background(),
+				map[string]any{"phase": "running"},
+				headlessLiveConfig(),
+				func(ctx context.Context, _ *LivePublisher) error {
+					close(workStarted)
+					<-ctx.Done()
+					return ctx.Err()
+				},
+				tea.WithoutSignalHandler(),
+				tea.WithInput(inR),
+				tea.WithOutput(out),
+			)
+		})
+		require.ErrorIs(t, err, ErrCancelled)
+		assert.True(t, res.PrintedToStdout)
+		assert.Contains(t, stdout, "running")
+	})
+
+	t.Run("early exit with q returns PrintedToStdout false alongside ErrCancelled", func(t *testing.T) {
+		inR, inW := io.Pipe()
+		defer func() { _ = inW.Close() }()
+		out := newSubstringNotifyWriter("running")
+		workStarted := make(chan struct{})
+
+		go func() {
+			<-workStarted
+			select {
+			case <-out.matched:
+			case <-time.After(5 * time.Second):
+			}
+			_, _ = inW.Write([]byte("q"))
+			_ = inW.Close()
+		}()
+
+		var (
+			res RunResult
+			err error
+		)
+		stdout := captureTUIStdout(t, func() {
+			res, err = RunLiveWithResult(
+				context.Background(),
+				map[string]any{"phase": "running"},
+				headlessLiveConfig(),
+				func(ctx context.Context, _ *LivePublisher) error {
+					close(workStarted)
+					<-ctx.Done()
+					return ctx.Err()
+				},
+				tea.WithoutSignalHandler(),
+				tea.WithInput(inR),
+				tea.WithOutput(out),
+			)
+		})
+		require.ErrorIs(t, err, ErrCancelled)
+		assert.False(t, res.PrintedToStdout)
+		assert.Empty(t, stdout)
+	})
+}

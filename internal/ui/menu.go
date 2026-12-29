@@ -132,7 +132,7 @@ func fallbackDefaultMenuConfig() MenuConfig {
 	viewToggleItem := MenuItem{Label: "view", Action: "view_toggle", Enabled: true, HelpText: "Toggle between schema view and raw table", Keys: MenuKeyBindings{Function: "f2", Vim: "v", Emacs: "alt+v"}}
 	splitToggleItem := MenuItem{Label: "split", Action: "split_toggle", Enabled: true, HelpText: "Toggle master-detail split preview", Keys: MenuKeyBindings{Function: "f7", Vim: "s", Emacs: "alt+s"}}
 	exprItem := MenuItem{Label: "expr", Action: "expr_toggle", Enabled: true, HelpText: "Toggle expression input", Keys: MenuKeyBindings{Function: "f6", Vim: ":", Emacs: "alt+x"}}
-	printItem := MenuItem{Label: "print", Action: "print", Enabled: true, HelpText: "Print current view to stdout and exit", Keys: MenuKeyBindings{Function: "f11", Vim: "p", Emacs: "alt+p"}}
+	printItem := MenuItem{Label: "output", Action: "print", Enabled: true, HelpText: "Write current view to stdout and exit", Keys: MenuKeyBindings{Function: "f11", Vim: "p", Emacs: "alt+p"}}
 	quitItem := MenuItem{Label: "quit", Action: "quit", Enabled: true, HelpText: "Quit", Keys: MenuKeyBindings{Function: "f10", Vim: "q", Emacs: "ctrl+q"}}
 
 	menu := MenuConfig{

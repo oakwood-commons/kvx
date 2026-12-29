@@ -217,6 +217,9 @@ type Model struct {
 	PendingCLIExpr             string                          // Expression to print after quitting TUI (for real terminal output)
 	PendingCLINode             interface{}                     // Pre-filtered node to print after quitting TUI when an active filter is set
 	HasPendingCLINode          bool                            // Whether PendingCLINode should be printed instead of evaluating PendingCLIExpr
+	PendingDetailNode          interface{}                     // Object to render as an x-kvx-detail card after quitting TUI
+	PendingDetailSchema        *DisplaySchema                  // Schema for rendering PendingDetailNode after quitting TUI
+	HasPendingDetailCard       bool                            // Whether PendingDetailNode should be rendered as a detail card on exit
 	AdvancedSearchActive       bool                            // Whether F3 advanced search is active
 	AdvancedSearchQuery        string                          // Current advanced search query
 	AdvancedSearchResults      []SearchResult                  // Search results with full paths
@@ -4081,6 +4084,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "esc":
 				m.setShowInfoPopup(false)
 			case "ctrl+c":
+				m.clearPendingCLIOutput()
 				return m, tea.Quit
 			}
 			return m, nil
@@ -4097,6 +4101,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.applyLayout(true) // Recalculate layout when help closes
 				return m, nil
 			case keyStr == "ctrl+c":
+				m.clearPendingCLIOutput()
 				return m, tea.Quit
 			default:
 				return m, nil
@@ -4110,6 +4115,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.FunctionPalette.Close()
 				return m, nil
 			case "ctrl+c":
+				m.clearPendingCLIOutput()
 				return m, tea.Quit
 			case "up":
 				m.FunctionPalette.MoveUp()
@@ -5141,15 +5147,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			case "f10":
 				// Clean silent quit without dumping to stdout
-				m.PendingCLIExpr = ""
-				m.PendingCLIUseProjection = false
-				m.PendingCLINode = nil
-				m.HasPendingCLINode = false
+				m.clearPendingCLIOutput()
 				return m, tea.Quit
 			case "f11", "alt+p":
 				// Print evaluated expression to stdout and exit
 				return m, menuActionPrint(m)
 			case "ctrl+c":
+				m.clearPendingCLIOutput()
 				return m, tea.Quit
 			case "enter":
 				// Enter in input mode: always run the current expression as-is (no auto-completion)
@@ -5341,6 +5345,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch keyStr {
 		case "ctrl+c":
+			m.clearPendingCLIOutput()
 			return m, tea.Quit
 		case "esc", "ctrl+g":
 			if keyStr == "ctrl+g" && m.KeyMode != KeyModeEmacs {
@@ -6648,7 +6653,7 @@ func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, sh
 				renderKey("f") + " filter",
 				renderKey("y") + " copy",
 				renderKey(":") + " expr",
-				renderKey("p") + " print",
+				renderKey("p") + " output",
 				renderKey("q") + " quit",
 			}
 		case KeyModeEmacs:
@@ -6658,7 +6663,7 @@ func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, sh
 				renderKey("C-l") + " filter",
 				renderKey("M-w") + " copy",
 				renderKey("M-x") + " expr",
-				renderKey("M-p") + " print",
+				renderKey("M-p") + " output",
 				renderKey("C-q") + " quit",
 			}
 		case KeyModeFunction:
@@ -6668,7 +6673,7 @@ func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, sh
 				renderKey("F4") + " filter",
 				renderKey("F5") + " copy",
 				renderKey("F6") + " expr",
-				renderKey("F11") + " print",
+				renderKey("F11") + " output",
 				renderKey("F10") + " quit",
 			}
 		}
@@ -7723,6 +7728,8 @@ func truncateForStatus(s string) string {
 }
 
 func menuActionQuit(m *Model) tea.Cmd {
+	// Clean silent quit: clear any pending stdout payload so q / F10 never dumps to stdout.
+	m.clearPendingCLIOutput()
 	if m.ViewMode == "status" {
 		return tea.Quit
 	}
@@ -7740,12 +7747,17 @@ func menuActionQuit(m *Model) tea.Cmd {
 		m.FormPreviewReturnState = nil
 		return tea.Quit
 	}
-	// Clean silent quit: clear any pending stdout payload so q / F10 never dumps to stdout.
+	return tea.Quit
+}
+
+func (m *Model) clearPendingCLIOutput() {
 	m.PendingCLIExpr = ""
 	m.PendingCLIUseProjection = false
 	m.PendingCLINode = nil
 	m.HasPendingCLINode = false
-	return tea.Quit
+	m.PendingDetailNode = nil
+	m.PendingDetailSchema = nil
+	m.HasPendingDetailCard = false
 }
 
 // filteredCurrentNode returns the current node filtered by the active map/array
@@ -7807,24 +7819,61 @@ func (m *Model) filteredCurrentNode() (interface{}, bool) {
 	return nil, false
 }
 
+func (m *Model) activeDetailOutputTarget() (map[string]interface{}, *DisplaySchema, bool) {
+	if m == nil || m.InputFocused || m.ShowRawView {
+		return nil, nil, false
+	}
+	if m.ViewMode == "detail" && m.DetailViewState != nil {
+		rawObj := any(m.DetailViewState.Object)
+		if m.DetailViewState.Object == nil {
+			rawObj = m.Node
+		}
+		obj, ok := coerceDetailMap(rawObj)
+		schema := m.DetailViewState.Schema
+		if schema == nil {
+			schema = m.DisplaySchema
+		}
+		if ok && schema != nil && schema.Detail != nil {
+			return obj, schema, true
+		}
+	}
+	if m.SplitFocusedRight && m.isSplitPreviewActive() && !m.AdvancedSearchActive && !m.MapFilterActive &&
+		m.DisplaySchema != nil && m.DisplaySchema.Detail != nil {
+		if item, _, _, ok := m.resolveSplitSelectedItem(); ok {
+			if obj, isObj := coerceDetailMap(item); isObj {
+				return obj, m.DisplaySchema, true
+			}
+		}
+	}
+	return nil, nil, false
+}
+
 func menuActionPrint(m *Model) tea.Cmd {
 	if m.ViewMode == "status" || m.ViewMode == "form" || m.FormPreviewReturnState != nil {
 		return nil
+	}
+	if !hasCustomCLIOutputRenderer() {
+		if detailObj, detailSchema, ok := m.activeDetailOutputTarget(); ok {
+			m.clearPendingCLIOutput()
+			m.PendingDetailNode = detailObj
+			m.PendingDetailSchema = MergeDisplaySchemaColumnHints(detailSchema, m.ColumnHints)
+			m.HasPendingDetailCard = true
+			m.PrintedInTUI = false
+			return tea.Quit
+		}
 	}
 	// When an interactive filter is active outside expression or search mode,
 	// print the filtered collection rather than only the single highlighted row.
 	if !m.InputFocused && !m.AdvancedSearchActive {
 		if filtered, ok := m.filteredCurrentNode(); ok {
+			m.clearPendingCLIOutput()
 			m.PendingCLINode = filtered
 			m.HasPendingCLINode = true
-			m.PendingCLIExpr = ""
-			m.PendingCLIUseProjection = false
 			m.PrintedInTUI = false
 			return tea.Quit
 		}
 	}
-	m.PendingCLINode = nil
-	m.HasPendingCLINode = false
+	m.clearPendingCLIOutput()
 	// Both expr and table modes use the PathInput value
 	evalExpr := strings.TrimSpace(m.PathInput.Value())
 	if evalExpr == "" {

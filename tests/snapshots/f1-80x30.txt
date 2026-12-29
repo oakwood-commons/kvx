@@ -11,7 +11,7 @@
 │v / Space [m toggle view / fold section[m              │
 │s / Tab [m toggle/focus split preview[m                │
 │? [m toggle help[m                                     │
-│p / q [m print & exit / quit[m                         │
+│p / q [m output & exit / quit[m                        │
 │                                                   │
 │Expressions[m                                        │
 │Enter [m go to key (resets context)[m                  │
@@ -27,4 +27,4 @@
 │KEY          VALUE                                                            │
 │──────────────────────────────────────────────────────────────────────────────│
 ╰[m _.active [m──────────────────────────────────────────────────────────[m map: 1/8 [m╯[m
-? help / search f filter y copy Y copy value : expr p print q quit              
+? help / search f filter y copy Y copy value : expr p output q quit             

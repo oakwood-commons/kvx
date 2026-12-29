@@ -98,7 +98,7 @@ What `tui.FormatAuto` handles automatically:
 
 ## Step 2: Interactive Explorer (`tui.Run`) and Non-TTY Safety
 
-When the user passes `-i`, hand the normalized `root` directly to `tui.Run`. By default `tui.Run`, `tui.RunLive`, and `tui.RunForm` check terminal availability and fail fast with `tui.ErrNonInteractive` instead of hanging or writing raw escape sequences to a pipe:
+When the user passes `-i`, hand the normalized `root` directly to `tui.Run` (or `tui.RunWithResult` to inspect `PrintedToStdout`). By default `tui.Run`, `tui.RunWithResult`, `tui.RunLive`, `tui.RunLiveWithResult`, and `tui.RunForm` check terminal availability and fail fast with `tui.ErrNonInteractive` instead of hanging or writing raw escape sequences to a pipe:
 
 ~~~go
 func runExplore(w io.Writer, root any, ds *tui.DisplaySchema, hints map[string]tui.ColumnHint, noColor bool) error {
@@ -129,7 +129,7 @@ func runExplore(w io.Writer, root any, ds *tui.DisplaySchema, hints map[string]t
 
 Key interactive behaviors users get out of the box (in `vim` default keymap):
 
-- **Silent quit vs print-and-exit**: `q` (`Ctrl+Q` in Emacs, `F10` in Function, or `Ctrl+C`) exits silently with zero stdout dump. `p` (`Alt+p` / `F11`) prints the current view (or actively filtered collection) to stdout and exits cleanly.
+- **Silent quit vs output-and-exit**: `q` (`Ctrl+Q` in Emacs, `F10` in Function, or `Ctrl+C`) exits silently with zero stdout dump. `p` (`Alt+p` / `F11`) writes the current view (including an unclipped `x-kvx-detail` card or actively filtered collection) to stdout and exits cleanly; use `tui.RunWithResult` or `tui.RunLiveWithResult` to check `PrintedToStdout`.
 - **Real-time substring filter (`f`)**: Filters maps, arrays (preserving original indices), and schema views by case-insensitive substring; `Esc` clears.
 - **Deep search (`/`)**: Keeps the current table visible while typing, shows each match's key/relative path in `KEY` after `Enter`, and supports `n`/`N` (Emacs `Ctrl+R`) across matches.
 - **Scrollable scalars**: Pressing `Enter` or `l` on any string opens a full-screen wrapped viewer (`j`/`k`, `Up`/`Down`, `PgUp`/`PgDn`, `Ctrl+d`/`Ctrl+u`, `g`/`G`, `Home`/`End`), and pressing `Enter` again decodes embedded JSON, YAML, TOML, NDJSON, or `Bearer` JWT strings in place.
@@ -320,7 +320,7 @@ case err != nil:
 - **Non-blocking latest-wins updates**: `LivePublisher` wraps a capacity-1 channel that evicts unread older snapshots so slow terminal frames never stall producers.
 - **Monotonic sequence guard**: `NextSeq` + `PublishSeq` prevent delayed background ticks from overwriting newer completion snapshots.
 - **Automatic teardown on early exit**: If the user quits (`q` / `Ctrl+C`) while `workFn` is still running, `RunLive` cancels `workCtx`, waits for `workFn` to exit, and returns `tui.ErrCancelled`.
-- **Interactive after completion**: When `workFn` finishes first, `RunLive` closes the publisher, drains the final snapshot, and keeps the completed view interactive until the user exits (`q` or `p`).
+- **Interactive after completion**: When `workFn` finishes first, `RunLive` (or `RunLiveWithResult`, which also reports `PrintedToStdout` even on early `p` exit alongside `tui.ErrCancelled`) closes the publisher, drains the final snapshot, and keeps the completed view interactive until the user exits (`q` or `p`).
 - **Standalone CLI counterpart**: End users exploring an evolving file on disk can use `kvx state.json -i --watch 2s`, which reuses `tui.RunLive` and `tui.LivePublisher` internally.
 
 Run the live streaming example:

@@ -654,6 +654,7 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			}
 			return true, m, nil
 		case "ctrl+c":
+			m.clearPendingCLIOutput()
 			return true, m, tea.Quit
 		default:
 			// Let all other keys (printable chars, backspace, etc.) fall
@@ -671,7 +672,7 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 	if len(items) == 0 {
 		switch action { //nolint:exhaustive // only subset applies when list is empty
 		case VimActionQuit:
-			return true, m, tea.Quit
+			return true, m, menuActionQuit(m)
 		case VimActionHelp:
 			m.HelpVisible = !m.HelpVisible
 			m.applyLayout(true)
@@ -840,7 +841,7 @@ func (m *Model) handleListViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, m, menuActionToggleSplit(m)
 
 	case VimActionQuit:
-		return true, m, tea.Quit
+		return true, m, menuActionQuit(m)
 
 	case VimActionHelp:
 		m.HelpVisible = !m.HelpVisible
@@ -934,6 +935,7 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			dv.stepTarget(1)
 			return true, m, nil
 		case "ctrl+c":
+			m.clearPendingCLIOutput()
 			return true, m, tea.Quit
 		default:
 			return false, m, nil
@@ -1055,7 +1057,7 @@ func (m *Model) handleDetailViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, m, menuActionToggleSplit(m)
 
 	case VimActionQuit:
-		return true, m, tea.Quit
+		return true, m, menuActionQuit(m)
 
 	case VimActionHelp:
 		m.HelpVisible = !m.HelpVisible

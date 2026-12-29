@@ -21,4 +21,4 @@
 ╭[m───────────────────────────────────[m Filter [m───────────────────────────────────[m╮[m
 │🔍 me                                                                         │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-? help / search f filter y copy Y copy value : expr p print q quit              
+? help / search f filter y copy Y copy value : expr p output q quit             

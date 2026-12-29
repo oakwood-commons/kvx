@@ -288,10 +288,27 @@ func StringifyPreserveNewlines(v any) string {
 // EscapeControlChars escapes C0/C1 terminal control characters and invalid
 // UTF-8 byte sequences into visible Go-style escape tokens.
 func EscapeControlChars(s string) string {
+	return escapeControlChars(s, false)
+}
+
+// EscapeControlCharsPreserveNewlineTab escapes C0/C1 terminal control characters
+// and invalid UTF-8 byte sequences while preserving legitimate newlines and tabs.
+func EscapeControlCharsPreserveNewlineTab(s string) string {
+	return escapeControlChars(s, true)
+}
+
+func isEscapedControlRune(r rune, preserveNewlineAndTab bool) bool {
+	if preserveNewlineAndTab && (r == '\n' || r == '\t') {
+		return false
+	}
+	return unicode.IsControl(r)
+}
+
+func escapeControlChars(s string, preserveNewlineAndTab bool) string {
 	needsEscape := !utf8.ValidString(s)
 	if !needsEscape {
 		for _, r := range s {
-			if unicode.IsControl(r) {
+			if isEscapedControlRune(r, preserveNewlineAndTab) {
 				needsEscape = true
 				break
 			}
@@ -310,7 +327,7 @@ func EscapeControlChars(s string) string {
 			i++
 			continue
 		}
-		if unicode.IsControl(r) {
+		if isEscapedControlRune(r, preserveNewlineAndTab) {
 			q := strconv.QuoteRune(r)
 			b.WriteString(q[1 : len(q)-1])
 			i += size
