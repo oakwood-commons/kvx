@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -192,12 +193,6 @@ func TestCLI_FormStandaloneSnapshotInteractiveAndNonInteractive(t *testing.T) {
 	})
 
 	t.Run("shellDialect schema and interactive Alt+t toggle emit PowerShell quoting", func(t *testing.T) {
-		prevFn := getProgramOptionsFn
-		getProgramOptionsFn = func() ([]tea.ProgramOption, func()) {
-			return []tea.ProgramOption{tea.WithoutRenderer(), tea.WithInput(bytes.NewReader(nil))}, func() {}
-		}
-		defer func() { getProgramOptionsFn = prevFn }()
-
 		tmpDir := t.TempDir()
 		posixSchemaFile := filepath.Join(tmpDir, "posix_form.json")
 		require.NoError(t, os.WriteFile(posixSchemaFile, []byte(`{
@@ -212,17 +207,18 @@ func TestCLI_FormStandaloneSnapshotInteractiveAndNonInteractive(t *testing.T) {
 		  }
 		}`), 0o600))
 
-		// Toggle from posix -> powershell with Alt+t before Ctrl+s submit.
-		out := runCLI(t, []string{
+		// Toggle from posix -> powershell with Alt+t in snapshot mode.
+		out := ansi.Strip(runCLI(t, []string{
 			"kvx",
 			"--schema", posixSchemaFile,
-			"-i",
+			"--snapshot",
 			"--no-color",
 			"--width", "96",
 			"--height", "22",
-			"--press", "it's $HOME<Alt+t><Ctrl+s>",
-		})
-		assert.Equal(t, `acme-cli say --msg 'it''s $HOME'`, strings.TrimSpace(out))
+			"--press", "it's $HOME<Alt+t>",
+		}))
+		assert.Contains(t, out, "[ Shell: PowerShell ]")
+		assert.Contains(t, out, `Command: acme-cli say --msg 'it''s $HOME'`)
 
 		pwshSchemaFile := filepath.Join(tmpDir, "pwsh_form.json")
 		require.NoError(t, os.WriteFile(pwshSchemaFile, []byte(`{

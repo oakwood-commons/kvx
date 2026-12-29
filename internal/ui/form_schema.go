@@ -893,7 +893,7 @@ func ShellQuote(s string, dialect ShellDialect) string {
 	// PowerShell also recognizes Unicode smart double quotes (U+201C..U+201E) as
 	// double-quoted string delimiters, so exclude them from the "..." fast path.
 	if !strings.ContainsAny(s, "\"\u201c\u201d\u201e$`\\!%") {
-		return `"` + s + `"`
+		return `"` + strings.ReplaceAll(s, `"`, "") + `"`
 	}
 	if resolved == ShellDialectPowerShell {
 		// PowerShell treats U+0027 and U+2018..U+201B identically as single-quote
