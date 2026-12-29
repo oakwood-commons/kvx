@@ -321,8 +321,10 @@ func buildDetailSections(obj map[string]any, schema *DisplaySchema, contentWidth
 		}
 	}
 	if len(schema.Detail.HiddenFields) > 0 {
-		mergedHints := make(map[string]formatter.ColumnHint, len(cfg.ColumnHints)+len(schema.Detail.HiddenFields))
-		maps.Copy(mergedHints, cfg.ColumnHints)
+		mergedHints := maps.Clone(cfg.ColumnHints)
+		if mergedHints == nil {
+			mergedHints = make(map[string]formatter.ColumnHint)
+		}
 		for _, h := range schema.Detail.HiddenFields {
 			hint := mergedHints[h]
 			hint.Hidden = true
