@@ -468,6 +468,7 @@ func (m *Model) handleDiffViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			}
 			return true, m, nil
 		case "ctrl+c":
+			m.clearPendingCLIOutput()
 			return true, m, tea.Quit
 		default:
 			return false, m, nil
@@ -489,7 +490,7 @@ func (m *Model) handleDiffViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 
 	switch action { //nolint:exhaustive // unhandled actions fall through to esc/scroll checks
 	case VimActionQuit:
-		return true, m, tea.Quit
+		return true, m, menuActionQuit(m)
 	case VimActionHelp:
 		m.HelpVisible = !m.HelpVisible
 		m.applyLayout(true)

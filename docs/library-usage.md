@@ -64,8 +64,14 @@ if err != nil {
 cfg := tui.DefaultConfig()
 cfg.AppName = "my-cli"
 
-if err := tui.Run(root, cfg); err != nil {
+// Use RunWithResult (or RunWithResultContext) when the caller prints a post-TUI
+// hint or summary and wants to suppress it if the user exited via 'p' / Alt+p / F11.
+res, err := tui.RunWithResult(root, cfg)
+if err != nil {
 	log.Fatal(err)
+}
+if !res.PrintedToStdout {
+	fmt.Fprintln(os.Stderr, "Tip: press p inside the explorer to write the current view to stdout.")
 }
 ```
 
@@ -408,11 +414,11 @@ fmt.Print(tui.RenderEmptyState(
 ))
 ```
 
-`tui.Run`, `tui.RunLive`, and `tui.RunForm` also enforce a non-interactive terminal guard by default, failing fast with `tui.ErrNonInteractive` when no interactive terminal is available (while still supporting piped `os.Stdin` when `os.Stdout` and a controlling TTY are available). Set `cfg.NoTTYGuard = true` or pass any non-nil `tea.ProgramOption` (including non-I/O options like `tea.WithContext`, since Bubble Tea options are opaque, as well as `tea.WithoutRenderer()` or `tui.WithIO(...)`) to bypass the guard explicitly.
+`tui.Run`, `tui.RunWithResult`, `tui.RunWithResultContext`, `tui.RunLive`, `tui.RunLiveWithResult`, and `tui.RunForm` also enforce a non-interactive terminal guard by default, failing fast with `tui.ErrNonInteractive` when no interactive terminal is available (while still supporting piped `os.Stdin` when `os.Stdout` and a controlling TTY are available). Set `cfg.NoTTYGuard = true` or pass any non-nil `tea.ProgramOption` (including non-I/O options like `tea.WithContext`, since Bubble Tea options are opaque, as well as `tea.WithoutRenderer()` or `tui.WithIO(...)`) to bypass the guard explicitly.
 
-### Live Streaming Snapshots (`LivePublisher`, `RunLive`, `Config.Updates`) & Phased DAGs (`x-kvx-graph`)
+### Live Streaming Snapshots (`LivePublisher`, `RunLive`, `RunLiveWithResult`, `Config.Updates`) & Phased DAGs (`x-kvx-graph`)
 
-Use `tui.RunLive` with `tui.LivePublisher` to stream updated root payloads (maps, slices, or typed Go structs) while keeping background execution tied to the TUI lifecycle. `LivePublisher` wraps a capacity-1 latest-wins channel so slow terminal frames never block producers, enforces monotonic sequence ordering via `NextSeq` / `PublishSeq` so delayed ticker snapshots cannot overwrite newer completion state, and closes idempotently. When the user exits early (`q` / `Ctrl+C`), `RunLive` cancels `workFn`'s context, waits for clean goroutine teardown, and returns `tui.ErrCancelled`:
+Use `tui.RunLive` or `tui.RunLiveWithResult` with `tui.LivePublisher` to stream updated root payloads (maps, slices, or typed Go structs) while keeping background execution tied to the TUI lifecycle. `LivePublisher` wraps a capacity-1 latest-wins channel so slow terminal frames never block producers, enforces monotonic sequence ordering via `NextSeq` / `PublishSeq` so delayed ticker snapshots cannot overwrite newer completion state, and closes idempotently. When the user exits early (`q`, `p`, or `Ctrl+C`), `RunLive` and `RunLiveWithResult` cancel `workFn`'s context, wait for clean goroutine teardown, and return `tui.ErrCancelled`; `RunLiveWithResult` returns `(tui.RunResult, error)` and preserves `RunResult.PrintedToStdout` across `ErrCancelled` early exits when the user exited via `p` / `Alt+p` / `F11`:
 
 ```go
 cfg := tui.DefaultConfig()
@@ -509,7 +515,8 @@ _ = tui.Run(root, cfg)
 | Symbol | Description |
 |--------|-------------|
 | `tui.Run(root, cfg, opts...)` | Launch the interactive Bubble Tea v2 TUI (returns `ErrNonInteractive` without a TTY unless `cfg.NoTTYGuard` or custom `tea.ProgramOption`s are passed; supports live root streaming via `cfg.Updates`) |
-| `tui.RunLive(ctx, root, cfg, workFn, teaOpts...)` | Launch the interactive TUI alongside managed background work wired via `*LivePublisher`, cancelling `workFn` on early exit (`ErrCancelled`) and waiting for clean goroutine teardown (enforces the same TTY guard as `tui.Run`) |
+| `tui.RunWithResult(root, cfg, opts...)` / `RunWithResultContext(ctx, root, cfg, opts...)` | Launch the interactive TUI and return `RunResult` (`PrintedToStdout bool`) indicating whether output was written to `stdout` via the `p` / `Alt+p` / `F11` output action |
+| `tui.RunLive(ctx, root, cfg, workFn, teaOpts...)` / `RunLiveWithResult(ctx, root, cfg, workFn, teaOpts...)` | Launch the interactive TUI alongside managed background work wired via `*LivePublisher`, cancelling `workFn` on early exit (`ErrCancelled`) and waiting for clean goroutine teardown (`RunLiveWithResult` returns `RunResult` with `PrintedToStdout` preserved across `ErrCancelled` early exits; enforces the same TTY guard as `tui.Run`) |
 | `tui.NewLivePublisher()` | Thread-safe capacity-1 latest-wins publisher (`Publish`, `NextSeq`, `PublishSeq`, `Channel`, idempotent `Close`) with monotonic sequence guarding for `cfg.Updates` |
 | `tui.RunForm(initialValues, schemaJSON, cfg, opts...)` | Launch an interactive `x-kvx-form` and return `*FormResult` (`Submitted`, `Target`, `Values`, `Command`) after alt-screen exit (enforces the same TTY guard as `tui.Run`) |
 | `tui.StatusGlyph(kind, noColor)` | Standardized single-cell-width Unicode status glyphs (`StatusOK`, `StatusFail`, `StatusWarn`, `StatusSkip`, `StatusInfo`) with pure-ASCII `NoColor` fallbacks (`[ok]`, `[fail]`, `[warn]`, `[skip]`, `[info]`) |

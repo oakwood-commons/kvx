@@ -113,7 +113,7 @@ func (m FooterModel) View() string {
 				fkeyStyle.Render("f"), "filter",
 				fkeyStyle.Render("y"), "copy",
 				fkeyStyle.Render(":"), "expr",
-				fkeyStyle.Render("p"), "print",
+				fkeyStyle.Render("p"), "output",
 				fkeyStyle.Render("q"), "quit",
 			}
 		case KeyModeEmacs:
@@ -123,7 +123,7 @@ func (m FooterModel) View() string {
 				fkeyStyle.Render("C-l"), "filter",
 				fkeyStyle.Render("M-w"), "copy",
 				fkeyStyle.Render("M-x"), "expr",
-				fkeyStyle.Render("M-p"), "print",
+				fkeyStyle.Render("M-p"), "output",
 				fkeyStyle.Render("C-q"), "quit",
 			}
 		case KeyModeFunction:
@@ -133,7 +133,7 @@ func (m FooterModel) View() string {
 				fkeyStyle.Render("F4"), "filter",
 				fkeyStyle.Render("F5"), "copy",
 				fkeyStyle.Render("F6"), "expr",
-				fkeyStyle.Render("F11"), "print",
+				fkeyStyle.Render("F11"), "output",
 				fkeyStyle.Render("F10"), "quit",
 			}
 		}

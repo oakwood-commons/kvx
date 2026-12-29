@@ -311,14 +311,6 @@ func coerceDetailMap(node any) (map[string]any, bool) {
 }
 
 func buildDetailSections(obj map[string]any, schema *DisplaySchema, contentWidth int, cfg DetailRenderConfig) (string, []renderedSection) {
-	var titleText string
-	if schema.Detail.TitleField != "" {
-		titleText = formatter.Stringify(obj[schema.Detail.TitleField])
-		if cfg.EscapeControls {
-			titleText = escapeDiffControlChars(titleText)
-		}
-	}
-
 	hiddenSet := make(map[string]bool, len(schema.Detail.HiddenFields))
 	for _, h := range schema.Detail.HiddenFields {
 		hiddenSet[h] = true
@@ -328,7 +320,25 @@ func buildDetailSections(obj map[string]any, schema *DisplaySchema, contentWidth
 			hiddenSet[name] = true
 		}
 	}
+	if len(schema.Detail.HiddenFields) > 0 {
+		mergedHints := make(map[string]formatter.ColumnHint, len(cfg.ColumnHints)+len(schema.Detail.HiddenFields))
+		maps.Copy(mergedHints, cfg.ColumnHints)
+		for _, h := range schema.Detail.HiddenFields {
+			hint := mergedHints[h]
+			hint.Hidden = true
+			mergedHints[h] = hint
+		}
+		cfg.ColumnHints = mergedHints
+	}
+
+	var titleText string
 	if schema.Detail.TitleField != "" {
+		if !hiddenSet[schema.Detail.TitleField] {
+			titleText = formatter.Stringify(obj[schema.Detail.TitleField])
+			if cfg.EscapeControls {
+				titleText = escapeDiffControlChars(titleText)
+			}
+		}
 		hiddenSet[schema.Detail.TitleField] = true
 	}
 
@@ -406,22 +416,23 @@ func RenderDetailCard(node any, schema *DisplaySchema, opts StaticCardOptions) s
 	}
 
 	cfg := DetailRenderConfig{
-		Theme:       th,
-		NoColor:     opts.NoColor,
-		ColumnHints: mergedHints,
+		Theme:          th,
+		NoColor:        opts.NoColor,
+		ColumnHints:    mergedHints,
+		EscapeControls: true,
 	}
 
 	titleText, sections := buildDetailSections(obj, schema, contentWidth, cfg)
+	if titleText == "" && len(sections) == 0 && strings.TrimSpace(opts.FooterHint) == "" {
+		return ""
+	}
 
 	headerTitle := titleText
 	if headerTitle == "" && schema.CollectionTitle != "" {
-		headerTitle = schema.CollectionTitle
+		headerTitle = escapeDiffControlChars(schema.CollectionTitle)
 	}
 	if headerTitle != "" && schema.Icon != "" {
-		headerTitle = schema.Icon + " " + headerTitle
-	}
-	if headerTitle == "" && len(sections) == 0 && strings.TrimSpace(opts.FooterHint) == "" {
-		return ""
+		headerTitle = escapeDiffControlChars(schema.Icon) + " " + headerTitle
 	}
 
 	if opts.Bordered {
@@ -921,7 +932,7 @@ func renderParagraphSectionWith(obj map[string]interface{}, fields []string, wid
 				break
 			}
 			if cfg.EscapeControls {
-				paragraph = escapeDiffControlChars(paragraph)
+				paragraph = formatter.EscapeControlCharsPreserveNewlineTab(paragraph)
 			}
 			if cfg.MaxTextLines > 0 {
 				budget := cfg.MaxTextLines - len(lines)
@@ -1526,7 +1537,7 @@ func renderCodeSectionWith(obj map[string]interface{}, fields []string, width in
 				continue
 			}
 			if cfg.EscapeControls {
-				rawLine = escapeDiffControlChars(rawLine)
+				rawLine = formatter.EscapeControlCharsPreserveNewlineTab(rawLine)
 			}
 			wrapped := wrapCodeLine(rawLine, codeWidth)
 			if cfg.MaxTextLines > 0 {
@@ -2086,7 +2097,7 @@ func renderMultilineScalarLines(rawStr string, width int, styles formatter.Rende
 			break
 		}
 		if cfg.EscapeControls {
-			rawLine = escapeDiffControlChars(rawLine)
+			rawLine = formatter.EscapeControlCharsPreserveNewlineTab(rawLine)
 		}
 		var wrapped []string
 		var remLines int
@@ -2197,7 +2208,7 @@ func renderTableSectionLinesWith(obj map[string]interface{}, fields []string, wi
 					})
 				}
 			}
-			if pf.tblExtra > 0 {
+			if len(tbl) > 0 && pf.tblExtra > 0 {
 				lines = append(lines, renderDetailTruncatedNotice(pf.tblExtra, "items", cfg))
 			}
 			continue
@@ -2958,6 +2969,19 @@ func renderInlineColumnarTable(cols []string, rows []map[string]interface{}, wid
 func renderInlineColumnarTableWith(cols []string, rows []map[string]interface{}, width int, cfg DetailRenderConfig) []string {
 	if len(cols) == 0 || len(rows) == 0 {
 		return nil
+	}
+	if len(cfg.ColumnHints) > 0 {
+		visibleCols := make([]string, 0, len(cols))
+		for _, c := range cols {
+			if cfg.ColumnHints[c].Hidden {
+				continue
+			}
+			visibleCols = append(visibleCols, c)
+		}
+		if len(visibleCols) == 0 {
+			return nil
+		}
+		cols = visibleCols
 	}
 	headerStyle := lipgloss.NewStyle().Bold(true)
 	if cfg.Theme.HeaderFG != nil {

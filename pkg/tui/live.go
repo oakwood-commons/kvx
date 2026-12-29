@@ -180,14 +180,34 @@ func RunLive(
 	workFn func(ctx context.Context, pub *LivePublisher) error,
 	teaOpts ...tea.ProgramOption,
 ) error {
+	_, err := RunLiveWithResult(ctx, root, cfg, workFn, teaOpts...)
+	return err
+}
+
+// RunLiveWithResult launches the interactive TUI with root and cfg while running
+// workFn concurrently in a managed goroutine wired to cfg.Updates via a
+// LivePublisher, returning RunResult alongside any error to report whether output
+// was written to os.Stdout via the output action.
+//
+// RunLiveWithResult enforces the same lifecycle and cancellation guarantees as
+// RunLive, preserving RunResult across early-exit ErrCancelled returns (for
+// example PrintedToStdout: true when the user exits via p / Alt+p / F11 while
+// workFn is still running).
+func RunLiveWithResult(
+	ctx context.Context,
+	root any,
+	cfg Config,
+	workFn func(ctx context.Context, pub *LivePublisher) error,
+	teaOpts ...tea.ProgramOption,
+) (RunResult, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if workFn == nil {
-		return fmt.Errorf("tui.RunLive: workFn is required")
+		return RunResult{}, fmt.Errorf("tui.RunLive: workFn is required")
 	}
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("%w: %w", ErrCancelled, err)
+		return RunResult{}, fmt.Errorf("%w: %w", ErrCancelled, err)
 	}
 
 	pub := NewLivePublisher()
@@ -216,7 +236,7 @@ func RunLive(
 		workErr = workFn(workCtx, pub)
 	}()
 
-	runErr := runWithContext(tuiCtx, root, cfg, teaOpts...)
+	res, runErr := RunWithResultContext(tuiCtx, root, cfg, teaOpts...)
 
 	exitedEarly := false
 	select {
@@ -234,20 +254,20 @@ func RunLive(
 	if runErr != nil {
 		if errors.Is(runErr, tea.ErrInterrupted) {
 			if ctx.Err() != nil {
-				return fmt.Errorf("%w: %w", ErrCancelled, ctx.Err())
+				return res, fmt.Errorf("%w: %w", ErrCancelled, ctx.Err())
 			}
 			if exitedEarly {
-				return fmt.Errorf("%w: %w", ErrCancelled, runErr)
+				return res, fmt.Errorf("%w: %w", ErrCancelled, runErr)
 			}
-			return workErr
+			return res, workErr
 		}
-		return runErr
+		return res, runErr
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("%w: %w", ErrCancelled, ctx.Err())
+		return res, fmt.Errorf("%w: %w", ErrCancelled, ctx.Err())
 	}
 	if exitedEarly {
-		return ErrCancelled
+		return res, ErrCancelled
 	}
-	return workErr
+	return res, workErr
 }

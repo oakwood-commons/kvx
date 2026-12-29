@@ -18,7 +18,7 @@ Interactive terminal UI, schema-driven explorer, and [CEL](https://cel.dev/) que
 
 ## Highlights
 
-- **Interactive TUI (`-i` & `--watch`)**: Navigate deeply nested trees (`j`/`k`/`l`/`h`), stream live file updates with `--watch <duration>`, browse side-by-side Master-Detail Split Previews (`s` / `Alt+s` / `F7` + `Tab` pane focus), filter maps/arrays by substring (`f`), run deep recursive searches (`/` with `n`/`N`), scroll full-screen scalars (`Enter`), copy highlighted CEL paths immediately with `y` (`Alt+w` / `F5`) or values with `Y` (`Alt+W`), toggle help (`?`), and choose silent quit (`q`) vs print-current-view-and-exit (`p`).
+- **Interactive TUI (`-i` & `--watch`)**: Navigate deeply nested trees (`j`/`k`/`l`/`h`), stream live file updates with `--watch <duration>`, browse side-by-side Master-Detail Split Previews (`s` / `Alt+s` / `F7` + `Tab` pane focus), filter maps/arrays by substring (`f`), run deep recursive searches (`/` with `n`/`N`), scroll full-screen scalars (`Enter`), copy highlighted CEL paths immediately with `y` (`Alt+w` / `F5`) or values with `Y` (`Alt+W`), toggle help (`?`), and choose silent quit (`q`) vs output-current-view-and-exit (`p`).
 - **Schema-Driven Views (`--schema`)**: Render arrays and objects as scrollable Card Lists (`x-kvx-list`), drillable Sectioned Detail views (`x-kvx-detail` with breadcrumbs, `y`/`Y` copy, `layout: "schema"` property trees, newline-preserving paragraphs, typed-slice pill badges, and automatic side-by-side split preview on wide `>= 110`-column terminals), Phased DAG Graph views (`x-kvx-graph` with topological Kahn stages, `[<- dep]` chips, `Enter` detail drill-in, and live `LivePublisher`/`RunLive` streaming), Phased Execution Plans (`x-kvx-plan`), Async Waiting Screens (`x-kvx-status` with hotkeys and masked inline input), or Interactive Forms & Command Builders (`x-kvx-form` with multi-select checkbox pickers, live POSIX shell-quoted command preview, masked secrets, and `tui.RunForm`), and press `v` (`Alt+v` / `F2`) on schema views to toggle the raw table.
 - **JWT & Nested String Decoding**: Auto-detect 6 input formats including `Bearer` JWT tokens, press `Enter` on any serialized JSON/YAML/TOML/NDJSON/JWT string leaf to expand it in place, or pass `--auto-decode lazy|eager` on the CLI.
 - **Structural Diff (`kvx diff` & `pkg/diff`)**: Compare across formats (`kvx diff a.yaml b.json`), match object arrays by identity (`--array-key name`), diff inside decoded JWT/JSON leaves (`--auto-decode eager`), gate CI pipelines with `--exit-code`, or explore side-by-side `Before | After` panes interactively (`-i`).
@@ -160,7 +160,7 @@ Select your preferred keymap with `--keymap vim|emacs|function` (or `ui.features
 | Substring filter (map, array, schema) | `f` | `Ctrl+L` | `F4` |
 | Copy path / Copy value | `y` / `Y` | `Alt+w` / `Alt+W` | `F5` / *(unbound)* |
 | CEL Expression / Function Palette | `:` / `Ctrl+Space` | `Alt+x` / `Ctrl+Space` | `F6` / `Ctrl+Space` |
-| Print current view to stdout & exit | `p` | `Alt+p` | `F11` |
+| Output current view to stdout & exit | `p` | `Alt+p` | `F11` |
 | Help / Close context / Silent quit | `?` / `Esc` / `q` | `F1` / `Esc`, `Ctrl+G` / `Ctrl+Q` | `F1` / `Esc` / `F10` |
 
 ## Go Library Quickstart (`pkg/core` + `pkg/tui`)

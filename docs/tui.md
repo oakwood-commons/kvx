@@ -46,7 +46,7 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 | Toggle CEL Expression mode | `:` | `Alt+x` | `F6` |
 | Toggle CEL Function Palette | `Ctrl+Space` *(in expr mode)* | `Ctrl+Space` *(in expr mode)* | `Ctrl+Space` *(in expr mode)* |
 | Close input / popup / search | `Esc` | `Esc`, `Ctrl+G` | `Esc` |
-| Print current view to stdout & exit | `p` | `Alt+p` | `F11` |
+| Output current view to stdout & exit | `p` | `Alt+p` | `F11` |
 | Quit silently (no stdout dump) | `q`, `Ctrl+C` | `Ctrl+Q`, `Ctrl+C` | `F10`, `Ctrl+C` |
 
 ## Modes & Workflows
@@ -59,9 +59,9 @@ Select a mode via `--keymap vim|emacs|function` or `KVX_KEY_MODE` (defaults to `
 - Keeps the current table visible while you type, then searches nested keys and values recursively from the current node when you press `Enter`.
 - Results display each match's key/relative path in `KEY`. Use `Up` / `Down` or `n` / `N` (`Ctrl+R` in Emacs) to move through matches; `Right` drills into a result while preserving search context so `n` / `N` jump directly between matches; `Enter` jumps into the matched node and closes search; `Left` backs up to the search results; `Esc` (`Ctrl+G` in Emacs) restores the prior node.
 
-### Quit (`q`) vs Print-and-Exit (`p`)
+### Quit (`q`) vs Output-and-Exit (`p`)
 - `q` (`Ctrl+Q` in Emacs, `F10` in Function, or `Ctrl+C`) exits silently with zero stdout output.
-- `p` (`Alt+p` in Emacs, `F11` in Function) prints the current view (including the actively filtered map or array collection when a filter is active outside search/expression mode) to stdout and exits cleanly.
+- `p` (`Alt+p` in Emacs, `F11` in Function) writes the current view (including an unclipped `x-kvx-detail` card when viewing a schema detail card or focused detail split pane, or the actively filtered map or array collection when a filter is active outside search/expression mode) to stdout and exits cleanly.
 
 ### CEL Expression Mode (`:`) & Function Palette (`Ctrl+Space`)
 - Prefills the current `_`-rooted path (`dotted.path` shorthand also works interactively).

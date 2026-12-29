@@ -493,6 +493,7 @@ func (m *Model) handlePlanViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			}
 			return true, m, nil
 		case "ctrl+c":
+			m.clearPendingCLIOutput()
 			return true, m, tea.Quit
 		default:
 			return false, m, nil
@@ -688,7 +689,7 @@ func (m *Model) handlePlanViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 		return true, m, menuActionToggleSplit(m)
 
 	case VimActionQuit:
-		return true, m, tea.Quit
+		return true, m, menuActionQuit(m)
 
 	case VimActionHelp:
 		m.HelpVisible = !m.HelpVisible

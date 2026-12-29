@@ -1,11 +1,15 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/oakwood-commons/kvx/internal/formatter"
 	"github.com/stretchr/testify/assert"
@@ -1522,5 +1526,721 @@ func TestRenderTableSection_SingleFieldMatchingTitleScalarAndMultiline(t *testin
 		require.Len(t, dvColored.Sections, 1)
 		assert.Equal(t, "first line", stripANSI(dvColored.Sections[0].Lines[0]))
 		assert.Equal(t, "fourth line", stripANSI(dvColored.Sections[0].Lines[3]))
+	})
+}
+
+func captureStdoutForTest(t *testing.T, fn func()) string {
+	t.Helper()
+	orig := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = w
+	t.Cleanup(func() {
+		os.Stdout = orig
+		_ = r.Close()
+	})
+
+	outCh := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(r)
+		outCh <- string(b)
+	}()
+
+	fn()
+
+	_ = w.Close()
+	os.Stdout = orig
+	return <-outCh
+}
+
+type failingTestWriter struct {
+	bytesWritten int
+	err          error
+}
+
+func (f *failingTestWriter) Write(p []byte) (int, error) {
+	n := f.bytesWritten
+	if n > len(p) {
+		n = len(p)
+	}
+	return n, f.err
+}
+
+func TestDetailViewOutputAction_HonorsSchemaAndModes(t *testing.T) {
+	var codeLines []string
+	for i := 1; i <= 55; i++ {
+		codeLines = append(codeLines, fmt.Sprintf("step_%02d: echo line-%02d", i, i))
+	}
+	longCode := strings.Join(codeLines, "\n")
+	longParagraph := "First paragraph line.\nSecond paragraph line.\n\nThird paragraph after blank line."
+
+	items := []any{
+		map[string]any{
+			"name":        "first-item",
+			"description": "First short description",
+			"tags":        []any{"alpha"},
+			"content":     "line-a\nline-b",
+		},
+		map[string]any{
+			"name":        "second-item",
+			"description": longParagraph,
+			"tags":        []any{"beta", "gamma"},
+			"content":     longCode,
+		},
+	}
+
+	schema := &DisplaySchema{
+		Version: "v1",
+		List: &ListDisplayConfig{
+			TitleField:    "name",
+			SubtitleField: "description",
+		},
+		Detail: &DetailDisplayConfig{
+			TitleField: "name",
+			Sections: []DetailSection{
+				{Title: "Description", Fields: []string{"description"}, Layout: DisplayLayoutParagraph},
+				{Title: "Tags", Fields: []string{"tags"}, Layout: DisplayLayoutTags},
+				{Title: "Solution", Fields: []string{"content"}, Layout: DisplayLayoutCode},
+			},
+		},
+	}
+
+	t.Run("p, Alt+p, and F11 in full-screen detail emit unclipped detail card without escaping newlines", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			keyMode KeyMode
+			msg     tea.KeyPressMsg
+		}{
+			{name: "vim p", keyMode: KeyModeVim, msg: tea.KeyPressMsg{Code: 'p', Text: "p"}},
+			{name: "emacs alt+p", keyMode: KeyModeEmacs, msg: tea.KeyPressMsg{Code: 'p', Mod: tea.ModAlt}},
+			{name: "function f11", keyMode: KeyModeFunction, msg: tea.KeyPressMsg{Code: tea.KeyF11}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				obj := items[1].(map[string]any)
+				m := InitialModel(obj)
+				m.Root = obj
+				m.Node = obj
+				m.NoColor = true
+				m.KeyMode = tc.keyMode
+				m.WinWidth = 90
+				m.WinHeight = 14 // smaller than the 55-line code block to verify unclipped output
+				m.DisplaySchema = schema
+				m.ViewMode = "detail"
+				m.updateViewMode(obj)
+				m.applyLayout(true)
+				require.Equal(t, "detail", m.ViewMode)
+				require.NotNil(t, m.DetailViewState)
+
+				next, cmd := m.Update(tc.msg)
+				require.NotNil(t, cmd)
+				_ = cmd()
+				fm := next.(*Model)
+				assert.True(t, fm.HasPendingDetailCard)
+				assert.Empty(t, fm.PendingCLIExpr)
+				assert.False(t, fm.HasPendingCLINode)
+
+				var (
+					printed  bool
+					printErr error
+				)
+				out := captureStdoutForTest(t, func() {
+					printed, printErr = printPendingCLIExpr(fm)
+				})
+				require.NoError(t, printErr)
+				assert.True(t, printed)
+				assert.Contains(t, out, "second-item")
+				assert.Contains(t, out, "First paragraph line.\nSecond paragraph line.")
+				assert.Contains(t, out, "step_01: echo line-01")
+				assert.Contains(t, out, "step_55: echo line-55")
+				assert.NotContains(t, out, `\n`)
+				assert.NotContains(t, out, "KEY")
+			})
+		}
+	})
+
+	t.Run("Enter then p in list+detail selects item across narrow detail and wide split preview", func(t *testing.T) {
+		for _, width := range []int{80, 120} {
+			t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+				m := InitialModel(items)
+				m.Root = items
+				m.Node = items
+				m.NoColor = true
+				m.KeyMode = KeyModeVim
+				m.WinWidth = width
+				m.WinHeight = 24
+				m.DisplaySchema = schema
+				m.syncSplitWidthState(width)
+				m.updateViewMode(items)
+				m.applyLayout(true)
+				require.Equal(t, "list", m.ViewMode)
+
+				ApplyStartupKeys(&m, []string{"j", "<Enter>", "p"})
+				assert.True(t, m.HasPendingDetailCard, "width %d should queue detail card", width)
+
+				var (
+					printed  bool
+					printErr error
+				)
+				out := captureStdoutForTest(t, func() {
+					printed, printErr = printPendingCLIExpr(&m)
+				})
+				require.NoError(t, printErr)
+				assert.True(t, printed)
+				assert.Contains(t, out, "second-item")
+				assert.Contains(t, out, "step_55: echo line-55")
+				assert.NotContains(t, out, "first-item")
+			})
+		}
+	})
+
+	t.Run("raw view toggle v inside detail emits raw table instead of detail card", func(t *testing.T) {
+		obj := items[1].(map[string]any)
+		m := InitialModel(obj)
+		m.Root = obj
+		m.Node = obj
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 80
+		m.WinHeight = 24
+		m.DisplaySchema = schema
+		m.ViewMode = "detail"
+		m.updateViewMode(obj)
+		m.applyLayout(true)
+
+		next, _ := m.Update(tea.KeyPressMsg{Code: 'v', Text: "v"})
+		rawModel := next.(*Model)
+		require.True(t, rawModel.ShowRawView)
+		require.Equal(t, "", rawModel.ViewMode)
+
+		next, cmd := rawModel.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		require.NotNil(t, cmd)
+		_ = cmd()
+		fm := next.(*Model)
+		assert.False(t, fm.HasPendingDetailCard)
+		assert.NotEmpty(t, fm.PendingCLIExpr)
+
+		var (
+			printed  bool
+			printErr error
+		)
+		out := captureStdoutForTest(t, func() {
+			printed, printErr = printPendingCLIExpr(fm)
+		})
+		require.NoError(t, printErr)
+		assert.True(t, printed)
+		assert.Contains(t, out, "KEY")
+		assert.Contains(t, out, "VALUE")
+	})
+
+	t.Run("expression input mode bypasses detail card on F11", func(t *testing.T) {
+		obj := items[1].(map[string]any)
+		m := InitialModel(obj)
+		m.Root = obj
+		m.Node = obj
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 80
+		m.WinHeight = 24
+		m.DisplaySchema = schema
+		m.ViewMode = "detail"
+		m.updateViewMode(obj)
+		m.applyLayout(true)
+		m.InputFocused = true
+		m.PathInput.SetValue("_.name")
+
+		next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyF11})
+		require.NotNil(t, cmd)
+		_ = cmd()
+		fm := next.(*Model)
+		assert.False(t, fm.HasPendingDetailCard)
+		assert.Equal(t, "_.name", fm.PendingCLIExpr)
+
+		var (
+			printed  bool
+			printErr error
+		)
+		out := captureStdoutForTest(t, func() {
+			printed, printErr = printPendingCLIExpr(fm)
+		})
+		require.NoError(t, printErr)
+		assert.True(t, printed)
+		assert.Equal(t, "second-item\n", out)
+	})
+
+	t.Run("custom SetCLIOutputRenderer overrides detail card and nil restores it", func(t *testing.T) {
+		t.Cleanup(func() { SetCLIOutputRenderer(nil) })
+
+		SetCLIOutputRenderer(func(node interface{}, _ bool) string {
+			return "CUSTOM-OUT\n"
+		})
+
+		obj := items[0].(map[string]any)
+		m := InitialModel(obj)
+		m.Root = obj
+		m.Node = obj
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 80
+		m.WinHeight = 24
+		m.DisplaySchema = schema
+		m.ViewMode = "detail"
+		m.updateViewMode(obj)
+		m.applyLayout(true)
+
+		next, cmd := m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		require.NotNil(t, cmd)
+		_ = cmd()
+		fm := next.(*Model)
+		assert.False(t, fm.HasPendingDetailCard)
+
+		var (
+			printed  bool
+			printErr error
+		)
+		out := captureStdoutForTest(t, func() {
+			printed, printErr = printPendingCLIExpr(fm)
+		})
+		require.NoError(t, printErr)
+		assert.True(t, printed)
+		assert.Equal(t, "CUSTOM-OUT\n", out)
+
+		SetCLIOutputRenderer(nil)
+		m2 := InitialModel(obj)
+		m2.Root = obj
+		m2.Node = obj
+		m2.NoColor = true
+		m2.KeyMode = KeyModeVim
+		m2.WinWidth = 80
+		m2.WinHeight = 24
+		m2.DisplaySchema = schema
+		m2.ViewMode = "detail"
+		m2.updateViewMode(obj)
+		m2.applyLayout(true)
+
+		next2, cmd2 := m2.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		require.NotNil(t, cmd2)
+		_ = cmd2()
+		fm2 := next2.(*Model)
+		assert.True(t, fm2.HasPendingDetailCard)
+	})
+
+	t.Run("silent quit q and F10 clear pending detail output and write nothing", func(t *testing.T) {
+		for _, msg := range []tea.KeyPressMsg{
+			{Code: 'q', Text: "q"},
+			{Code: tea.KeyF10},
+		} {
+			obj := items[0].(map[string]any)
+			m := InitialModel(obj)
+			m.Root = obj
+			m.Node = obj
+			m.NoColor = true
+			m.KeyMode = KeyModeVim
+			m.WinWidth = 80
+			m.WinHeight = 24
+			m.DisplaySchema = schema
+			m.ViewMode = "detail"
+			m.updateViewMode(obj)
+			m.applyLayout(true)
+			m.PendingDetailNode = obj
+			m.PendingDetailSchema = schema
+			m.HasPendingDetailCard = true
+
+			next, cmd := m.Update(msg)
+			require.NotNil(t, cmd)
+			_ = cmd()
+			fm := next.(*Model)
+			assert.False(t, fm.HasPendingDetailCard)
+			assert.Nil(t, fm.PendingDetailNode)
+			assert.Nil(t, fm.PendingDetailSchema)
+
+			var (
+				printed  bool
+				printErr error
+			)
+			out := captureStdoutForTest(t, func() {
+				printed, printErr = printPendingCLIExpr(fm)
+			})
+			require.NoError(t, printErr)
+			assert.False(t, printed)
+			assert.Empty(t, out)
+		}
+	})
+
+	t.Run("hiddenFields and hidden ColumnHints omit secret fields and all-hidden returns false", func(t *testing.T) {
+		obj := map[string]any{
+			"name":   "hidden-demo",
+			"secret": "top-secret-token",
+			"note":   "visible-note",
+			"credentials": []map[string]any{
+				{"label": "primary", "token": "top-secret-token"},
+			},
+			"secretList": []map[string]any{
+				{"token": "top-secret-token"},
+			},
+		}
+		partialSchema := &DisplaySchema{
+			Version: "v1",
+			Detail: &DetailDisplayConfig{
+				TitleField:   "name",
+				HiddenFields: []string{"secret"},
+				Sections: []DetailSection{
+					{Title: "Details", Fields: []string{"secret", "note", "credentials", "secretList"}, Layout: DisplayLayoutTable},
+				},
+			},
+			ColumnHints: map[string]formatter.ColumnHint{
+				"note":  {Hidden: false},
+				"token": {Hidden: true},
+			},
+		}
+
+		m := InitialModel(obj)
+		m.Root = obj
+		m.Node = obj
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 80
+		m.WinHeight = 24
+		m.DisplaySchema = partialSchema
+		m.ColumnHints = map[string]formatter.ColumnHint{
+			"token": {Hidden: true},
+		}
+		m.ViewMode = "detail"
+		m.updateViewMode(obj)
+		m.applyLayout(true)
+
+		next, cmd := m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		require.NotNil(t, cmd)
+		_ = cmd()
+		fm := next.(*Model)
+		assert.True(t, fm.HasPendingDetailCard)
+
+		var (
+			printed  bool
+			printErr error
+		)
+		out := captureStdoutForTest(t, func() {
+			printed, printErr = printPendingCLIExpr(fm)
+		})
+		require.NoError(t, printErr)
+		assert.True(t, printed)
+		assert.Contains(t, out, "visible-note")
+		assert.Contains(t, out, "primary")
+		assert.NotContains(t, out, "token")
+		assert.NotContains(t, out, "top-secret-token")
+
+		// HiddenFields-only exclusions (with zero ColumnHints) must also filter nested object-array columns.
+		hiddenFieldsOnlySchema := &DisplaySchema{
+			Version: "v1",
+			Detail: &DetailDisplayConfig{
+				TitleField:   "name",
+				HiddenFields: []string{"secret", "token"},
+				Sections: []DetailSection{
+					{Title: "Details", Fields: []string{"note", "credentials"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+		mHFOnly := InitialModel(obj)
+		mHFOnly.Root = obj
+		mHFOnly.Node = obj
+		mHFOnly.NoColor = true
+		mHFOnly.KeyMode = KeyModeVim
+		mHFOnly.WinWidth = 80
+		mHFOnly.WinHeight = 24
+		mHFOnly.DisplaySchema = hiddenFieldsOnlySchema
+		mHFOnly.ViewMode = "detail"
+		mHFOnly.updateViewMode(obj)
+		mHFOnly.applyLayout(true)
+
+		nextHFOnly, cmdHFOnly := mHFOnly.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		require.NotNil(t, cmdHFOnly)
+		_ = cmdHFOnly()
+		fmHFOnly := nextHFOnly.(*Model)
+		var (
+			printedHFOnly  bool
+			printHFOnlyErr error
+		)
+		outHFOnly := captureStdoutForTest(t, func() {
+			printedHFOnly, printHFOnlyErr = printPendingCLIExpr(fmHFOnly)
+		})
+		require.NoError(t, printHFOnlyErr)
+		assert.True(t, printedHFOnly)
+		assert.Contains(t, outHFOnly, "visible-note")
+		assert.Contains(t, outHFOnly, "primary")
+		assert.NotContains(t, outHFOnly, "token")
+		assert.NotContains(t, outHFOnly, "top-secret-token")
+
+		// A hidden TitleField (via HiddenFields or ColumnHints) must never leak into the card header.
+		titleOnlyObj := map[string]any{
+			"name":   "hidden-demo",
+			"secret": "top-secret-token",
+			"note":   "visible-note",
+		}
+		hiddenTitleSchema := &DisplaySchema{
+			Version: "v1",
+			Detail: &DetailDisplayConfig{
+				TitleField:   "secret",
+				HiddenFields: []string{"secret"},
+				Sections: []DetailSection{
+					{Title: "Details", Fields: []string{"note"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+		mTitleHidden := InitialModel(titleOnlyObj)
+		mTitleHidden.Root = titleOnlyObj
+		mTitleHidden.Node = titleOnlyObj
+		mTitleHidden.NoColor = true
+		mTitleHidden.KeyMode = KeyModeVim
+		mTitleHidden.WinWidth = 80
+		mTitleHidden.WinHeight = 24
+		mTitleHidden.DisplaySchema = hiddenTitleSchema
+		mTitleHidden.ViewMode = "detail"
+		mTitleHidden.updateViewMode(titleOnlyObj)
+		mTitleHidden.applyLayout(true)
+
+		nextTH, cmdTH := mTitleHidden.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		require.NotNil(t, cmdTH)
+		_ = cmdTH()
+		fmTH := nextTH.(*Model)
+		var (
+			printedTH  bool
+			printTHErr error
+		)
+		outTH := captureStdoutForTest(t, func() {
+			printedTH, printTHErr = printPendingCLIExpr(fmTH)
+		})
+		require.NoError(t, printTHErr)
+		assert.True(t, printedTH)
+		assert.Contains(t, outTH, "visible-note")
+		assert.NotContains(t, outTH, "top-secret-token")
+
+		hintHiddenTitleSchema := &DisplaySchema{
+			Version: "v1",
+			Detail: &DetailDisplayConfig{
+				TitleField: "secret",
+				Sections: []DetailSection{
+					{Title: "Details", Fields: []string{"note"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+		mHintTH := InitialModel(titleOnlyObj)
+		mHintTH.Root = titleOnlyObj
+		mHintTH.Node = titleOnlyObj
+		mHintTH.NoColor = true
+		mHintTH.KeyMode = KeyModeVim
+		mHintTH.WinWidth = 80
+		mHintTH.WinHeight = 24
+		mHintTH.DisplaySchema = hintHiddenTitleSchema
+		mHintTH.ColumnHints = map[string]formatter.ColumnHint{
+			"secret": {Hidden: true},
+		}
+		mHintTH.ViewMode = "detail"
+		mHintTH.updateViewMode(titleOnlyObj)
+		mHintTH.applyLayout(true)
+
+		nextHTH, cmdHTH := mHintTH.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		require.NotNil(t, cmdHTH)
+		_ = cmdHTH()
+		fmHTH := nextHTH.(*Model)
+		var (
+			printedHTH  bool
+			printHTHErr error
+		)
+		outHTH := captureStdoutForTest(t, func() {
+			printedHTH, printHTHErr = printPendingCLIExpr(fmHTH)
+		})
+		require.NoError(t, printHTHErr)
+		assert.True(t, printedHTH)
+		assert.Contains(t, outHTH, "visible-note")
+		assert.NotContains(t, outHTH, "top-secret-token")
+
+		// An all-hidden detail card (even with TitleField, CollectionTitle, and Icon)
+		// must emit nothing and never fall back to a raw table exposing hidden fields.
+		allHiddenSchema := &DisplaySchema{
+			Version:         "v1",
+			Icon:            "*",
+			CollectionTitle: "Secrets",
+			Detail: &DetailDisplayConfig{
+				TitleField:   "secret",
+				HiddenFields: []string{"name", "secret", "note", "credentials", "secretList"},
+				Sections: []DetailSection{
+					{Title: "Details", Fields: []string{"secret", "note", "credentials", "secretList"}, Layout: DisplayLayoutTable},
+				},
+			},
+		}
+		mAll := InitialModel(obj)
+		mAll.Root = obj
+		mAll.Node = obj
+		mAll.NoColor = true
+		mAll.KeyMode = KeyModeVim
+		mAll.WinWidth = 80
+		mAll.WinHeight = 24
+		mAll.DisplaySchema = allHiddenSchema
+		mAll.ColumnHints = map[string]formatter.ColumnHint{
+			"secret": {Hidden: true},
+			"note":   {Hidden: true},
+		}
+		mAll.ViewMode = "detail"
+		mAll.updateViewMode(obj)
+		mAll.applyLayout(true)
+
+		nextAll, cmdAll := mAll.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+		require.NotNil(t, cmdAll)
+		_ = cmdAll()
+		fmAll := nextAll.(*Model)
+		assert.True(t, fmAll.HasPendingDetailCard)
+
+		var (
+			printedAll  bool
+			printAllErr error
+		)
+		outAll := captureStdoutForTest(t, func() {
+			printedAll, printAllErr = printPendingCLIExpr(fmAll)
+		})
+		require.NoError(t, printAllErr)
+		assert.False(t, printedAll)
+		assert.Empty(t, outAll)
+		assert.NotContains(t, outAll, "top-secret-token")
+	})
+
+	t.Run("escapes terminal control chars across color modes while preserving tabs and newlines", func(t *testing.T) {
+		ctrlObj := map[string]any{
+			"name":        "title\x1b[2J\x07",
+			"description": "para\tcol\nline2\x1b[31m\u009b",
+			"content":     "# comment\x1b[2J\n\tindented\tcode\x07",
+		}
+		for _, noColor := range []bool{true, false} {
+			t.Run(fmt.Sprintf("noColor_%v", noColor), func(t *testing.T) {
+				m := InitialModel(ctrlObj)
+				m.Root = ctrlObj
+				m.Node = ctrlObj
+				m.NoColor = noColor
+				m.KeyMode = KeyModeVim
+				m.WinWidth = 80
+				m.WinHeight = 24
+				m.DisplaySchema = schema
+				m.ViewMode = "detail"
+				m.updateViewMode(ctrlObj)
+				m.applyLayout(true)
+
+				next, cmd := m.Update(tea.KeyPressMsg{Code: 'p', Text: "p"})
+				require.NotNil(t, cmd)
+				_ = cmd()
+				fm := next.(*Model)
+				assert.True(t, fm.HasPendingDetailCard)
+
+				var (
+					printed  bool
+					printErr error
+				)
+				out := captureStdoutForTest(t, func() {
+					printed, printErr = printPendingCLIExpr(fm)
+				})
+				require.NoError(t, printErr)
+				assert.True(t, printed)
+
+				if noColor {
+					assert.NotContains(t, out, "\x1b")
+				} else {
+					assert.Contains(t, out, "\x1b[", "colored output should retain theme styling")
+				}
+				assert.NotContains(t, out, "\x1b[2J")
+				assert.NotContains(t, out, "\x1b[31m")
+				assert.NotContains(t, out, "\x07")
+				assert.NotContains(t, out, "\u009b")
+
+				plain := stripANSI(out)
+				assert.Contains(t, plain, `title\x1b[2J\a`)
+				assert.Contains(t, plain, "para\tcol\n")
+				assert.Contains(t, plain, `line2\x1b[31m\u009b`)
+				assert.Contains(t, plain, "# comment\\x1b[2J\n")
+				assert.NotContains(t, plain, `\t`)
+				if noColor {
+					assert.Contains(t, plain, "\tindented\tcode\\a")
+				} else {
+					assert.Contains(t, plain, "    indented    code\\a")
+				}
+			})
+		}
+	})
+
+	t.Run("propagates stdout write errors and preserves partial writes across all branches", func(t *testing.T) {
+		errBroken := errors.New("broken pipe")
+		detailObj := items[0].(map[string]any)
+
+		branches := []struct {
+			name  string
+			setup func() *Model
+		}{
+			{
+				name: "detail card",
+				setup: func() *Model {
+					m := InitialModel(detailObj)
+					m.NoColor = true
+					m.WinWidth = 80
+					m.PendingDetailNode = detailObj
+					m.PendingDetailSchema = schema
+					m.HasPendingDetailCard = true
+					return &m
+				},
+			},
+			{
+				name: "filtered node",
+				setup: func() *Model {
+					m := InitialModel(detailObj)
+					m.NoColor = true
+					m.PendingCLINode = detailObj
+					m.HasPendingCLINode = true
+					return &m
+				},
+			},
+			{
+				name: "expression",
+				setup: func() *Model {
+					m := InitialModel(detailObj)
+					m.Root = detailObj
+					m.Node = detailObj
+					m.NoColor = true
+					m.PendingCLIExpr = "_.name"
+					return &m
+				},
+			},
+		}
+
+		for _, br := range branches {
+			for _, partial := range []int{0, 4} {
+				t.Run(fmt.Sprintf("%s_partial_%d", br.name, partial), func(t *testing.T) {
+					w := &failingTestWriter{bytesWritten: partial, err: errBroken}
+					printed, err := printPendingCLIExprTo(br.setup(), w)
+					require.Error(t, err)
+					assert.ErrorIs(t, err, errBroken)
+					assert.Equal(t, partial > 0, printed)
+				})
+			}
+		}
+	})
+
+	t.Run("concurrent SetCLIOutputRenderer and output rendering is race-free", func(t *testing.T) {
+		t.Cleanup(func() { SetCLIOutputRenderer(nil) })
+
+		var wg sync.WaitGroup
+		for i := range 8 {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				for iter := range 25 {
+					if (id+iter)%2 == 0 {
+						SetCLIOutputRenderer(func(_ interface{}, _ bool) string {
+							return "custom\n"
+						})
+					} else {
+						SetCLIOutputRenderer(nil)
+					}
+					_ = hasCustomCLIOutputRenderer()
+					_ = renderCLIOutput(map[string]any{"k": "v"}, true)
+				}
+			}(i)
+		}
+		wg.Wait()
 	})
 }

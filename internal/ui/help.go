@@ -58,7 +58,7 @@ func navigationHelpRows(keyMode KeyMode, descs map[string]string) [][]string {
 			{"v / Space", "toggle view / fold section"},
 			{"s / Tab", "toggle/focus split preview"},
 			{"?", "toggle help"},
-			{"p / q", "print & exit / " + descs["quit"]},
+			{"p / q", "output & exit / " + descs["quit"]},
 		}
 	case KeyModeEmacs:
 		// Show emacs-style keys only (no function key references)
@@ -74,7 +74,7 @@ func navigationHelpRows(keyMode KeyMode, descs map[string]string) [][]string {
 			{"M-v / Space", "toggle view / fold section"},
 			{"M-s / Tab", "toggle/focus split preview"},
 			{"F1 / C-g", "toggle help / cancel"},
-			{"M-p / C-q", "print & exit / " + descs["quit"]},
+			{"M-p / C-q", "output & exit / " + descs["quit"]},
 		}
 	case KeyModeFunction:
 		// Show arrow keys only - function keys are in the Keys section

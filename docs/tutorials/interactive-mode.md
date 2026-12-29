@@ -56,7 +56,7 @@ The TUI adapts dynamically to terminal resizes without leaving blank rows below 
 | Open CEL Expression mode | `:` | `Alt+x` | `F6` |
 | Open CEL Function Palette (in expr) | `Ctrl+Space` | `Ctrl+Space` | `Ctrl+Space` |
 | Close active input / popup / search | `Esc` | `Esc` or `Ctrl+G` | `Esc` |
-| Print current view to stdout & exit | `p` | `Alt+p` | `F11` |
+| Output current view to stdout & exit | `p` | `Alt+p` | `F11` |
 | Quit `kvx` silently | `q` or `Ctrl+C` | `Ctrl+Q` or `Ctrl+C` | `F10` or `Ctrl+C` |
 
 ## Copying Paths (`y`) vs Copying Values (`Y`)
@@ -134,7 +134,7 @@ kvx events.json -i --watch 500ms -w '_.status != "ok"'
 
 - Requires `-i` and a regular file argument (stdin, named pipes/FIFOs, `--snapshot`, `--config`, and `x-kvx-form` schemas are rejected). The minimum supported poll interval is `50ms`.
 - Unchanged files skip redundant reloads; transient partial writes, truncations, or temporary missing-file windows during atomic replacement keep the last valid snapshot visible until the next valid reload.
-- Press `q` (`Ctrl+Q` in Emacs, `F10` in Function, or `Ctrl+C`) to exit silently without dumping stdout, or `p` (`Alt+p` / `F11`) to print the current (refreshed) view to stdout and exit cleanly.
+- Press `q` (`Ctrl+Q` in Emacs, `F10` in Function, or `Ctrl+C`) to exit silently without dumping stdout, or `p` (`Alt+p` / `F11`) to output the current (refreshed) view to stdout and exit cleanly.
 
 ## Scripted Snapshots (`--snapshot` and `--press`)
 

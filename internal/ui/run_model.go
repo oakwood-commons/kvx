@@ -3,8 +3,10 @@ package ui
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
 	"golang.org/x/term"
@@ -38,7 +40,19 @@ func RunModelWithFormResult(appName string, root interface{}, helpTitle, helpTex
 	return runModelWithFormResult(context.Background(), appName, root, helpTitle, helpText, debugEnabled, debugSink, initialExpr, width, height, startKeys, noColor, exprModeEntryHelp, functionHelpOverrides, configure, opts...)
 }
 
+// RunModelWithResultContext starts the Bubble Tea TUI with context cancellation
+// support and reports whether output was written to os.Stdout via the output action.
+func RunModelWithResultContext(ctx context.Context, appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) (bool, error) {
+	_, printed, err := runModelInternal(ctx, appName, root, helpTitle, helpText, debugEnabled, debugSink, initialExpr, width, height, startKeys, noColor, exprModeEntryHelp, functionHelpOverrides, configure, opts...)
+	return printed, err
+}
+
 func runModelWithFormResult(ctx context.Context, appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) (*FormResult, error) {
+	capturedForm, _, err := runModelInternal(ctx, appName, root, helpTitle, helpText, debugEnabled, debugSink, initialExpr, width, height, startKeys, noColor, exprModeEntryHelp, functionHelpOverrides, configure, opts...)
+	return capturedForm, err
+}
+
+func runModelInternal(ctx context.Context, appName string, root interface{}, helpTitle, helpText string, debugEnabled bool, debugSink func(string), initialExpr string, width, height int, startKeys []string, noColor bool, exprModeEntryHelp string, functionHelpOverrides map[string]string, configure func(*Model), opts ...tea.ProgramOption) (*FormResult, bool, error) {
 	_ = appName
 	_ = helpTitle
 	_ = helpText
@@ -135,7 +149,7 @@ func runModelWithFormResult(ctx context.Context, appName string, root interface{
 	}
 
 	if ctx != nil && ctx.Err() != nil {
-		return nil, nil
+		return nil, false, nil
 	}
 
 	progOpts := opts
@@ -157,14 +171,21 @@ func runModelWithFormResult(ctx context.Context, appName string, root interface{
 	}
 	finalModel, err := prog.Run()
 	var capturedForm *FormResult
+	var printedToStdout bool
 	if finalModel != nil {
 		if fm, ok := finalModel.(*Model); ok && fm != nil {
 			flushDebugEvents(fm, debugSink)
-			printPendingCLIExpr(fm)
+			if err == nil && (ctx == nil || ctx.Err() == nil) {
+				var printErr error
+				printedToStdout, printErr = printPendingCLIExpr(fm)
+				if printErr != nil {
+					err = printErr
+				}
+			}
 			capturedForm = fm.FormResult
 		}
 	}
-	return capturedForm, err
+	return capturedForm, printedToStdout, err
 }
 
 func applyInitialExpr(m *Model, expr string) {
@@ -216,24 +237,64 @@ func flushDebugEvents(m *Model, debugSink func(string)) {
 	}
 }
 
-func printPendingCLIExpr(m *Model) {
+func printPendingCLIExpr(m *Model) (bool, error) {
+	return printPendingCLIExprTo(m, os.Stdout)
+}
+
+func printPendingCLIExprTo(m *Model, w io.Writer) (bool, error) {
 	if m == nil {
-		return
+		return false, nil
+	}
+	if m.HasPendingDetailCard {
+		width := m.WinWidth
+		if width <= 0 {
+			if tw, _, err := term.GetSize(int(os.Stdout.Fd())); err == nil && tw > 0 {
+				width = tw
+			} else {
+				width = 80
+			}
+		}
+		out := RenderDetailCard(m.PendingDetailNode, m.PendingDetailSchema, StaticCardOptions{
+			Width:       width,
+			NoColor:     m.NoColor,
+			Bordered:    false,
+			ColumnHints: m.ColumnHints,
+		})
+		if out == "" {
+			return false, nil
+		}
+		if !strings.HasSuffix(out, "\n") {
+			out += "\n"
+		}
+		n, err := fmt.Fprint(w, out)
+		if err != nil {
+			return n > 0, fmt.Errorf("write detail output to stdout: %w", err)
+		}
+		return n > 0, nil
 	}
 	if m.HasPendingCLINode {
-		fmt.Fprint(os.Stdout, renderCLIOutput(m.PendingCLINode, m.NoColor))
-		return
+		out := renderCLIOutput(m.PendingCLINode, m.NoColor)
+		n, err := fmt.Fprint(w, out)
+		if err != nil {
+			return n > 0, fmt.Errorf("write filtered output to stdout: %w", err)
+		}
+		return n > 0, nil
 	}
 	expr := strings.TrimSpace(m.PendingCLIExpr)
 	if expr == "" {
-		return
+		return false, nil
 	}
 	node, err := m.evaluateForOutput(expr, m.PendingCLIUseProjection)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "explore expression error: %v\n", err)
-		return
+		return false, nil
 	}
-	fmt.Fprint(os.Stdout, renderCLIOutput(node, m.NoColor))
+	out := renderCLIOutput(node, m.NoColor)
+	n, err := fmt.Fprint(w, out)
+	if err != nil {
+		return n > 0, fmt.Errorf("write expression output to stdout: %w", err)
+	}
+	return n > 0, nil
 }
 
 // CLIOutputRenderer lets embedders override how print-and-exit (p / F11) renders values to stdout.
@@ -241,20 +302,36 @@ func printPendingCLIExpr(m *Model) {
 // for scalar strings so multiline values print cleanly.
 type CLIOutputRenderer func(node interface{}, noColor bool) string
 
-var cliOutputRenderer CLIOutputRenderer = defaultCLIOutputRenderer
+type cliOutputRendererConfig struct {
+	fn     CLIOutputRenderer
+	custom bool
+}
+
+var cliOutputRendererState atomic.Pointer[cliOutputRendererConfig]
 
 // SetCLIOutputRenderer overrides the renderer used for printing CLI output on print-and-exit.
 // Passing nil restores the default renderer.
 func SetCLIOutputRenderer(fn CLIOutputRenderer) {
 	if fn == nil {
-		cliOutputRenderer = defaultCLIOutputRenderer
+		cliOutputRendererState.Store(nil)
 		return
 	}
-	cliOutputRenderer = fn
+	cliOutputRendererState.Store(&cliOutputRendererConfig{
+		fn:     fn,
+		custom: true,
+	})
+}
+
+func hasCustomCLIOutputRenderer() bool {
+	cfg := cliOutputRendererState.Load()
+	return cfg != nil && cfg.custom
 }
 
 func renderCLIOutput(node interface{}, noColor bool) string {
-	return cliOutputRenderer(node, noColor)
+	if cfg := cliOutputRendererState.Load(); cfg != nil && cfg.fn != nil {
+		return cfg.fn(node, noColor)
+	}
+	return defaultCLIOutputRenderer(node, noColor)
 }
 
 func defaultCLIOutputRenderer(node interface{}, noColor bool) string {

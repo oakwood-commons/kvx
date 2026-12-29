@@ -459,13 +459,13 @@ func TestExitSplit_QSilentVsPPrintAndExit(t *testing.T) {
 	_ = cmd()
 	assert.Equal(t, "_.count", mPrint.PendingCLIExpr)
 
-	// Footer advertises both 'p print' and 'q quit' at 80 cols
+	// Footer advertises both 'p output' and 'q quit' at 80 cols
 	rendered := RenderModelSnapshot(root, ModelSnapshotConfig{
 		Width:   80,
 		Height:  16,
 		NoColor: true,
 	})
-	assert.Contains(t, rendered, "p print")
+	assert.Contains(t, rendered, "p output")
 	assert.Contains(t, rendered, "q quit")
 }
 

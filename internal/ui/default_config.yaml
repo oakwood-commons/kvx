@@ -707,9 +707,9 @@ ui:
         emacs: alt+x
 
     print:
-      label: print
+      label: output
       enabled: true
-      help_text: Print current view to stdout and exit
+      help_text: Write current view to stdout and exit
       keys:
         function: f11
         vim: p
