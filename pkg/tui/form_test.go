@@ -203,6 +203,7 @@ func TestRunForm_SubmitAndCancel(t *testing.T) {
 		cfg.Width = 100
 		cfg.Height = 28
 		cfg.NoColor = true
+		cfg.ShellDialect = ShellDialectPOSIX
 		cfg.StartKeys = []string{
 			"billing-svc<Tab><Right><Tab>4<Tab>super-secret-token<Tab><Space><Tab><Enter><Space><Down><Space><Enter><Ctrl+s>",
 		}
@@ -269,6 +270,7 @@ func TestRenderSnapshot_FormPreviewAndSubmitCallbacks(t *testing.T) {
 		cfg.Width = 100
 		cfg.Height = 28
 		cfg.NoColor = true
+		cfg.ShellDialect = ShellDialectPOSIX
 		cfg.DisplaySchema = ds
 		cfg.OnFormPreview = func(values map[string]any) (any, error) {
 			previewSeen = values
@@ -297,6 +299,7 @@ func TestRenderSnapshot_FormPreviewAndSubmitCallbacks(t *testing.T) {
 		cfg.Width = 100
 		cfg.Height = 28
 		cfg.NoColor = true
+		cfg.ShellDialect = ShellDialectPOSIX
 		cfg.DisplaySchema = ds
 		cfg.OnFormSubmit = func(res FormResult) error {
 			return errors.New("cluster quota exceeded")
@@ -750,6 +753,7 @@ func TestFormMultiEnum_TypedSlicesUniqueItemsAndSerialization(t *testing.T) {
 		cfg.Width = 100
 		cfg.Height = 28
 		cfg.NoColor = true
+		cfg.ShellDialect = ShellDialectPOSIX
 		// Tab to shardIds, open popup, check 9007199254740993 and 9223372036854775807, confirm, and submit.
 		cfg.StartKeys = []string{"<Tab><Enter><Down><Space><Down><Space><Enter><Ctrl+s>"}
 
@@ -858,6 +862,7 @@ func TestFormMultiEnum_TypedSlicesUniqueItemsAndSerialization(t *testing.T) {
 			runCfg.Width = 96
 			runCfg.Height = 24
 			runCfg.NoColor = true
+			runCfg.ShellDialect = ShellDialectPOSIX
 			runCfg.StartKeys = []string{tc.startKeys}
 			res, err := RunForm(
 				nil,
@@ -965,7 +970,7 @@ func TestFormMultiEnum_TypedSlicesUniqueItemsAndSerialization(t *testing.T) {
 		assert.True(t, untouchedRes.Submitted)
 		assert.Equal(t, []string{""}, untouchedRes.Values["emptyAllowed"])
 		assert.Equal(t, []string{"b", "a"}, untouchedRes.Values["ordered"])
-		assert.Equal(t, `acme-cli check '{}'`, untouchedRes.Command)
+		assert.Equal(t, `acme-cli check "{}"`, untouchedRes.Command)
 
 		// 3) []float64{0.1} round-trips cleanly against json.Number("0.1"), explicit empty slice []
 		//    is preserved in Values/JSON command (and enforces minItems when set), and string "9007199254740992"
@@ -1175,4 +1180,109 @@ func TestForm_MultiEnumNonUniqueRepeatedItemsAndPreservedMultiplicity(t *testing
 	require.NotNil(t, res2)
 	require.True(t, res2.Submitted)
 	assert.Equal(t, []string{"a", "a", "b"}, res2.Values["tags"])
+}
+
+func TestForm_ShellDialectPublicAPIAndValidation(t *testing.T) {
+	t.Run("DetectShellDialect and ShellQuote re-exports", func(t *testing.T) {
+		t.Setenv("MSYSTEM", "")
+		t.Setenv("PSModulePath", "/tmp/psmodules")
+		assert.Equal(t, ShellDialectPowerShell, DetectShellDialect())
+		assert.Equal(t, `"my world is 'cool'"`, ShellQuote("my world is 'cool'", ShellDialectAuto))
+		assert.Equal(t, `'it''s $HOME'`, ShellQuote("it's $HOME", ShellDialectPowerShell))
+		assert.Equal(t, `'it'\''s $HOME'`, ShellQuote("it's $HOME", ShellDialectPOSIX))
+	})
+
+	t.Run("ParseSchemaWithDisplay and ParseDisplaySchema validate shellDialect", func(t *testing.T) {
+		for _, dialect := range []string{"auto", "posix", "powershell"} {
+			raw := `{"type":"object","x-kvx-form":{"title":"Shell","shellDialect":"` + dialect + `"},"properties":{"msg":{"type":"string"}}}`
+			_, ds, err := ParseSchemaWithDisplay([]byte(raw))
+			require.NoError(t, err)
+			require.NotNil(t, ds.Form)
+			assert.Equal(t, ShellDialect(dialect), ds.Form.ShellDialect)
+		}
+
+		_, _, err := ParseSchemaWithDisplay([]byte(`{"type":"object","x-kvx-form":{"shellDialect":"fish"},"properties":{"msg":{"type":"string"}}}`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unknown dialect")
+
+		_, err = ParseDisplaySchema([]byte(`{"displaySchema":"v1","form":{"shellDialect":42}}`))
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "shellDialect must be a string")
+	})
+
+	t.Run("Config.ShellDialect overrides schema dialect in RunForm and RenderSnapshot", func(t *testing.T) {
+		schema := []byte(`{
+		  "type": "object",
+		  "x-kvx-form": {
+		    "title": "Quoting Demo",
+		    "commandPrefix": "acme-cli say",
+		    "shellDialect": "posix"
+		  },
+		  "properties": {
+		    "msg": { "type": "string" }
+		  }
+		}`)
+
+		cfg := DefaultConfig()
+		cfg.Width = 96
+		cfg.Height = 20
+		cfg.NoColor = true
+		cfg.ShellDialect = ShellDialectPowerShell
+		cfg.StartKeys = []string{"it's $HOME<Ctrl+s>"}
+
+		res, err := RunForm(
+			nil,
+			schema,
+			cfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.True(t, res.Submitted)
+		assert.Equal(t, `acme-cli say --msg 'it''s $HOME'`, res.Command)
+
+		snapCfg := DefaultConfig()
+		snapCfg.Width = 96
+		snapCfg.Height = 20
+		snapCfg.NoColor = true
+		snapCfg.ShellDialect = ShellDialectPowerShell
+		_, ds, err := ParseSchemaWithDisplay(schema)
+		require.NoError(t, err)
+		snapCfg.DisplaySchema = ds
+		snap := RenderSnapshot(map[string]any{"msg": "it's $HOME"}, snapCfg)
+		assert.Contains(t, snap, "[ Shell: PowerShell ]")
+		assert.Contains(t, snap, `acme-cli say --msg 'it''s $HOME'`)
+
+		t.Setenv("MSYSTEM", "")
+		t.Setenv("PSModulePath", "/tmp/psmodules")
+
+		autoCfg := DefaultConfig()
+		autoCfg.Width = 96
+		autoCfg.Height = 20
+		autoCfg.NoColor = true
+		autoCfg.ShellDialect = ShellDialectAuto
+		autoCfg.StartKeys = []string{"it's $HOME<Ctrl+s>"}
+		autoRes, err := RunForm(
+			nil,
+			schema,
+			autoCfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, autoRes)
+		assert.True(t, autoRes.Submitted)
+		assert.Equal(t, `acme-cli say --msg 'it''s $HOME'`, autoRes.Command)
+
+		autoSnapCfg := DefaultConfig()
+		autoSnapCfg.Width = 96
+		autoSnapCfg.Height = 20
+		autoSnapCfg.NoColor = true
+		autoSnapCfg.ShellDialect = ShellDialectAuto
+		autoSnapCfg.DisplaySchema = ds
+		autoSnap := RenderSnapshot(map[string]any{"msg": "it's $HOME"}, autoSnapCfg)
+		assert.Contains(t, autoSnap, "[ Shell: PowerShell ]")
+		assert.Contains(t, autoSnap, `acme-cli say --msg 'it''s $HOME'`)
+	})
 }

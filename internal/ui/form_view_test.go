@@ -2,7 +2,11 @@ package ui
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +70,7 @@ func TestFormView_TextEntryNeverCapturesGlobalKeysAcrossKeymaps(t *testing.T) {
 			res := m.FormViewState.BuildResult(false)
 			assert.Equal(t, "ydshjklqv/?:- test", res.Values["label"])
 			assert.Equal(t, -5, res.Values["offset"])
-			assert.Equal(t, "demo run --label 'ydshjklqv/?:- test' --offset=-5", res.Command)
+			assert.Equal(t, `demo run --label "ydshjklqv/?:- test" --offset=-5`, res.Command)
 		})
 	}
 }
@@ -166,6 +170,7 @@ func TestFormView_StringArrayBooleanValidationAndSecretMasking(t *testing.T) {
 		Title:         "Security & Validation",
 		CommandPrefix: "auth login",
 		ArgStyle:      FormArgStylePositionalKV,
+		ShellDialect:  ShellDialectPOSIX,
 		Fields: []FormFieldSchema{
 			{
 				Name:      "username",
@@ -267,9 +272,20 @@ func TestFormView_ArgStylesAndPOSIXQuoting(t *testing.T) {
 		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
 			CommandPrefix: "cli exec",
 			ArgStyle:      FormArgStylePositionalKV,
+			ShellDialect:  ShellDialectPOSIX,
 			Fields:        fields,
 		}, initVals)
 		assert.Equal(t, `cli exec msg='it'\''s $HOME * here' token='********' force=true`, m.FormViewState.CurrentCommand())
+	})
+
+	t.Run("positional-kv powershell dialect", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			CommandPrefix: "cli exec",
+			ArgStyle:      FormArgStylePositionalKV,
+			ShellDialect:  ShellDialectPowerShell,
+			Fields:        fields,
+		}, initVals)
+		assert.Equal(t, `cli exec 'msg=it''s $HOME * here' token='********' force=true`, m.FormViewState.CurrentCommand())
 	})
 
 	t.Run("flags omitDefaults false", func(t *testing.T) {
@@ -279,16 +295,27 @@ func TestFormView_ArgStylesAndPOSIXQuoting(t *testing.T) {
 			OmitDefaults:  boolPtr(false),
 			Fields:        fields,
 		}, map[string]any{"msg": "hello world"})
-		assert.Equal(t, `cli exec --msg 'hello world' --force=false --env dev`, m.FormViewState.CurrentCommand())
+		assert.Equal(t, `cli exec --msg "hello world" --force=false --env dev`, m.FormViewState.CurrentCommand())
 	})
 
 	t.Run("json with commandPrefix", func(t *testing.T) {
 		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
 			CommandPrefix: "cli apply -p",
 			ArgStyle:      FormArgStyleJSON,
+			ShellDialect:  ShellDialectPOSIX,
 			Fields:        fields,
 		}, initVals)
 		assert.Equal(t, `cli apply -p '{"msg":"it'\''s $HOME * here","token":"********","force":true}'`, m.FormViewState.CurrentCommand())
+	})
+
+	t.Run("json with commandPrefix powershell dialect", func(t *testing.T) {
+		m := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			CommandPrefix: "cli apply -p",
+			ArgStyle:      FormArgStyleJSON,
+			ShellDialect:  ShellDialectPowerShell,
+			Fields:        fields,
+		}, initVals)
+		assert.Equal(t, `cli apply -p '{"msg":"it''s $HOME * here","token":"********","force":true}'`, m.FormViewState.CurrentCommand())
 	})
 
 	t.Run("json standalone without commandPrefix", func(t *testing.T) {
@@ -1060,6 +1087,7 @@ func TestFormView_MultiEnumInlinePopupFilterAndCancel(t *testing.T) {
 		Title:         "Solution Scaffold",
 		CommandPrefix: "acme-cli new solution",
 		ArgStyle:      FormArgStyleFlags,
+		ShellDialect:  ShellDialectPOSIX,
 		Fields: []FormFieldSchema{
 			{
 				Name:      "features",
@@ -1134,7 +1162,7 @@ func TestFormView_MultiEnumInlinePopupFilterAndCancel(t *testing.T) {
 		assert.Equal(t, []string{"New Jersey", "San Francisco"}, res.Values["locations"])
 		assert.Equal(
 			t,
-			"acme-cli new solution --editors zed,neovim --locations 'New Jersey,San Francisco'",
+			`acme-cli new solution --editors zed,neovim --locations "New Jersey,San Francisco"`,
 			res.Command,
 		)
 
@@ -1300,6 +1328,7 @@ func TestFormView_MultiEnumEdgeCasesPlainTextAndLongScroll(t *testing.T) {
 				Title:         "Plain Summary",
 				CommandPrefix: "svc configure",
 				ArgStyle:      FormArgStyleFlags,
+				ShellDialect:  ShellDialectPOSIX,
 				OmitDefaults:  &omitFalse,
 				Fields:        fields,
 			},
@@ -1344,6 +1373,7 @@ func TestFormView_MultiEnumEdgeCasesPlainTextAndLongScroll(t *testing.T) {
 				Title:         "Typed Flags Summary",
 				CommandPrefix: "svc tune",
 				ArgStyle:      FormArgStylePositionalKV,
+				ShellDialect:  ShellDialectPOSIX,
 				OmitDefaults:  &omitFalse,
 				Fields: []FormFieldSchema{
 					{Name: "ratios", Type: "array", ItemsType: "number", ItemsEnum: []string{"0.25", "1.5"}, Default: []float64{0.25, 1.5}},
@@ -1361,8 +1391,690 @@ func TestFormView_MultiEnumEdgeCasesPlainTextAndLongScroll(t *testing.T) {
 		assert.False(t, typedSummary[2].HasValue, "explicit empty slice must not render dangling label or fake secret mask")
 		assert.Empty(t, typedSummary[2].DisplayVal)
 		assert.Equal(t, "svc tune ratios=0.25,1.5 toggles=true,false secretTags='********'", typedCmd)
-		assert.Equal(t, "ids=10,20", BuildFormCommand(&FormDisplayConfig{ArgStyle: FormArgStylePositionalKV}, []FormCommandArg{
+		assert.Equal(t, "ids=10,20", BuildFormCommand(&FormDisplayConfig{ArgStyle: FormArgStylePositionalKV, ShellDialect: ShellDialectPOSIX}, []FormCommandArg{
 			{Name: "ids", Type: "array", Value: []int64{10, 20}},
 		}))
+		assert.Equal(t, `"ids=10,20"`, BuildFormCommand(&FormDisplayConfig{ArgStyle: FormArgStylePositionalKV, ShellDialect: ShellDialectPowerShell}, []FormCommandArg{
+			{Name: "ids", Type: "array", Value: []int64{10, 20}},
+		}))
+
+		// ResolvePlainTextForm respects PowerShell vs POSIX shellDialect.
+		pwshPlainDS := &DisplaySchema{
+			Version: "v1",
+			Form: &FormDisplayConfig{
+				CommandPrefix: "svc configure",
+				ArgStyle:      FormArgStyleFlags,
+				ShellDialect:  ShellDialectPowerShell,
+				Fields: []FormFieldSchema{
+					{Name: "msg", Type: "string"},
+					{Name: "tags", Type: "array"},
+				},
+			},
+		}
+		_, pwshPlainCmd, ok := ResolvePlainTextForm(map[string]any{
+			"msg":  "it's $HOME",
+			"tags": []string{"web", "api"},
+		}, pwshPlainDS)
+		require.True(t, ok)
+		assert.Equal(t, `svc configure --msg 'it''s $HOME' --tags "web,api"`, pwshPlainCmd)
 	})
+}
+
+func TestShellQuote_DialectsAndCrossShell(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		input    string
+		wantBash string
+		wantPWSH string
+	}{
+		{
+			name:     "empty string",
+			input:    "",
+			wantBash: "''",
+			wantPWSH: "''",
+		},
+		{
+			name:     "masked secret placeholder stays single-quoted",
+			input:    MaskedSecretPlaceholder,
+			wantBash: "'********'",
+			wantPWSH: "'********'",
+		},
+		{
+			name:     "safe bareword with internal at sign",
+			input:    "bob@example.com",
+			wantBash: "bob@example.com",
+			wantPWSH: "bob@example.com",
+		},
+		{
+			name:     "safe path and punctuation bareword",
+			input:    "./path/to/file_1:v2+rc,3-4",
+			wantBash: "./path/to/file_1:v2+rc,3-4",
+			wantPWSH: `"./path/to/file_1:v2+rc,3-4"`,
+		},
+		{
+			name:     "comma-separated list quoted in PowerShell",
+			input:    "web,api",
+			wantBash: "web,api",
+			wantPWSH: `"web,api"`,
+		},
+		{
+			name:     "leading at sign avoids PowerShell splatting",
+			input:    "@alice",
+			wantBash: `"@alice"`,
+			wantPWSH: `"@alice"`,
+		},
+		{
+			name:     "leading at sign with single quote and dollar",
+			input:    "@it's $HOME",
+			wantBash: `'@it'\''s $HOME'`,
+			wantPWSH: `'@it''s $HOME'`,
+		},
+		{
+			name:     "spaces and single quotes use cross-shell double quotes",
+			input:    "my world is 'cool'",
+			wantBash: `"my world is 'cool'"`,
+			wantPWSH: `"my world is 'cool'"`,
+		},
+		{
+			name:     "embedded double quote falls back to dialect single quotes",
+			input:    `say "hello"`,
+			wantBash: `'say "hello"'`,
+			wantPWSH: `'say "hello"'`,
+		},
+		{
+			name:     "dollar expansion and single quote",
+			input:    "it's $HOME",
+			wantBash: `'it'\''s $HOME'`,
+			wantPWSH: `'it''s $HOME'`,
+		},
+		{
+			name:     "backtick and single quote",
+			input:    "val`n'x'",
+			wantBash: "'val`n'\\''x'\\'''",
+			wantPWSH: "'val`n''x'''",
+		},
+		{
+			name:     "backslash path and single quote",
+			input:    `C:\Users\o'connor\file\`,
+			wantBash: `'C:\Users\o'\''connor\file\'`,
+			wantPWSH: `'C:\Users\o''connor\file\'`,
+		},
+		{
+			name:     "history expansion bang and percent env",
+			input:    "ok! %TEMP%",
+			wantBash: `'ok! %TEMP%'`,
+			wantPWSH: `'ok! %TEMP%'`,
+		},
+		{
+			name:     "smart double quotes fall back to single quotes",
+			input:    "x\u201d; Write-Output PWN; #",
+			wantBash: `'x` + "\u201d" + `; Write-Output PWN; #'`,
+			wantPWSH: `'x` + "\u201d" + `; Write-Output PWN; #'`,
+		},
+		{
+			name:     "smart single quotes escaped in PowerShell single-quote fallback",
+			input:    "x\u2018a\u2019b\u201ac\u201bd $HOME",
+			wantBash: "'x\u2018a\u2019b\u201ac\u201bd $HOME'",
+			wantPWSH: "'x\u2018\u2018a\u2019\u2019b\u201a\u201ac\u201b\u201bd $HOME'",
+		},
+		{
+			name:     "mixed ASCII and smart quotes",
+			input:    "a\u2018b\u2019c\u201ad\u201be\u201cf\u201dg\u201eh'i\"j$k",
+			wantBash: "'a\u2018b\u2019c\u201ad\u201be\u201cf\u201dg\u201eh'\\''i\"j$k'",
+			wantPWSH: "'a\u2018\u2018b\u2019\u2019c\u201a\u201ad\u201b\u201be\u201cf\u201dg\u201eh''i\"j$k'",
+		},
+		{
+			name:     "control characters stripped before quoting",
+			input:    "hello\n\x1b[31m world",
+			wantBash: `"hello[31m world"`,
+			wantPWSH: `"hello[31m world"`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.wantBash, ShellQuote(tc.input, ShellDialectPOSIX))
+			assert.Equal(t, tc.wantPWSH, ShellQuote(tc.input, ShellDialectPowerShell))
+		})
+	}
+}
+
+func TestDetectShellDialect(t *testing.T) {
+	t.Run("detectShellDialectFromEnv matrix", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			goos         string
+			msystem      string
+			psModulePath string
+			shell        string
+			want         ShellDialect
+		}{
+			{
+				name: "linux default",
+				goos: "linux",
+				want: ShellDialectPOSIX,
+			},
+			{
+				name:  "darwin zsh",
+				goos:  "darwin",
+				shell: "/bin/zsh",
+				want:  ShellDialectPOSIX,
+			},
+			{
+				name: "windows default",
+				goos: "windows",
+				want: ShellDialectPowerShell,
+			},
+			{
+				name:         "windows git bash MSYSTEM wins over windows and PSModulePath",
+				goos:         "windows",
+				msystem:      "MINGW64",
+				psModulePath: `C:\Program Files\PowerShell\Modules`,
+				want:         ShellDialectPOSIX,
+			},
+			{
+				name:         "macos pwsh session with PSModulePath",
+				goos:         "darwin",
+				psModulePath: "/Users/alice/.local/share/powershell/Modules",
+				shell:        "/bin/zsh",
+				want:         ShellDialectPowerShell,
+			},
+			{
+				name:  "SHELL points to pwsh",
+				goos:  "linux",
+				shell: "/usr/local/bin/pwsh",
+				want:  ShellDialectPowerShell,
+			},
+			{
+				name:  "SHELL points to Windows powershell.exe",
+				goos:  "linux",
+				shell: `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`,
+				want:  ShellDialectPowerShell,
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				assert.Equal(t, tc.want, detectShellDialectFromEnv(tc.goos, tc.msystem, tc.psModulePath, tc.shell))
+			})
+		}
+	})
+
+	t.Run("DetectShellDialect reads process environment", func(t *testing.T) {
+		t.Setenv("MSYSTEM", "")
+		t.Setenv("PSModulePath", "/usr/local/share/powershell/Modules")
+		t.Setenv("SHELL", "/bin/bash")
+		assert.Equal(t, ShellDialectPowerShell, DetectShellDialect())
+
+		t.Setenv("MSYSTEM", "UCRT64")
+		assert.Equal(t, ShellDialectPOSIX, DetectShellDialect())
+
+		t.Setenv("MSYSTEM", "")
+		t.Setenv("PSModulePath", "")
+		t.Setenv("SHELL", "/usr/local/bin/pwsh")
+		assert.Equal(t, ShellDialectPowerShell, DetectShellDialect())
+
+		t.Setenv("SHELL", "/bin/zsh")
+		if runtime.GOOS == "windows" {
+			assert.Equal(t, ShellDialectPowerShell, DetectShellDialect())
+		} else {
+			assert.Equal(t, ShellDialectPOSIX, DetectShellDialect())
+		}
+	})
+}
+
+func TestBuildFormCommandWithDialect_TargetAndArgStyles(t *testing.T) {
+	t.Parallel()
+
+	args := []FormCommandArg{
+		{Name: "greeting", Type: "string", Value: "my world is 'cool'"},
+		{Name: "expr", Type: "string", Value: "it's $HOME"},
+		{Name: "neg", Type: "string", Value: "-it's $HOME"},
+		{Name: "bad flag", Type: "string", Value: "v"},
+		{Name: "dryRun", Type: "boolean", Value: false},
+		{Name: "token", Type: "string", Value: "raw-secret", IsSecret: true},
+	}
+
+	flagsCfg := &FormDisplayConfig{
+		Target:                "team's $app",
+		CommandPrefix:         "acme-cli run {target}",
+		commandPrefixTemplate: "acme-cli run {target}",
+		ArgStyle:              FormArgStyleFlags,
+	}
+
+	assert.Equal(
+		t,
+		`acme-cli run 'team'\''s $app' --greeting "my world is 'cool'" --expr 'it'\''s $HOME' --neg='-it'\''s $HOME' "--bad flag" v --dryRun=false --token '********'`,
+		BuildFormCommandWithDialect(flagsCfg, args, ShellDialectPOSIX),
+	)
+	assert.Equal(
+		t,
+		`acme-cli run 'team''s $app' --greeting "my world is 'cool'" --expr 'it''s $HOME' '--neg=-it''s $HOME' "--bad flag" v --dryRun=false --token '********'`,
+		BuildFormCommandWithDialect(flagsCfg, args, ShellDialectPowerShell),
+	)
+
+	kvCfg := &FormDisplayConfig{
+		CommandPrefix: "acme-cli exec",
+		ArgStyle:      FormArgStylePositionalKV,
+	}
+	assert.Equal(
+		t,
+		`acme-cli exec greeting="my world is 'cool'" expr='it'\''s $HOME' neg='-it'\''s $HOME' "bad flag=v" dryRun=false token='********'`,
+		BuildFormCommandWithDialect(kvCfg, args, ShellDialectPOSIX),
+	)
+	assert.Equal(
+		t,
+		`acme-cli exec "greeting=my world is 'cool'" 'expr=it''s $HOME' 'neg=-it''s $HOME' "bad flag=v" dryRun=false token='********'`,
+		BuildFormCommandWithDialect(kvCfg, args, ShellDialectPowerShell),
+	)
+}
+
+func TestFormView_InteractiveShellToggleAndShortcuts(t *testing.T) {
+	t.Run("Alt+t and action bar toggle across vim and emacs", func(t *testing.T) {
+		for _, mode := range []KeyMode{KeyModeVim, KeyModeEmacs} {
+			t.Run(string(mode), func(t *testing.T) {
+				fc := &FormDisplayConfig{
+					Title:         "Shell Toggle",
+					CommandPrefix: "acme-cli deploy",
+					ShellDialect:  ShellDialectPOSIX,
+					Fields: []FormFieldSchema{
+						{Name: "note", Type: "string", Required: true},
+					},
+				}
+				m := newTestFormModel(t, mode, fc, map[string]any{"note": "it's $HOME"})
+				assert.Equal(t, `acme-cli deploy --note 'it'\''s $HOME'`, m.FormViewState.CurrentCommand())
+				assert.Contains(t, m.FormViewState.Render(90, 20, true), "[ Shell: Bash ]")
+				if mode == KeyModeEmacs {
+					assert.Contains(t, m.FormViewState.FooterBar(), "M-t")
+				} else {
+					assert.Contains(t, m.FormViewState.FooterBar(), "Alt+t")
+				}
+
+				// Typing literal 't' in a focused text input must insert 't' rather than toggling shell.
+				ApplyStartupKeys(m, []string{"t"})
+				assert.Equal(t, ShellDialectPOSIX, m.FormViewState.effectiveShellDialect())
+				assert.Equal(t, "it's $HOMEt", m.FormViewState.Fields[0].Input.Value())
+
+				// Alt+t switches to PowerShell, flashes, updates preview, and updates BuildResult().Command.
+				ApplyStartupKeys(m, []string{"<Alt+t>"})
+				assert.Equal(t, ShellDialectPowerShell, m.FormViewState.effectiveShellDialect())
+				assert.Equal(t, "✓ Command shell: PowerShell", m.FormViewState.FlashMsg)
+				assert.Equal(t, `acme-cli deploy --note 'it''s $HOMEt'`, m.FormViewState.CurrentCommand())
+				assert.Contains(t, m.FormViewState.Render(90, 20, true), "[ Shell: PowerShell ]")
+
+				// Navigate to the [ Shell: PowerShell ] action button (Tab -> Right -> Right) and toggle back via Space.
+				ApplyStartupKeys(m, []string{"<Tab><Right><Right><Space>"})
+				assert.Equal(t, ShellDialectPOSIX, m.FormViewState.effectiveShellDialect())
+				assert.Equal(t, "✓ Command shell: Bash", m.FormViewState.FlashMsg)
+				assert.Equal(t, `acme-cli deploy --note 'it'\''s $HOMEt'`, m.FormViewState.BuildResult(true).Command)
+			})
+		}
+	})
+
+	t.Run("Function mode F6 toggle, compact narrow bar, and FooterBar width hiding", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Fn Toggle",
+			CommandPrefix: "acme-cli run",
+			ShellDialect:  ShellDialectPOSIX,
+			Fields: []FormFieldSchema{
+				{Name: "msg", Type: "string"},
+			},
+		}
+		m := newTestFormModel(t, KeyModeFunction, fc, map[string]any{"msg": "it's $HOME"})
+		m.OnFormPreview = func(vals map[string]any) (any, error) { return vals, nil }
+		m.FormViewState.OnFormPreview = m.OnFormPreview
+
+		assert.Contains(t, m.FormViewState.FooterBar(), "F6")
+
+		ApplyStartupKeys(m, []string{"<F6>"})
+		assert.Equal(t, ShellDialectPowerShell, m.FormViewState.effectiveShellDialect())
+		assert.Equal(t, `acme-cli run --msg 'it''s $HOME'`, m.FormViewState.CurrentCommand())
+
+		// Compact action bar (< 52 cols) shows [PWSH] / [Bash] and never overflows width.
+		compactView := m.FormViewState.Render(46, 18, true)
+		assert.Contains(t, compactView, "[PWSH]")
+		for _, line := range strings.Split(compactView, "\n") {
+			assert.LessOrEqual(t, ansiVisibleWidth(line), 46)
+		}
+
+		// Narrow width omits shell hint from FooterBar instead of clipping ANSI escapes.
+		m.FormViewState.Width = 40
+		narrowFooter := m.FormViewState.FooterBar()
+		assert.NotContains(t, narrowFooter, "F6")
+		assert.Contains(t, narrowFooter, "Esc")
+	})
+
+	t.Run("toggling shell re-quotes {target} in item forms", func(t *testing.T) {
+		items := []any{
+			map[string]any{
+				"name": "app's $prod",
+				"schema": map[string]any{
+					"type": "object",
+					"x-kvx-form": map[string]any{
+						"commandPrefix": "acme-cli deploy {target}",
+						"shellDialect":  "posix",
+					},
+					"properties": map[string]any{
+						"env": map[string]any{"type": "string", "default": "dev"},
+					},
+				},
+			},
+		}
+		ds := &DisplaySchema{
+			Version: "v1",
+			List: &ListDisplayConfig{
+				TitleField:   "name",
+				SplitPreview: SplitPreviewOff,
+			},
+		}
+		m := InitialModel(items)
+		m.Root = items
+		m.Node = items
+		m.NoColor = true
+		m.KeyMode = KeyModeVim
+		m.WinWidth = 100
+		m.WinHeight = 24
+		m.DisplaySchema = ds
+		m.updateViewMode(items)
+
+		ApplyStartupKeys(&m, []string{"<Enter>"})
+		require.Equal(t, "form", m.ViewMode)
+		assert.Equal(t, `acme-cli deploy 'app'\''s $prod'`, m.FormViewState.CurrentCommand())
+
+		ApplyStartupKeys(&m, []string{"<Alt+t>"})
+		assert.Equal(t, `acme-cli deploy 'app''s $prod'`, m.FormViewState.CurrentCommand())
+
+		// Model.FormShellDialect overrides schema shellDialect ("posix") via openItemForm.
+		mOverride := InitialModel(items)
+		mOverride.Root = items
+		mOverride.Node = items
+		mOverride.NoColor = true
+		mOverride.KeyMode = KeyModeVim
+		mOverride.WinWidth = 100
+		mOverride.WinHeight = 24
+		mOverride.DisplaySchema = ds
+		mOverride.FormShellDialect = ShellDialectPowerShell
+		mOverride.updateViewMode(items)
+		ApplyStartupKeys(&mOverride, []string{"<Enter>"})
+		require.Equal(t, "form", mOverride.ViewMode)
+		assert.Equal(t, ShellDialectPowerShell, mOverride.FormViewState.effectiveShellDialect())
+		assert.Equal(t, `acme-cli deploy 'app''s $prod'`, mOverride.FormViewState.CurrentCommand())
+
+		// Explicit ShellDialectAuto override resolves from environment before consulting schema.
+		t.Setenv("MSYSTEM", "")
+		t.Setenv("PSModulePath", "/tmp/psmodules")
+		mAuto := InitialModel(items)
+		mAuto.Root = items
+		mAuto.Node = items
+		mAuto.NoColor = true
+		mAuto.KeyMode = KeyModeVim
+		mAuto.WinWidth = 100
+		mAuto.WinHeight = 24
+		mAuto.DisplaySchema = ds
+		mAuto.FormShellDialect = ShellDialectAuto
+		mAuto.updateViewMode(items)
+		ApplyStartupKeys(&mAuto, []string{"<Enter>"})
+		require.Equal(t, "form", mAuto.ViewMode)
+		assert.Equal(t, ShellDialectPowerShell, mAuto.FormViewState.effectiveShellDialect())
+		assert.Equal(t, `acme-cli deploy 'app''s $prod'`, mAuto.FormViewState.CurrentCommand())
+
+		// Expression result cloning preserves FormShellDialect before opening a form.
+		exprItems := []any{
+			map[string]any{
+				"name": "app",
+				"values": map[string]any{
+					"env": "it's $HOME",
+				},
+				"schema": map[string]any{
+					"type": "object",
+					"x-kvx-form": map[string]any{
+						"commandPrefix": "acme-cli deploy",
+						"shellDialect":  "posix",
+					},
+					"properties": map[string]any{
+						"env": map[string]any{"type": "string"},
+					},
+				},
+			},
+		}
+		mExpr := InitialModel(exprItems)
+		mExpr.Root = exprItems
+		mExpr.Node = exprItems
+		mExpr.NoColor = true
+		mExpr.KeyMode = KeyModeVim
+		mExpr.WinWidth = 100
+		mExpr.WinHeight = 24
+		mExpr.DisplaySchema = ds
+		mExpr.FormShellDialect = ShellDialectPowerShell
+		mExpr.updateViewMode(exprItems)
+		cloned := mExpr.cloneExprResultModel(exprItems)
+		assert.Equal(t, ShellDialectPowerShell, cloned.FormShellDialect)
+		ApplyStartupKeys(&cloned, []string{"<Enter>"})
+		require.Equal(t, "form", cloned.ViewMode)
+		require.NotNil(t, cloned.FormViewState)
+		assert.Equal(t, ShellDialectPowerShell, cloned.FormViewState.effectiveShellDialect())
+		assert.Equal(t, `acme-cli deploy --env 'it''s $HOME'`, cloned.FormViewState.CurrentCommand())
+	})
+}
+
+func TestShellQuoteEchoHelper(t *testing.T) {
+	if os.Getenv("KVX_TEST_ECHO_ARGS") != "1" {
+		return
+	}
+	encoded, err := json.Marshal(flag.Args())
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
+	}
+	_, _ = fmt.Fprintf(os.Stdout, "ARGS_JSON:%s\n", encoded)
+}
+
+func parseEchoedArgs(t *testing.T, out []byte) []string {
+	t.Helper()
+	for _, line := range strings.Split(string(out), "\n") {
+		if raw, ok := strings.CutPrefix(strings.TrimSpace(line), "ARGS_JSON:"); ok {
+			var args []string
+			require.NoError(t, json.Unmarshal([]byte(raw), &args), "output=%q", string(out))
+			return args
+		}
+	}
+	t.Fatalf("missing ARGS_JSON marker in output: %q", string(out))
+	return nil
+}
+
+func TestShellQuote_LiveShellRoundTrip(t *testing.T) {
+	exe, err := os.Executable()
+	require.NoError(t, err)
+
+	values := []struct {
+		name  string
+		input string
+	}{
+		{name: "empty", input: ""},
+		{name: "spaces and single quotes", input: "my world is 'cool'"},
+		{name: "embedded double quotes", input: `say "hi"`},
+		{name: "dollar expansion", input: "it's $HOME $(whoami) $env:PATH"},
+		{name: "backticks and single quotes", input: "a`nb`t'c'"},
+		{name: "windows path and trailing backslash", input: `C:\Users\alice\file\`},
+		{name: "backslash double quote mix", input: `a\"b\c`},
+		{name: "bang and percent", input: "ok! %TEMP%"},
+		{name: "leading at sign", input: "@alice"},
+		{name: "email bareword", input: "bob@example.com"},
+		{name: "comma-separated array", input: "web,api"},
+		{name: "json payload with embedded double quotes", input: `{"msg":"hi"}`},
+		{name: "smart double quote injection", input: "x\u201d; Write-Output PWN; #"},
+		{name: "smart single quote injection with dollar", input: "x\u2019; Write-Output PWN; # $HOME"},
+		{name: "mixed ASCII and smart quotes", input: "a\u2018b\u2019c\u201ad\u201be\u201cf\u201dg\u201eh'i\"j$k"},
+	}
+
+	wantInputs := make([]string, len(values))
+	for i, tc := range values {
+		wantInputs[i] = tc.input
+	}
+
+	if shPath, err := exec.LookPath("sh"); err == nil {
+		t.Run("posix sh", func(t *testing.T) {
+			t.Run("ShellQuote batch", func(t *testing.T) {
+				quotedArgs := make([]string, len(values))
+				for i, tc := range values {
+					quotedArgs[i] = ShellQuote(tc.input, ShellDialectPOSIX)
+				}
+				cmd := exec.CommandContext(
+					t.Context(),
+					shPath, "-c",
+					`"$1" -test.run=^TestShellQuoteEchoHelper$ -- `+strings.Join(quotedArgs, " "),
+					"sh", exe,
+				)
+				cmd.Env = append(os.Environ(), "KVX_TEST_ECHO_ARGS=1")
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "output=%s", string(out))
+				assert.Equal(t, wantInputs, parseEchoedArgs(t, out))
+			})
+
+			t.Run("BuildFormCommandWithDialect flags end-to-end", func(t *testing.T) {
+				cfg := &FormDisplayConfig{
+					Target:                "app's $prod",
+					CommandPrefix:         "mycli {target}",
+					commandPrefixTemplate: "mycli {target}",
+					ArgStyle:              FormArgStyleFlags,
+				}
+				formCmd := BuildFormCommandWithDialect(cfg, []FormCommandArg{
+					{Name: "greeting", Type: "string", Value: "my world is 'cool'"},
+					{Name: "expr", Type: "string", Value: "it's $HOME"},
+					{Name: "neg", Type: "string", Value: "-it's $HOME"},
+					{Name: "tags", Type: "array", Value: []string{"web", "api"}},
+					{Name: "dryRun", Type: "boolean", Value: false},
+				}, ShellDialectPOSIX)
+				invoked := strings.Replace(formCmd, "mycli ", `"$KVX_TEST_EXE" -test.run=^TestShellQuoteEchoHelper$ -- `, 1)
+				cmd := exec.CommandContext(t.Context(), shPath, "-c", invoked)
+				cmd.Env = append(os.Environ(), "KVX_TEST_ECHO_ARGS=1", "KVX_TEST_EXE="+exe)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "cmd=%s output=%s", formCmd, string(out))
+				assert.Equal(t, []string{
+					"app's $prod",
+					"--greeting", "my world is 'cool'",
+					"--expr", "it's $HOME",
+					"--neg=-it's $HOME",
+					"--tags", "web,api",
+					"--dryRun=false",
+				}, parseEchoedArgs(t, out))
+			})
+
+			t.Run("BuildFormCommandWithDialect positional-kv end-to-end", func(t *testing.T) {
+				cfg := &FormDisplayConfig{
+					CommandPrefix: "mycli",
+					ArgStyle:      FormArgStylePositionalKV,
+				}
+				formCmd := BuildFormCommandWithDialect(cfg, []FormCommandArg{
+					{Name: "greeting", Type: "string", Value: "my world is 'cool'"},
+					{Name: "expr", Type: "string", Value: "it's $HOME $(whoami)"},
+					{Name: "tags", Type: "array", Value: []string{"web", "api"}},
+					{Name: "empty", Type: "string", Value: ""},
+					{Name: "dryRun", Type: "boolean", Value: false},
+				}, ShellDialectPOSIX)
+				invoked := strings.Replace(formCmd, "mycli ", `"$KVX_TEST_EXE" -test.run=^TestShellQuoteEchoHelper$ -- `, 1)
+				cmd := exec.CommandContext(t.Context(), shPath, "-c", invoked)
+				cmd.Env = append(os.Environ(), "KVX_TEST_ECHO_ARGS=1", "KVX_TEST_EXE="+exe)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "cmd=%s output=%s", formCmd, string(out))
+				assert.Equal(t, []string{
+					"greeting=my world is 'cool'",
+					"expr=it's $HOME $(whoami)",
+					"tags=web,api",
+					"empty=",
+					"dryRun=false",
+				}, parseEchoedArgs(t, out))
+			})
+		})
+	}
+
+	if pwshPath, err := exec.LookPath("pwsh"); err == nil {
+		t.Run("powershell pwsh", func(t *testing.T) {
+			t.Run("ShellQuote batch", func(t *testing.T) {
+				quotedArgs := make([]string, len(values))
+				for i, tc := range values {
+					quotedArgs[i] = ShellQuote(tc.input, ShellDialectPowerShell)
+				}
+				psCmd := `$PSNativeCommandArgumentPassing = 'Standard'; & $env:KVX_TEST_EXE '-test.run=^TestShellQuoteEchoHelper$' '--' ` + strings.Join(quotedArgs, " ")
+				cmd := exec.CommandContext(t.Context(), pwshPath, "-NoProfile", "-NonInteractive", "-Command", psCmd)
+				cmd.Env = append(os.Environ(), "KVX_TEST_ECHO_ARGS=1", "KVX_TEST_EXE="+exe)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "output=%s", string(out))
+				assert.Equal(t, wantInputs, parseEchoedArgs(t, out))
+			})
+
+			t.Run("BuildFormCommandWithDialect flags direct native invocation", func(t *testing.T) {
+				cfg := &FormDisplayConfig{
+					Target:                "app's $prod",
+					CommandPrefix:         "mycli {target}",
+					commandPrefixTemplate: "mycli {target}",
+					ArgStyle:              FormArgStyleFlags,
+				}
+				formCmd := BuildFormCommandWithDialect(cfg, []FormCommandArg{
+					{Name: "greeting", Type: "string", Value: "my world is 'cool'"},
+					{Name: "expr", Type: "string", Value: "it's $HOME"},
+					{Name: "neg", Type: "string", Value: "-it's $HOME"},
+					{Name: "tags", Type: "array", Value: []string{"web", "api"}},
+					{Name: "dryRun", Type: "boolean", Value: false},
+				}, ShellDialectPowerShell)
+				psCmd := `$PSNativeCommandArgumentPassing = 'Standard'; ` + strings.Replace(formCmd, "mycli ", `& $env:KVX_TEST_EXE '-test.run=^TestShellQuoteEchoHelper$' '--' `, 1)
+				cmd := exec.CommandContext(t.Context(), pwshPath, "-NoProfile", "-NonInteractive", "-Command", psCmd)
+				cmd.Env = append(os.Environ(), "KVX_TEST_ECHO_ARGS=1", "KVX_TEST_EXE="+exe)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "cmd=%s output=%s", formCmd, string(out))
+				assert.Equal(t, []string{
+					"app's $prod",
+					"--greeting", "my world is 'cool'",
+					"--expr", "it's $HOME",
+					"--neg=-it's $HOME",
+					"--tags", "web,api",
+					"--dryRun=false",
+				}, parseEchoedArgs(t, out))
+			})
+
+			t.Run("BuildFormCommandWithDialect json direct native invocation", func(t *testing.T) {
+				cfg := &FormDisplayConfig{
+					CommandPrefix: "mycli",
+					ArgStyle:      FormArgStyleJSON,
+				}
+				formCmd := BuildFormCommandWithDialect(cfg, []FormCommandArg{
+					{Name: "msg", Type: "string", Value: "hi"},
+					{Name: "note", Type: "string", Value: "x\u201d; Write-Output PWN; #"},
+				}, ShellDialectPowerShell)
+				psCmd := `$PSNativeCommandArgumentPassing = 'Standard'; ` + strings.Replace(formCmd, "mycli ", `& $env:KVX_TEST_EXE '-test.run=^TestShellQuoteEchoHelper$' '--' `, 1)
+				cmd := exec.CommandContext(t.Context(), pwshPath, "-NoProfile", "-NonInteractive", "-Command", psCmd)
+				cmd.Env = append(os.Environ(), "KVX_TEST_ECHO_ARGS=1", "KVX_TEST_EXE="+exe)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "cmd=%s output=%s", formCmd, string(out))
+				assert.Equal(t, []string{`{"msg":"hi","note":"x` + "\u201d" + `; Write-Output PWN; #"}`}, parseEchoedArgs(t, out))
+			})
+
+			t.Run("BuildFormCommandWithDialect positional-kv direct native invocation", func(t *testing.T) {
+				cfg := &FormDisplayConfig{
+					CommandPrefix: "mycli",
+					ArgStyle:      FormArgStylePositionalKV,
+				}
+				formCmd := BuildFormCommandWithDialect(cfg, []FormCommandArg{
+					{Name: "greeting", Type: "string", Value: "my world is 'cool'"},
+					{Name: "expr", Type: "string", Value: "it's $HOME $(whoami)"},
+					{Name: "tags", Type: "array", Value: []string{"web", "api"}},
+					{Name: "empty", Type: "string", Value: ""},
+					{Name: "dryRun", Type: "boolean", Value: false},
+				}, ShellDialectPowerShell)
+				psCmd := `$PSNativeCommandArgumentPassing = 'Standard'; ` + strings.Replace(formCmd, "mycli ", `& $env:KVX_TEST_EXE '-test.run=^TestShellQuoteEchoHelper$' '--' `, 1)
+				cmd := exec.CommandContext(t.Context(), pwshPath, "-NoProfile", "-NonInteractive", "-Command", psCmd)
+				cmd.Env = append(os.Environ(), "KVX_TEST_ECHO_ARGS=1", "KVX_TEST_EXE="+exe)
+				out, err := cmd.CombinedOutput()
+				require.NoError(t, err, "cmd=%s output=%s", formCmd, string(out))
+				assert.Equal(t, []string{
+					"greeting=my world is 'cool'",
+					"expr=it's $HOME $(whoami)",
+					"tags=web,api",
+					"empty=",
+					"dryRun=false",
+				}, parseEchoedArgs(t, out))
+			})
+		})
+	}
 }

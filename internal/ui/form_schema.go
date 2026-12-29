@@ -8,7 +8,10 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"os"
+	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -96,6 +99,13 @@ func ParseFormExtension(raw map[string]any) (*FormDisplayConfig, error) {
 			return nil, fmt.Errorf("display schema: form.argStyle must be a string, got %T", v)
 		}
 		fc.ArgStyle = s
+	}
+	if v, exists := raw["shellDialect"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("display schema: form.shellDialect must be a string, got %T", v)
+		}
+		fc.ShellDialect = ShellDialect(s)
 	}
 	if v, exists := raw["fieldOrder"]; exists && v != nil {
 		order, ok := parseSchemaStringSlice(v)
@@ -185,6 +195,14 @@ func ValidateFormDisplayConfig(fc *FormDisplayConfig) error {
 		return fmt.Errorf(
 			"display schema: form.argStyle: unknown style %q (expected %q, %q, or %q)",
 			fc.ArgStyle, FormArgStylePositionalKV, FormArgStyleFlags, FormArgStyleJSON,
+		)
+	}
+	switch fc.ShellDialect {
+	case "", ShellDialectAuto, ShellDialectPOSIX, ShellDialectPowerShell:
+	default:
+		return fmt.Errorf(
+			"display schema: form.shellDialect: unknown dialect %q (expected %q, %q, or %q)",
+			fc.ShellDialect, ShellDialectAuto, ShellDialectPOSIX, ShellDialectPowerShell,
 		)
 	}
 	for i, f := range fc.Fields {
@@ -789,6 +807,109 @@ type FormCommandArg struct {
 	IsSecret bool
 }
 
+// DetectShellDialect inspects the current OS and shell environment variables
+// to infer whether generated commands should target POSIX shells or PowerShell.
+func DetectShellDialect() ShellDialect {
+	return detectShellDialectFromEnv(
+		runtime.GOOS,
+		os.Getenv("MSYSTEM"),
+		os.Getenv("PSModulePath"),
+		os.Getenv("SHELL"),
+	)
+}
+
+func detectShellDialectFromEnv(goos, msystem, psModulePath, shell string) ShellDialect {
+	// MSYS2 / Git Bash environments on Windows set MSYSTEM and expect POSIX quoting.
+	if strings.TrimSpace(msystem) != "" {
+		return ShellDialectPOSIX
+	}
+	if strings.TrimSpace(psModulePath) != "" || goos == "windows" {
+		return ShellDialectPowerShell
+	}
+	if isPowerShellBinaryPath(shell) {
+		return ShellDialectPowerShell
+	}
+	return ShellDialectPOSIX
+}
+
+func isPowerShellBinaryPath(shell string) bool {
+	trimmed := strings.TrimSpace(shell)
+	if trimmed == "" {
+		return false
+	}
+	norm := strings.ReplaceAll(trimmed, `\`, "/")
+	base := strings.TrimSuffix(strings.ToLower(filepath.Base(norm)), ".exe")
+	return base == "pwsh" || base == "powershell"
+}
+
+// ResolveShellDialect resolves dialect into a concrete shell dialect
+// (ShellDialectPOSIX or ShellDialectPowerShell), auto-detecting when empty or
+// ShellDialectAuto.
+func ResolveShellDialect(dialect ShellDialect) ShellDialect {
+	switch dialect {
+	case ShellDialectPOSIX:
+		return ShellDialectPOSIX
+	case ShellDialectPowerShell:
+		return ShellDialectPowerShell
+	case "", ShellDialectAuto:
+		return DetectShellDialect()
+	default:
+		return DetectShellDialect()
+	}
+}
+
+var psSingleQuoteEscaper = strings.NewReplacer(
+	"'", "''",
+	"\u2018", "\u2018\u2018",
+	"\u2019", "\u2019\u2019",
+	"\u201a", "\u201a\u201a",
+	"\u201b", "\u201b\u201b",
+)
+
+// ShellQuote quotes s for safe literal interpolation in the target shell
+// dialect. Values containing spaces or single quotes without double-quote
+// metacharacters (", smart double quotes, $, `, \, !, %) are wrapped in double
+// quotes so they parse identically in Bash, Zsh, and PowerShell; other
+// non-bareword values use dialect-specific single-quote escaping.
+//
+// For ShellDialectPowerShell, quoting targets PowerShell 7.3+ with Standard
+// $PSNativeCommandArgumentPassing (and PowerShell cmdlets/functions); Windows
+// PowerShell 5.1 and Legacy native-argument mode strip embedded double quotes
+// when passing arguments to external native executables.
+func ShellQuote(s string, dialect ShellDialect) string {
+	s = StripControlRunes(s)
+	if s == "" {
+		return "''"
+	}
+	if s == MaskedSecretPlaceholder {
+		return "'" + MaskedSecretPlaceholder + "'"
+	}
+	resolved := ResolveShellDialect(dialect)
+	// PowerShell treats a leading '@' as splatting and ',' as an array operator,
+	// so only barewords safe in the resolved dialect remain unquoted.
+	if s[0] != '@' && isSafeShellBareword(s, resolved) {
+		return s
+	}
+	// PowerShell also recognizes Unicode smart double quotes (U+201C..U+201E) as
+	// double-quoted string delimiters, so exclude them from the "..." fast path.
+	if !strings.ContainsAny(s, "\"\u201c\u201d\u201e$`\\!%") {
+		return `"` + strings.ReplaceAll(s, `"`, "") + `"`
+	}
+	if resolved == ShellDialectPowerShell {
+		// PowerShell treats U+0027 and U+2018..U+201B identically as single-quote
+		// delimiters; double every delimiter so none closes the literal early.
+		return "'" + psSingleQuoteEscaper.Replace(s) + "'"
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func isSafeShellBareword(s string, resolvedDialect ShellDialect) bool {
+	if resolvedDialect == ShellDialectPowerShell && strings.ContainsRune(s, ',') {
+		return false
+	}
+	return isSafePOSIXBareword(s)
+}
+
 // POSIXShellQuote quotes s for safe literal interpolation in a POSIX shell.
 // Barewords containing only safe characters [a-zA-Z0-9_./:@+,-] are returned
 // unquoted; all other strings (including empty strings and wildcards like
@@ -840,15 +961,34 @@ func isSafePOSIXKey(s string) bool {
 }
 
 // BuildFormCommand formats resolved FormCommandArg entries into a shell-safe
-// command string according to FormDisplayConfig (argStyle, commandPrefix).
+// command string according to FormDisplayConfig (argStyle, shellDialect, commandPrefix).
 // Sensitive fields (IsSecret == true) are always masked with MaskedSecretPlaceholder,
 // and C0/C1 control characters are stripped so untrusted schemas cannot inject
 // newlines or terminal escape sequences into clipboard copies or stdout.
 func BuildFormCommand(cfg *FormDisplayConfig, args []FormCommandArg) string {
+	return BuildFormCommandWithDialect(cfg, args, cfg.EffectiveShellDialect())
+}
+
+// BuildFormCommandWithDialect formats resolved FormCommandArg entries using the
+// specified shell quoting dialect (auto-detecting when dialect is empty or
+// ShellDialectAuto).
+func BuildFormCommandWithDialect(cfg *FormDisplayConfig, args []FormCommandArg, dialect ShellDialect) string {
 	style := cfg.EffectiveArgStyle()
+	if dialect == "" {
+		dialect = cfg.EffectiveShellDialect()
+	}
+	resolvedDialect := ResolveShellDialect(dialect)
+
 	prefix := ""
 	if cfg != nil {
-		prefix = strings.TrimSpace(StripControlRunes(cfg.CommandPrefix))
+		rawPrefix := cfg.CommandPrefix
+		if cfg.commandPrefixTemplate != "" {
+			rawPrefix = cfg.commandPrefixTemplate
+		}
+		if strings.Contains(rawPrefix, "{target}") && cfg.Target != "" {
+			rawPrefix = strings.ReplaceAll(rawPrefix, "{target}", ShellQuote(cfg.Target, resolvedDialect))
+		}
+		prefix = strings.TrimSpace(StripControlRunes(rawPrefix))
 	}
 
 	if style == FormArgStyleJSON {
@@ -856,7 +996,7 @@ func BuildFormCommand(cfg *FormDisplayConfig, args []FormCommandArg) string {
 		if prefix == "" {
 			return jsonStr
 		}
-		return prefix + " " + POSIXShellQuote(jsonStr)
+		return prefix + " " + ShellQuote(jsonStr, resolvedDialect)
 	}
 
 	var tokens []string
@@ -872,10 +1012,13 @@ func BuildFormCommand(cfg *FormDisplayConfig, args []FormCommandArg) string {
 		switch style {
 		case FormArgStylePositionalKV:
 			valStr := StripControlRunes(formatFormArgString(arg))
-			if isSafePOSIXKey(cleanName) {
-				tokens = append(tokens, cleanName+"="+POSIXShellQuote(valStr))
+			quotedVal := ShellQuote(valStr, resolvedDialect)
+			// PowerShell does not concatenate mid-token quotes on unquoted positional arguments
+			// (such as key="a b"), so quote the full key=value token unless valStr is a bareword or masked secret.
+			if isSafePOSIXKey(cleanName) && (resolvedDialect != ShellDialectPowerShell || arg.IsSecret || quotedVal == valStr) {
+				tokens = append(tokens, cleanName+"="+quotedVal)
 			} else {
-				tokens = append(tokens, POSIXShellQuote(cleanName+"="+valStr))
+				tokens = append(tokens, ShellQuote(cleanName+"="+valStr, resolvedDialect))
 			}
 
 		case FormArgStyleFlags:
@@ -888,14 +1031,14 @@ func BuildFormCommand(cfg *FormDisplayConfig, args []FormCommandArg) string {
 					if isSafePOSIXKey(cleanName) {
 						tokens = append(tokens, rawFlag)
 					} else {
-						tokens = append(tokens, POSIXShellQuote(rawFlag))
+						tokens = append(tokens, ShellQuote(rawFlag, resolvedDialect))
 					}
 				} else {
 					rawFlag := "--" + cleanName + "=false"
 					if isSafePOSIXKey(cleanName) {
 						tokens = append(tokens, rawFlag)
 					} else {
-						tokens = append(tokens, POSIXShellQuote(rawFlag))
+						tokens = append(tokens, ShellQuote(rawFlag, resolvedDialect))
 					}
 				}
 				continue
@@ -903,18 +1046,19 @@ func BuildFormCommand(cfg *FormDisplayConfig, args []FormCommandArg) string {
 
 			valStr := StripControlRunes(formatFormArgString(arg))
 			if strings.HasPrefix(valStr, "-") {
-				if isSafePOSIXKey(cleanName) {
-					tokens = append(tokens, "--"+cleanName+"="+POSIXShellQuote(valStr))
+				quotedVal := ShellQuote(valStr, resolvedDialect)
+				if isSafePOSIXKey(cleanName) && (resolvedDialect != ShellDialectPowerShell || arg.IsSecret || quotedVal == valStr) {
+					tokens = append(tokens, "--"+cleanName+"="+quotedVal)
 				} else {
-					tokens = append(tokens, POSIXShellQuote("--"+cleanName+"="+valStr))
+					tokens = append(tokens, ShellQuote("--"+cleanName+"="+valStr, resolvedDialect))
 				}
 				continue
 			}
 
 			if isSafePOSIXKey(cleanName) {
-				tokens = append(tokens, "--"+cleanName, POSIXShellQuote(valStr))
+				tokens = append(tokens, "--"+cleanName, ShellQuote(valStr, resolvedDialect))
 			} else {
-				tokens = append(tokens, POSIXShellQuote("--"+cleanName), POSIXShellQuote(valStr))
+				tokens = append(tokens, ShellQuote("--"+cleanName, resolvedDialect), ShellQuote(valStr, resolvedDialect))
 			}
 		}
 	}

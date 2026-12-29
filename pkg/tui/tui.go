@@ -473,6 +473,9 @@ func configureModelFromConfig(m *ui.Model, cfg Config) {
 	if strings.TrimSpace(cfg.SummaryFooter) != "" {
 		m.SummaryFooter = cfg.SummaryFooter
 	}
+	if cfg.ShellDialect != "" {
+		m.FormShellDialect = cfg.ShellDialect
+	}
 }
 
 func applyColumnHintsToModel(m *ui.Model, cfg Config) {

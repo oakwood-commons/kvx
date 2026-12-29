@@ -191,9 +191,9 @@ func (m *Model) updateViewMode(node interface{}) {
 	// Root form view takes priority when x-kvx-form is declared without a parent list or graph.
 	if IsStandaloneFormSchema(m.DisplaySchema) {
 		m.ViewMode = "form"
-		m.FormViewState = buildFormViewModel(
+		m.FormViewState = buildFormViewModelWithDialect(
 			node, m.DisplaySchema, m.KeyMode, m.NoColor,
-			m.OnFormSubmit, m.OnFormPreview, m.WinWidth, m.WinHeight,
+			m.OnFormSubmit, m.OnFormPreview, m.WinWidth, m.WinHeight, m.FormShellDialect,
 		)
 		m.ListViewState = nil
 		m.DetailViewState = nil

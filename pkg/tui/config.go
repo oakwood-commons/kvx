@@ -73,6 +73,7 @@ type Config struct {
 	OnStatusInput              StatusInputSubmitFunc           // Optional callback invoked when text is submitted from StatusDisplayConfig.Input
 	OnFormSubmit               FormSubmitFunc                  // Optional callback invoked when an x-kvx-form is submitted
 	OnFormPreview              FormPreviewFunc                 // Optional callback invoked to preview/dry-run current x-kvx-form values
+	ShellDialect               ShellDialect                    // Optional shell quoting dialect for x-kvx-form commands ("auto", "posix", "powershell")
 	OpenURL                    func(url string) error          // Optional custom URL opener for status "open-url" actions (falls back to ui.OpenURL when nil)
 }
 

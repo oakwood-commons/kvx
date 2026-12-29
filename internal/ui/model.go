@@ -277,6 +277,7 @@ type Model struct {
 	OnFormSubmit           FormSubmitFunc                  // Optional callback invoked when x-kvx-form is submitted
 	OnFormPreview          FormPreviewFunc                 // Optional callback invoked to preview current x-kvx-form values
 	FormResult             *FormResult                     // Captured outcome of an interactive form session
+	FormShellDialect       ShellDialect                    // Optional shell quoting dialect override for x-kvx-form commands
 	FormParentState        *formParentReturnState          // Saved list/detail state when an item action opens a form
 	FormPreviewReturnState *formPreviewReturnState         // Saved form state when OnFormPreview pushes a preview node
 	DetailSourcePath       string                          // Path from which we drilled into detail view (to navigate back)
@@ -644,9 +645,9 @@ func (m *Model) openItemForm(formSchema *DisplaySchema, initValues any) (tea.Mod
 	m.DiffViewState = nil
 	m.GraphViewState = nil
 	m.PlanViewState = nil
-	m.FormViewState = buildFormViewModel(
+	m.FormViewState = buildFormViewModelWithDialect(
 		initValues, formSchema, m.KeyMode, m.NoColor,
-		m.OnFormSubmit, m.OnFormPreview, m.WinWidth, m.WinHeight,
+		m.OnFormSubmit, m.OnFormPreview, m.WinWidth, m.WinHeight, m.FormShellDialect,
 	)
 	m.applyLayout(true)
 	if m.FormViewState != nil {

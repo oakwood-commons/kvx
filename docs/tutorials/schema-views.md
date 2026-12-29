@@ -263,7 +263,7 @@ Key behaviors:
 
 ## Part 4: Interactive Forms & Command Builder (`x-kvx-form`)
 
-Attach `x-kvx-form` to an object JSON Schema (or per item inside `x-kvx-list` / `x-kvx-detail`) to render type-aware input widgets derived directly from standard JSON Schema `properties` and `required` keywords, alongside a live POSIX shell-escaped command preview and a focusable bottom action bar (`[ Submit ]  [ Preview ]  [ Copy Command ]`).
+Attach `x-kvx-form` to an object JSON Schema (or per item inside `x-kvx-list` / `x-kvx-detail`) to render type-aware input widgets derived directly from standard JSON Schema `properties` and `required` keywords, alongside a live shell-escaped command preview and a focusable bottom action bar (`[ Submit ]  [ Preview ]  [ Copy Command ]  [ Shell: Bash ]`). Values containing spaces or single quotes without shell-expansion metacharacters use cross-shell double quotes (for example `"my world is 'cool'"`), while values containing metacharacters (`"`, `$`, `` ` ``, `\`, `!`, `%`) use dialect-specific single-quote escaping (`'\''` in POSIX shells, `''` in PowerShell).
 
 ### Declaring `x-kvx-form` in JSON Schema
 
@@ -331,6 +331,7 @@ Attach `x-kvx-form` to an object JSON Schema (or per item inside `x-kvx-list` / 
 | `target` | `string` | Target command, solution, or operation identifier returned in `FormResult.Target` |
 | `commandPrefix` | `string` | Prefix prepended to assembled arguments (supports `{target}` when attached to list/detail items) |
 | `argStyle` | `string` | `"flags"` (`--key value` / `--bool-flag`, default), `"positional-kv"` (`key=value`), or `"json"` |
+| `shellDialect` | `string` | Target shell quoting dialect: `"auto"` (detect from `MSYSTEM`, `PSModulePath`, `SHELL`, and OS; default), `"posix"`, or `"powershell"` (PowerShell 7.3+ with Standard `$PSNativeCommandArgumentPassing`; Windows PowerShell 5.1 and Legacy mode strip embedded double quotes on native executables) |
 | `fieldOrder` | `[]string` | Explicit field ordering; remaining fields sort required-first, then alphabetical |
 | `omitDefaults` | `bool` | Omit untouched default values from the command preview (default: `true`) |
 | `schemaField` / `valuesField` | `string` | Optional item keys for nested per-item schema and initial values inside `x-kvx-list`, `x-kvx-detail`, or `x-kvx-graph` |
@@ -347,6 +348,7 @@ Attach `x-kvx-form` to an object JSON Schema (or per item inside `x-kvx-list` / 
   - **Submit**: `Ctrl+s` (`vim` / `emacs`), `F9` (`function`), or `Enter` on `[ Submit ]`.
   - **Preview / Dry-Run** *(when `Config.OnFormPreview` is set)*: `Alt+d` (`vim` / `emacs`), `F8` (`function`), or `Enter` on `[ Preview ]` (`Esc` returns from the preview screen with all field values preserved).
   - **Copy Command**: `Alt+w` (`emacs`), `F5` (`function`), `y` on a non-text widget or action button (`vim`), or `Enter` on `[ Copy Command ]`.
+  - **Toggle Shell**: `Alt+t` (`vim` / `emacs`), `F6` (`function`), or `Enter` / `Space` on `[ Shell: Bash ]` / `[ Shell: PowerShell ]` to switch command preview quoting live (programmatic callers can also set `tui.Config{ShellDialect: ...}`).
 
 Run standalone from the CLI (no input data file required):
 
