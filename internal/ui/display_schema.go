@@ -315,6 +315,17 @@ type GraphDisplayConfig = formatter.GraphDisplayConfig
 // PlanDisplayConfig controls phased execution plan extraction and rendering (x-kvx-plan).
 type PlanDisplayConfig = formatter.PlanDisplayConfig
 
+// ShellDialect selects the target shell syntax used to quote CLI command previews
+// and returned FormResult.Command strings.
+type ShellDialect string
+
+// Shell quoting dialect constants for FormDisplayConfig, Config, DetectShellDialect, and ShellQuote.
+const (
+	ShellDialectAuto       ShellDialect = "auto"
+	ShellDialectPOSIX      ShellDialect = "posix"
+	ShellDialectPowerShell ShellDialect = "powershell"
+)
+
 // Argument style constants for FormDisplayConfig.
 const (
 	FormArgStylePositionalKV = "positional-kv"
@@ -342,6 +353,13 @@ type FormDisplayConfig struct {
 	// "positional-kv" (key=value), "flags" (--key value / --bool-flag, default), or "json".
 	ArgStyle string `json:"argStyle,omitempty" yaml:"argStyle,omitempty"`
 
+	// ShellDialect selects the shell quoting dialect for assembled CLI commands:
+	// "auto" (detect from environment/OS, default), "posix" (Bash/Zsh/sh), or
+	// "powershell" (PowerShell 7.3+ with Standard $PSNativeCommandArgumentPassing;
+	// Windows PowerShell 5.1 and Legacy native-argument mode strip embedded double
+	// quotes on native executables).
+	ShellDialect ShellDialect `json:"shellDialect,omitempty" yaml:"shellDialect,omitempty"`
+
 	// FieldOrder specifies explicit field ordering; remaining fields fall back to
 	// required fields first, then alphabetical order.
 	FieldOrder []string `json:"fieldOrder,omitempty" yaml:"fieldOrder,omitempty"`
@@ -367,6 +385,8 @@ type FormDisplayConfig struct {
 	// Fields holds the ordered typed field definitions extracted from JSON Schema
 	// properties and required arrays (or supplied programmatically in Go).
 	Fields []FormFieldSchema `json:"fields,omitempty" yaml:"fields,omitempty"`
+
+	commandPrefixTemplate string `json:"-" yaml:"-"`
 }
 
 // EffectiveOmitDefaults reports whether default values should be omitted from
@@ -385,6 +405,15 @@ func (fc *FormDisplayConfig) EffectiveArgStyle() string {
 		return FormArgStyleFlags
 	}
 	return fc.ArgStyle
+}
+
+// EffectiveShellDialect returns the configured ShellDialect, defaulting to
+// ShellDialectAuto when fc is nil or ShellDialect is empty.
+func (fc *FormDisplayConfig) EffectiveShellDialect() ShellDialect {
+	if fc == nil || fc.ShellDialect == "" {
+		return ShellDialectAuto
+	}
+	return fc.ShellDialect
 }
 
 // FormFieldSchema describes a single input field extracted from JSON Schema

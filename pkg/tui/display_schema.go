@@ -65,16 +65,39 @@ type FormFieldSchema = ui.FormFieldSchema
 // FormResult carries the outcome of an interactive form session.
 type FormResult = ui.FormResult
 
+// ShellDialect selects the target shell syntax used to quote CLI command previews
+// and returned FormResult.Command strings ("auto", "posix", or "powershell").
+// PowerShell quoting targets PowerShell 7.3+ with Standard
+// $PSNativeCommandArgumentPassing; Windows PowerShell 5.1 and Legacy
+// native-argument mode strip embedded double quotes on native executables.
+type ShellDialect = ui.ShellDialect
+
 // Argument style constants for FormDisplayConfig.
 const (
 	FormArgStylePositionalKV = ui.FormArgStylePositionalKV
 	FormArgStyleFlags        = ui.FormArgStyleFlags
 	FormArgStyleJSON         = ui.FormArgStyleJSON
 
+	// Shell dialect constants for FormDisplayConfig, Config, DetectShellDialect, and ShellQuote.
+	ShellDialectAuto       = ui.ShellDialectAuto
+	ShellDialectPOSIX      = ui.ShellDialectPOSIX
+	ShellDialectPowerShell = ui.ShellDialectPowerShell
+
 	// MaskedSecretPlaceholder is substituted for writeOnly and password values in
 	// displayed or copied commands and redacted preview maps.
 	MaskedSecretPlaceholder = ui.MaskedSecretPlaceholder
 )
+
+// DetectShellDialect inspects the current OS and shell environment variables to
+// infer whether generated commands should target POSIX shells or PowerShell.
+func DetectShellDialect() ShellDialect {
+	return ui.DetectShellDialect()
+}
+
+// ShellQuote quotes s for safe literal interpolation in the specified shell dialect.
+func ShellQuote(s string, dialect ShellDialect) string {
+	return ui.ShellQuote(s, dialect)
+}
 
 // RedactFormSecrets returns a shallow copy of values with any secret fields in fc
 // replaced by [MaskedSecretPlaceholder] so preview payloads do not expose raw secrets.

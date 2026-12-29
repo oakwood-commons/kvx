@@ -269,6 +269,7 @@ func (m *Model) copySplitConfigTo(dst *Model) {
 	dst.OnStatusInput = m.OnStatusInput
 	dst.OnFormSubmit = m.OnFormSubmit
 	dst.OnFormPreview = m.OnFormPreview
+	dst.FormShellDialect = m.FormShellDialect
 	dst.OpenURLFn = m.OpenURLFn
 	dst.SplitFocusedRight = false
 	dst.SplitRightScroll = 0

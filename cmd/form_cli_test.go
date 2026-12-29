@@ -10,6 +10,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/oakwood-commons/kvx/internal/ui"
 )
 
 func TestCLI_FormStandaloneSnapshotInteractiveAndNonInteractive(t *testing.T) {
@@ -31,7 +33,11 @@ func TestCLI_FormStandaloneSnapshotInteractiveAndNonInteractive(t *testing.T) {
 		assert.Contains(t, out, "--environment staging")
 		assert.Contains(t, out, "--replicas 5")
 		assert.Contains(t, out, "--dryRun")
-		assert.Contains(t, out, "--tags web,api")
+		if ui.DetectShellDialect() == ui.ShellDialectPowerShell {
+			assert.Contains(t, out, `--tags "web,api"`)
+		} else {
+			assert.Contains(t, out, "--tags web,api")
+		}
 		assert.Contains(t, out, "--apiToken '********'")
 		assert.NotContains(t, out, "my-secret-key")
 		assert.NotContains(t, out, "Usage:")
@@ -183,5 +189,58 @@ func TestCLI_FormStandaloneSnapshotInteractiveAndNonInteractive(t *testing.T) {
 			"--press", "<F10>",
 		})
 		assert.Equal(t, "acme-cli run edge-api env=prod", strings.TrimSpace(out))
+	})
+
+	t.Run("shellDialect schema and interactive Alt+t toggle emit PowerShell quoting", func(t *testing.T) {
+		prevFn := getProgramOptionsFn
+		getProgramOptionsFn = func() ([]tea.ProgramOption, func()) {
+			return []tea.ProgramOption{tea.WithoutRenderer(), tea.WithInput(bytes.NewReader(nil))}, func() {}
+		}
+		defer func() { getProgramOptionsFn = prevFn }()
+
+		tmpDir := t.TempDir()
+		posixSchemaFile := filepath.Join(tmpDir, "posix_form.json")
+		require.NoError(t, os.WriteFile(posixSchemaFile, []byte(`{
+		  "type": "object",
+		  "x-kvx-form": {
+		    "title": "Shell Dialect Form",
+		    "commandPrefix": "acme-cli say",
+		    "shellDialect": "posix"
+		  },
+		  "properties": {
+		    "msg": { "type": "string" }
+		  }
+		}`), 0o600))
+
+		// Toggle from posix -> powershell with Alt+t before Ctrl+s submit.
+		out := runCLI(t, []string{
+			"kvx",
+			"--schema", posixSchemaFile,
+			"-i",
+			"--no-color",
+			"--width", "96",
+			"--height", "22",
+			"--press", "it's $HOME<Alt+t><Ctrl+s>",
+		})
+		assert.Equal(t, `acme-cli say --msg 'it''s $HOME'`, strings.TrimSpace(out))
+
+		pwshSchemaFile := filepath.Join(tmpDir, "pwsh_form.json")
+		require.NoError(t, os.WriteFile(pwshSchemaFile, []byte(`{
+		  "type": "object",
+		  "x-kvx-form": {
+		    "title": "PowerShell Form",
+		    "commandPrefix": "acme-cli say",
+		    "shellDialect": "powershell"
+		  },
+		  "properties": {
+		    "msg": { "type": "string" },
+		    "tags": { "type": "array" }
+		  }
+		}`), 0o600))
+		valuesFile := filepath.Join(tmpDir, "pwsh_values.json")
+		require.NoError(t, os.WriteFile(valuesFile, []byte(`{"msg":"it's $HOME","tags":["web","api"]}`), 0o600))
+
+		plainOut := runCLI(t, []string{"kvx", valuesFile, "--schema", pwshSchemaFile, "--no-color"})
+		assert.Contains(t, plainOut, `Command: acme-cli say --msg 'it''s $HOME' --tags "web,api"`)
 	})
 }

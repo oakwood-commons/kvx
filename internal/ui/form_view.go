@@ -40,6 +40,7 @@ const (
 	formActionSubmit formActionKind = iota
 	formActionPreview
 	formActionCopyCommand
+	formActionToggleShell
 )
 
 const (
@@ -67,10 +68,11 @@ type formFieldState struct {
 
 // FormViewModel holds state for the interactive schema-driven form and command builder.
 type FormViewModel struct {
-	Config  *FormDisplayConfig
-	Fields  []formFieldState
-	KeyMode KeyMode
-	NoColor bool
+	Config       *FormDisplayConfig
+	Fields       []formFieldState
+	KeyMode      KeyMode
+	ShellDialect ShellDialect
+	NoColor      bool
 
 	FocusIdx      int
 	ScrollTop     int
@@ -187,6 +189,26 @@ func buildFormViewModel(
 	onPreview FormPreviewFunc,
 	width, height int,
 ) *FormViewModel {
+	return buildFormViewModelWithDialect(node, schema, keyMode, noColor, onSubmit, onPreview, width, height, "")
+}
+
+func resolveInitialFormShellDialect(override ShellDialect, cfg *FormDisplayConfig) ShellDialect {
+	if override != "" {
+		return ResolveShellDialect(override)
+	}
+	return ResolveShellDialect(cfg.EffectiveShellDialect())
+}
+
+func buildFormViewModelWithDialect(
+	node any,
+	schema *DisplaySchema,
+	keyMode KeyMode,
+	noColor bool,
+	onSubmit FormSubmitFunc,
+	onPreview FormPreviewFunc,
+	width, height int,
+	shellDialect ShellDialect,
+) *FormViewModel {
 	if schema == nil || schema.Form == nil {
 		return nil
 	}
@@ -222,6 +244,7 @@ func buildFormViewModel(
 		Config:          cfg,
 		Fields:          fields,
 		KeyMode:         keyMode,
+		ShellDialect:    resolveInitialFormShellDialect(shellDialect, cfg),
 		NoColor:         noColor,
 		OnFormSubmit:    onSubmit,
 		OnFormPreview:   onPreview,
@@ -516,9 +539,9 @@ func (fv *FormViewModel) IsMaskedInput() bool {
 
 func (fv *FormViewModel) availableActions() []formActionKind {
 	if fv != nil && fv.OnFormPreview != nil {
-		return []formActionKind{formActionSubmit, formActionPreview, formActionCopyCommand}
+		return []formActionKind{formActionSubmit, formActionPreview, formActionCopyCommand, formActionToggleShell}
 	}
-	return []formActionKind{formActionSubmit, formActionCopyCommand}
+	return []formActionKind{formActionSubmit, formActionCopyCommand, formActionToggleShell}
 }
 
 func (fv *FormViewModel) totalFocusStops() int {
@@ -623,19 +646,22 @@ func (fv *FormViewModel) FooterBar() string {
 	}
 
 	var parts []string
+	var shellKey string
 	switch fv.KeyMode {
 	case KeyModeEmacs:
 		parts = append(parts, fkeyStyle.Render("F1"), "help", fkeyStyle.Render("Tab/C-n/p"), "field", fkeyStyle.Render("C-s"), "submit")
 		if fv.OnFormPreview != nil {
 			parts = append(parts, fkeyStyle.Render("M-d"), "preview")
 		}
-		parts = append(parts, fkeyStyle.Render("M-w"), "copy cmd", fkeyStyle.Render("Esc"), "cancel")
+		parts = append(parts, fkeyStyle.Render("M-w"), "copy cmd")
+		shellKey = "M-t"
 	case KeyModeFunction:
 		parts = append(parts, fkeyStyle.Render("F1"), "help", fkeyStyle.Render("Tab/↑↓"), "field", fkeyStyle.Render("F9"), "submit")
 		if fv.OnFormPreview != nil {
 			parts = append(parts, fkeyStyle.Render("F8"), "preview")
 		}
-		parts = append(parts, fkeyStyle.Render("F5"), "copy cmd", fkeyStyle.Render("Esc"), "cancel")
+		parts = append(parts, fkeyStyle.Render("F5"), "copy cmd")
+		shellKey = "F6"
 	case KeyModeVim:
 		fallthrough
 	default:
@@ -646,8 +672,19 @@ func (fv *FormViewModel) FooterBar() string {
 		if !fv.EnumPopupOpen && !fv.HasFocusedTextInput() {
 			parts = append(parts, fkeyStyle.Render("y"), "copy cmd")
 		}
-		parts = append(parts, fkeyStyle.Render("Esc"), "cancel")
+		shellKey = "Alt+t"
 	}
+
+	if !fv.EnumPopupOpen && shellKey != "" {
+		withShell := make([]string, 0, len(parts)+4)
+		withShell = append(withShell, parts...)
+		withShell = append(withShell, fkeyStyle.Render(shellKey), "shell", fkeyStyle.Render("Esc"), "cancel")
+		withShellStr := strings.Join(withShell, " ")
+		if fv.Width <= 0 || ansiVisibleWidth(withShellStr) < fv.Width {
+			return withShellStr
+		}
+	}
+	parts = append(parts, fkeyStyle.Render("Esc"), "cancel")
 	return strings.Join(parts, " ")
 }
 
@@ -810,6 +847,9 @@ func (fv *FormViewModel) handleKeyWithHandled(msg tea.KeyPressMsg) (*FormViewMod
 	if fv.isCopyCommandShortcut(keyStr) {
 		return fv, fv.copyCommandToClipboard(), true
 	}
+	if fv.isToggleShellShortcut(keyStr) {
+		return fv, fv.toggleShellDialect(), true
+	}
 	if fv.isCancelShortcut(keyStr) {
 		fv.PendingSyncAction = "cancel"
 		return fv, func() tea.Msg { return formCancelMsg{} }, true
@@ -905,6 +945,17 @@ func (fv *FormViewModel) isCopyCommandShortcut(keyStr string) bool {
 	}
 }
 
+func (fv *FormViewModel) isToggleShellShortcut(keyStr string) bool {
+	switch fv.KeyMode {
+	case KeyModeFunction:
+		return keyStr == "f6"
+	case KeyModeVim, KeyModeEmacs:
+		return keyStr == "alt+t"
+	default:
+		return keyStr == "alt+t"
+	}
+}
+
 func (fv *FormViewModel) isCancelShortcut(keyStr string) bool {
 	if keyStr == "esc" {
 		return true
@@ -985,6 +1036,8 @@ func (fv *FormViewModel) handleActionBarKey(keyStr string) (*FormViewModel, tea.
 			return fv, fv.triggerPreview(), true
 		case formActionCopyCommand:
 			return fv, fv.copyCommandToClipboard(), true
+		case formActionToggleShell:
+			return fv, fv.toggleShellDialect(), true
 		}
 	}
 	if isStatusFunctionKey(keyStr) {
@@ -1716,6 +1769,26 @@ func (fv *FormViewModel) setFlash(msg string, isErr bool) tea.Cmd {
 	})
 }
 
+func (fv *FormViewModel) effectiveShellDialect() ShellDialect {
+	if fv != nil && (fv.ShellDialect == ShellDialectPOSIX || fv.ShellDialect == ShellDialectPowerShell) {
+		return fv.ShellDialect
+	}
+	var cfg *FormDisplayConfig
+	if fv != nil {
+		cfg = fv.Config
+	}
+	return resolveInitialFormShellDialect("", cfg)
+}
+
+func (fv *FormViewModel) toggleShellDialect() tea.Cmd {
+	if fv.effectiveShellDialect() == ShellDialectPowerShell {
+		fv.ShellDialect = ShellDialectPOSIX
+		return fv.setFlash("✓ Command shell: Bash", false)
+	}
+	fv.ShellDialect = ShellDialectPowerShell
+	return fv.setFlash("✓ Command shell: PowerShell", false)
+}
+
 func (fv *FormViewModel) copyCommandToClipboard() tea.Cmd {
 	cmdStr := fv.CurrentCommand()
 	if err := CopyToClipboard(cmdStr); err != nil {
@@ -1770,7 +1843,7 @@ func (fv *FormViewModel) triggerPreview() tea.Cmd {
 	return asyncCmd
 }
 
-// CurrentCommand builds the live POSIX shell-escaped command string (with masked secrets).
+// CurrentCommand builds the live shell-escaped command string (with masked secrets).
 func (fv *FormViewModel) CurrentCommand() string {
 	if fv == nil || fv.Config == nil {
 		return ""
@@ -1805,7 +1878,7 @@ func (fv *FormViewModel) CurrentCommand() string {
 		})
 	}
 
-	return BuildFormCommand(fv.Config, args)
+	return BuildFormCommandWithDialect(fv.Config, args, fv.effectiveShellDialect())
 }
 
 // BuildResult constructs a FormResult from the current form values and command state.
@@ -2670,29 +2743,39 @@ func (fv *FormViewModel) renderActionBarLine(innerW int, th Theme, noColor bool)
 		activeBtn = fv.FocusIdx - len(fv.Fields)
 	}
 
-	compact := innerW < 52
-	singleActive := compact && innerW < 30 && activeBtn >= 0 && activeBtn < len(actions)
+	shellLabel := "Bash"
+	shellCompact := "Bash"
+	if fv.effectiveShellDialect() == ShellDialectPowerShell {
+		shellLabel = "PowerShell"
+		shellCompact = "PWSH"
+	}
 
-	renderBtn := func(idx int, act formActionKind) string {
+	renderBtn := func(idx int, act formActionKind, useCompact bool) string {
 		var label string
 		switch act {
 		case formActionSubmit:
-			if compact {
+			if useCompact {
 				label = "[Submit]"
 			} else {
 				label = "[ Submit ]"
 			}
 		case formActionPreview:
-			if compact {
+			if useCompact {
 				label = "[Preview]"
 			} else {
 				label = "[ Preview ]"
 			}
 		case formActionCopyCommand:
-			if compact {
+			if useCompact {
 				label = "[Copy]"
 			} else {
 				label = "[ Copy Command ]"
+			}
+		case formActionToggleShell:
+			if useCompact {
+				label = "[" + shellCompact + "]"
+			} else {
+				label = "[ Shell: " + shellLabel + " ]"
 			}
 		}
 		focused := idx == activeBtn
@@ -2707,25 +2790,37 @@ func (fv *FormViewModel) renderActionBarLine(innerW int, th Theme, noColor bool)
 		if !noColor && th.KeyColor != nil {
 			btnStyle = btnStyle.Foreground(th.KeyColor)
 		}
-		if compact {
+		if useCompact {
 			return btnStyle.Render(label)
 		}
 		return "  " + btnStyle.Render(label)
 	}
 
-	if singleActive {
-		return clampANSITextWidth("  "+renderBtn(activeBtn, actions[activeBtn]), innerW)
+	renderBar := func(useCompact bool) string {
+		parts := make([]string, 0, len(actions))
+		for i, act := range actions {
+			parts = append(parts, renderBtn(i, act, useCompact))
+		}
+		sep := "  "
+		if useCompact {
+			sep = " "
+		}
+		return "  " + strings.Join(parts, sep)
 	}
 
-	parts := make([]string, 0, len(actions))
-	for i, act := range actions {
-		parts = append(parts, renderBtn(i, act))
+	compact := innerW < 52
+	if compact && innerW < 30 && activeBtn >= 0 && activeBtn < len(actions) {
+		return clampANSITextWidth("  "+renderBtn(activeBtn, actions[activeBtn], true), innerW)
 	}
-	sep := "  "
-	if compact {
-		sep = " "
+
+	line := renderBar(compact)
+	if !compact && ansiVisibleWidth(line) > innerW {
+		line = renderBar(true)
 	}
-	return clampANSITextWidth("  "+strings.Join(parts, sep), innerW)
+	if ansiVisibleWidth(line) > innerW && activeBtn >= 0 && activeBtn < len(actions) {
+		return clampANSITextWidth("  "+renderBtn(activeBtn, actions[activeBtn], true), innerW)
+	}
+	return clampANSITextWidth(line, innerW)
 }
 
 func (fv *FormViewModel) renderEnumPopup(innerW, height int, th Theme, noColor bool) string {
@@ -3003,8 +3098,11 @@ func resolveItemFormSchema(itemNode any, parentSchema *DisplaySchema) (*DisplayS
 	if merged.Title == "" && merged.Target != "" {
 		merged.Title = merged.Target
 	}
+	if merged.CommandPrefix != "" {
+		merged.commandPrefixTemplate = merged.CommandPrefix
+	}
 	if strings.Contains(merged.CommandPrefix, "{target}") && merged.Target != "" {
-		merged.CommandPrefix = strings.ReplaceAll(merged.CommandPrefix, "{target}", POSIXShellQuote(merged.Target))
+		merged.CommandPrefix = strings.ReplaceAll(merged.CommandPrefix, "{target}", ShellQuote(merged.Target, merged.EffectiveShellDialect()))
 	}
 
 	var initValues any = map[string]any{}
@@ -3190,9 +3288,13 @@ func mergeFormConfigs(layers ...*FormDisplayConfig) *FormDisplayConfig {
 		}
 		if src.CommandPrefix != "" {
 			out.CommandPrefix = src.CommandPrefix
+			out.commandPrefixTemplate = src.commandPrefixTemplate
 		}
 		if src.ArgStyle != "" {
 			out.ArgStyle = src.ArgStyle
+		}
+		if src.ShellDialect != "" {
+			out.ShellDialect = src.ShellDialect
 		}
 		if len(src.FieldOrder) > 0 {
 			cp := make([]string, len(src.FieldOrder))
@@ -3718,7 +3820,7 @@ func ResolvePlainTextForm(data any, ds *DisplaySchema) ([]FormSummaryField, stri
 			DisplayVal: displayVal,
 		})
 	}
-	return fields, BuildFormCommand(fv.Config, args), true
+	return fields, BuildFormCommandWithDialect(fv.Config, args, fv.effectiveShellDialect()), true
 }
 
 func formatFormSummaryValue(v any) string {
