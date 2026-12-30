@@ -956,8 +956,8 @@ func renderDiffView(dv *DiffViewModel, noColor bool) string {
 		threshold = dv.Config.SplitWidthThreshold
 	}
 
-	beforeLines := formatDiffPaneLines(selItem.Before, selItem.HasBefore)
-	afterLines := formatDiffPaneLines(selItem.After, selItem.HasAfter)
+	beforeLines := formatDiffEntryPaneLines(selItem, false)
+	afterLines := formatDiffEntryPaneLines(selItem, true)
 
 	if outerWidth >= threshold && innerW >= 15 {
 		paneLines := renderSideBySidePane(
@@ -1138,12 +1138,52 @@ func renderStackedPane(
 	return out
 }
 
-func formatDiffPaneLines(val any, present bool) []string {
+func formatDiffEntryPaneLines(item DiffViewItem, isAfter bool) []string {
+	val := item.Before
+	present := item.HasBefore
+	if isAfter {
+		val = item.After
+		present = item.HasAfter
+	}
 	if !present {
 		return []string{"(none)"}
 	}
 	if val == nil {
-		return []string{"null"}
+		fallback := ""
+		trimmedDetail := strings.TrimSpace(item.Detail)
+		switch item.Kind {
+		case DiffKindFilterAdded:
+			if trimmedDetail != "" {
+				fallback = trimmedDetail
+			} else {
+				fallback = "(added)"
+			}
+		case DiffKindFilterRemoved:
+			if trimmedDetail != "" {
+				fallback = trimmedDetail
+			} else {
+				fallback = "(removed)"
+			}
+		default:
+			if isAfter && trimmedDetail != "" {
+				fallback = trimmedDetail
+			} else {
+				fallback = "(none)"
+			}
+		}
+		norm := strings.ReplaceAll(strings.ReplaceAll(fallback, "\r\n", "\n"), "\r", "\n")
+		rawLines := strings.Split(norm, "\n")
+		for i, l := range rawLines {
+			rawLines[i] = escapeDiffControlChars(l)
+		}
+		return rawLines
+	}
+	return formatDiffPaneLines(val, present)
+}
+
+func formatDiffPaneLines(val any, present bool) []string {
+	if !present || val == nil {
+		return []string{"(none)"}
 	}
 	switch v := val.(type) {
 	case string:

@@ -70,7 +70,7 @@ func TestRolloutSnapshot_RendersDeterministically(t *testing.T) {
 	require.NoError(t, err)
 
 	cfg := rolloutTUIConfig("midnight", true, rolloutDisplaySchema())
-	cfg.Width = 104
+	cfg.Width = 108
 	cfg.Height = 24
 
 	frame := tui.RenderSnapshot(root, cfg)

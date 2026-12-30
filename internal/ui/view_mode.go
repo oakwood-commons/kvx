@@ -494,8 +494,7 @@ func (m *Model) syncViewDimensions(width, height int) {
 		m.DiffViewState.Height = height
 	}
 	if m.GraphViewState != nil {
-		m.GraphViewState.Width = width
-		m.GraphViewState.Height = height
+		m.GraphViewState.SetSize(width, height)
 	}
 	if m.PlanViewState != nil {
 		m.PlanViewState.SetSize(width, height)

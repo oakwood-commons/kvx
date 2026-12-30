@@ -146,7 +146,7 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 		m.MapFilterInput.SetCursor(len(m.MapFilterQuery))
 		inputRef = &m.MapFilterInput
 	}
-	title := strings.TrimSpace(opts.AppName)
+	title := strings.TrimSpace(escapeDiffControlChars(opts.AppName))
 	if title == "" {
 		title = "kvx"
 	}
@@ -154,8 +154,10 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 	// border so it appears once (top border only, not repeated in the content
 	// area or bottom border).
 	if cv := m.activeCustomView(); cv != nil {
-		if t := cv.Title(); t != "" {
+		if t := strings.TrimSpace(escapeDiffControlChars(cv.Title())); t != "" {
 			title = t
+		} else if dt := formatDetailTitle("", m.DisplaySchema); dt != "" {
+			title = dt
 		}
 	}
 
@@ -350,14 +352,20 @@ func panelLayoutStateFromModel(m *Model, opts PanelLayoutModelOptions) PanelLayo
 	}
 
 	// Custom view provides its own footer (action bar with copy/open/quit keys).
-	if cv := m.activeCustomView(); cv != nil {
-		if bar := cv.FooterBar(); bar != "" {
-			state.CustomFooter = bar
+	extraHint := m.activeItemFormFooterHint()
+	if !m.InputFocused {
+		if cv := m.activeCustomView(); cv != nil {
+			if gv, isGraph := cv.(*GraphViewModel); isGraph {
+				if bar := gv.footerBarWithHint(extraHint); bar != "" {
+					state.CustomFooter = bar
+					extraHint = ""
+				}
+			} else if bar := cv.FooterBar(); bar != "" {
+				state.CustomFooter = bar
+			}
 		}
 	}
-	if state.CustomFooter == "" {
-		state.ExtraFooterHint = m.activeItemFormFooterHint()
-	}
+	state.ExtraFooterHint = extraHint
 
 	return state
 }

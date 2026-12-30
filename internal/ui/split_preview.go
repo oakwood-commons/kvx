@@ -626,13 +626,12 @@ func (m *Model) buildSplitPreviewContent(item any, fallbackTitle string, rightWi
 				EscapeControls:     true,
 			})
 			if dv != nil {
-				if dvTitle := strings.TrimSpace(escapeDiffControlChars(dv.Title())); dvTitle != "" {
-					cleanIcon := escapeDiffControlChars(schema.Icon)
-					if cleanIcon != "" {
-						title = cleanIcon + " " + dvTitle
-					} else {
-						title = dvTitle
-					}
+				rawDetailTitle := dv.TitleText
+				if strings.TrimSpace(escapeDiffControlChars(rawDetailTitle)) == "" {
+					rawDetailTitle = fallbackTitle
+				}
+				if dvTitle := formatDetailTitle(rawDetailTitle, schema); dvTitle != "" {
+					title = dvTitle
 				}
 				th := CurrentTheme()
 				var detailLines []string

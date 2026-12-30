@@ -78,7 +78,7 @@ type PanelLayoutState struct {
 	CustomFooterLabel string
 	// CustomFooter replaces the default footer bar when set (e.g. status view action bar).
 	CustomFooter string
-	// ExtraFooterHint appends an item-level action hint to the default footer bar when CustomFooter is empty.
+	// ExtraFooterHint appends an item-level action hint to the footer bar (placed before quit when space permits).
 	ExtraFooterHint string
 
 	// Master-detail split preview pane state (splitting only the main data panel region).
@@ -694,14 +694,18 @@ func RenderPanelLayout(state PanelLayoutState) string {
 		var leftFooter string
 		if state.CustomFooter != "" {
 			leftFooter = state.CustomFooter
-		} else {
-			leftFooter = renderFooterWithSplit(state.NoColor, state.AllowEditInput, state.HideCopy, state.ShowViewToggle, state.ShowSplitToggle, state.ExprMode, bottomWidth, state.KeyMode)
-			if state.ExtraFooterHint != "" {
+			if !state.ExprMode && state.ExtraFooterHint != "" {
 				candidate := leftFooter + " " + state.ExtraFooterHint
 				if ansiVisibleWidth(candidate) <= bottomWidth {
 					leftFooter = candidate
 				}
 			}
+		} else {
+			extra := ""
+			if !state.ExprMode {
+				extra = state.ExtraFooterHint
+			}
+			leftFooter = renderFooterWithSplitAndHint(state.NoColor, state.AllowEditInput, state.HideCopy, state.ShowViewToggle, state.ShowSplitToggle, state.ExprMode, bottomWidth, state.KeyMode, extra)
 		}
 		if strings.TrimSpace(leftFooter) == "" {
 			leftFooter = "F1 help"

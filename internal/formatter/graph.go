@@ -18,6 +18,7 @@ const (
 	lrStageConnector     = " ──▶ "
 	lrStageConnectorCols = 5
 	cycleStageLabel      = "[cycle]"
+	depChipPrefix        = "dependsOn: "
 )
 
 var autoWrapperKeys = []string{"nodes", "actions", "actionPlan"}
@@ -1168,23 +1169,22 @@ func nodeMetaPlain(n GraphNode) string {
 }
 
 func formatDepChip(deps []string, maxWidth int) string {
-	if len(deps) == 0 || maxWidth < 6 {
+	if len(deps) == 0 || maxWidth < 4 {
 		return ""
 	}
-	full := "[<- " + strings.Join(deps, ", ") + "]"
+	full := depChipPrefix + strings.Join(deps, ", ")
 	if lipgloss.Width(full) <= maxWidth {
 		return full
 	}
-	if maxWidth <= 8 {
-		return ansi.Truncate(full, maxWidth, "")
-	}
-	innerBudget := maxWidth - 5 // len("[<- ") + len("]")
-	if innerBudget < 3 {
-		return ansi.Truncate(full, maxWidth, "")
+	innerBudget := maxWidth - len(depChipPrefix)
+	if innerBudget <= 0 {
+		return truncateGraphText(full, maxWidth)
 	}
 	joined := strings.Join(deps, ", ")
-	truncated := ansi.Truncate(joined, innerBudget, "...")
-	return "[<- " + truncated + "]"
+	if innerBudget <= 3 {
+		return depChipPrefix + ansi.Truncate(joined, innerBudget, "")
+	}
+	return depChipPrefix + ansi.Truncate(joined, innerBudget, "...")
 }
 
 func renderNodeCardLines(n GraphNode, cardWidth int, selected, interactive, noColor bool, styles RenderStyles) []string {
@@ -1272,7 +1272,7 @@ func renderNodeCardLines(n GraphNode, cardWidth int, selected, interactive, noCo
 		rows = append(rows, leftBar+" "+styledMeta+" "+rightBar)
 	}
 
-	// Optional Line 3: [<- dep1, dep2] chip
+	// Optional Line 3: dependsOn: dep1, dep2 chip
 	if chip := formatDepChip(n.DependsOn, innerWidth); chip != "" {
 		padChip := innerWidth - lipgloss.Width(chip)
 		if padChip < 0 {

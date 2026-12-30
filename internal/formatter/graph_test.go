@@ -58,9 +58,9 @@ func TestBuildGraphPlanAndFormatAsGraph(t *testing.T) {
 		assert.Contains(t, wide, "Phase 3")
 		assert.Contains(t, wide, "Phase 4")
 		assert.Contains(t, wide, "──▶")
-		assert.Contains(t, wide, "[<- init]")
-		assert.Contains(t, wide, "[<- lint, test]")
-		assert.Contains(t, wide, "[<- package, init]")
+		assert.Contains(t, wide, "dependsOn: init")
+		assert.Contains(t, wide, "dependsOn: lint, test")
+		assert.Contains(t, wide, "dependsOn: package, init")
 		assert.Contains(t, wide, "✓ Initialize")
 		assert.Contains(t, wide, "● Run Tests")
 	})
@@ -80,7 +80,7 @@ func TestBuildGraphPlanAndFormatAsGraph(t *testing.T) {
 
 		baseline := FormatAsGraph(data, GraphOptions{Width: 100, NoColor: true, Config: cfg})
 		assert.Contains(t, baseline, "fmt")
-		assert.Contains(t, baseline, "[<- build, verify]")
+		assert.Contains(t, baseline, "dependsOn: build, verify")
 
 		for range 50 {
 			got := FormatAsGraph(data, GraphOptions{Width: 100, NoColor: true, Config: cfg})
@@ -104,7 +104,7 @@ func TestBuildGraphPlanAndFormatAsGraph(t *testing.T) {
 		assert.Contains(t, zeroSchemaOut, "Phase 2")
 		assert.Contains(t, zeroSchemaOut, "vet")
 		assert.Contains(t, zeroSchemaOut, "compile")
-		assert.Contains(t, zeroSchemaOut, "[<- vet]")
+		assert.Contains(t, zeroSchemaOut, "dependsOn: vet")
 
 		// Nested dotted nodesField with explicit schema.
 		nested := map[string]any{
@@ -119,7 +119,7 @@ func TestBuildGraphPlanAndFormatAsGraph(t *testing.T) {
 		nestedOut := FormatAsGraph(nested, GraphOptions{Width: 90, NoColor: true, Config: nestedCfg})
 		assert.Contains(t, nestedOut, "Phase 1")
 		assert.Contains(t, nestedOut, "Phase 2")
-		assert.Contains(t, nestedOut, "[<- a]")
+		assert.Contains(t, nestedOut, "dependsOn: a")
 	})
 
 	t.Run("narrow terminal width automatically falls back from LR to vertical TD blocks", func(t *testing.T) {
@@ -171,7 +171,7 @@ func TestBuildGraphPlanAndFormatAsGraph(t *testing.T) {
 		rendered := FormatAsGraph(nodes, GraphOptions{Width: 100, NoColor: true})
 		assert.Contains(t, rendered, "⚠ [cycle]")
 		assert.Contains(t, rendered, "⚠ alpha")
-		assert.Contains(t, rendered, "[<- setup, beta]")
+		assert.Contains(t, rendered, "dependsOn: setup, beta")
 	})
 
 	t.Run("explicit phaseField orders numeric phases numerically and handles external deps", func(t *testing.T) {
@@ -190,7 +190,7 @@ func TestBuildGraphPlanAndFormatAsGraph(t *testing.T) {
 		assert.Equal(t, "Phase 10", plan.Stages[2].Name)
 
 		out := FormatAsGraph(nodes, GraphOptions{Width: 100, NoColor: true, Config: cfg})
-		assert.Contains(t, out, "[<- external-filtered]")
+		assert.Contains(t, out, "dependsOn: external-filtered")
 		assert.NotContains(t, out, "[cycle]")
 	})
 
@@ -553,6 +553,75 @@ func stageNodeIDs(st GraphStage) []string {
 		out[i] = n.ID
 	}
 	return out
+}
+
+func TestFormatDepChip(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		deps     []string
+		maxWidth int
+		want     string
+	}{
+		{
+			name:     "empty dependencies returns empty string",
+			deps:     nil,
+			maxWidth: 40,
+			want:     "",
+		},
+		{
+			name:     "single dependency renders dependsOn prefix",
+			deps:     []string{"init"},
+			maxWidth: 40,
+			want:     "dependsOn: init",
+		},
+		{
+			name:     "multiple dependencies join with comma and space",
+			deps:     []string{"lint", "test"},
+			maxWidth: 40,
+			want:     "dependsOn: lint, test",
+		},
+		{
+			name:     "exact fit width avoids ellipsis",
+			deps:     []string{"lint", "test"},
+			maxWidth: len("dependsOn: lint, test"),
+			want:     "dependsOn: lint, test",
+		},
+		{
+			name:     "overflow width truncates dependency list with ellipsis",
+			deps:     []string{"lint", "test", "security-scan"},
+			maxWidth: 22,
+			want:     "dependsOn: lint, te...",
+		},
+		{
+			name:     "tiny inner budget truncates without exceeding maxWidth",
+			deps:     []string{"alpha", "beta"},
+			maxWidth: 14,
+			want:     "dependsOn: alp",
+		},
+		{
+			name:     "very narrow budget below prefix length truncates cleanly",
+			deps:     []string{"alpha"},
+			maxWidth: 6,
+			want:     "dep...",
+		},
+		{
+			name:     "below minimum width returns empty string",
+			deps:     []string{"alpha"},
+			maxWidth: 3,
+			want:     "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := formatDepChip(tc.deps, tc.maxWidth)
+			assert.Equal(t, tc.want, got)
+			assert.LessOrEqual(t, lipgloss.Width(got), tc.maxWidth)
+		})
+	}
 }
 
 func BenchmarkFormatAsGraph(b *testing.B) {

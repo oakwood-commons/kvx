@@ -6541,6 +6541,10 @@ func renderFooter(noColor, allowEditInput, hideCopy, showViewToggle, exprMode bo
 }
 
 func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, showSplitToggle, exprMode bool, maxWidth int, keyMode KeyMode) string {
+	return renderFooterWithSplitAndHint(noColor, allowEditInput, hideCopy, showViewToggle, showSplitToggle, exprMode, maxWidth, keyMode, "")
+}
+
+func renderFooterWithSplitAndHint(noColor, allowEditInput, hideCopy, showViewToggle, showSplitToggle, exprMode bool, maxWidth int, keyMode KeyMode, extraHint string) string {
 	fkeyStyle := lipgloss.NewStyle()
 	if !noColor {
 		th := CurrentTheme()
@@ -6678,6 +6682,13 @@ func renderFooterWithSplit(noColor, allowEditInput, hideCopy, showViewToggle, sh
 				renderKey("F10") + " quit",
 			}
 		}
+	}
+
+	if extraHint != "" && len(parts) > 0 {
+		withHint := make([]string, 0, len(parts)+1)
+		withHint = append(withHint, parts[:len(parts)-1]...)
+		withHint = append(withHint, extraHint, parts[len(parts)-1])
+		parts = withHint
 	}
 
 	return fitFooterPartsPinLast(parts, maxWidth)

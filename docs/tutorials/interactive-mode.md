@@ -118,7 +118,8 @@ When launched with a JSON Schema or display schema containing `x-kvx-form` (eith
   - **Checkbox popup (`[x]` / `[ ]`)**: Press `Enter` or `Space` on the field to open the multi-select popup. Move through options with `Up` / `Down` or `Ctrl+P` / `Ctrl+N` (plus `k` / `j` in Vim mode when 5 or fewer options are shown), toggle checkboxes with `Space`, `Tab`, or `Ctrl+Space`, press `Enter` to confirm, or press `Esc` (`Ctrl+G` in Emacs) to cancel and restore the pre-popup selection. Pressing `Ctrl+U` on the inline field clears all selected items.
   - **Type-to-filter (`> 5` options)**: When `items.enum` has more than 5 choices, the popup includes an active filter input. Type to narrow options, press `Space` (or `Tab` / `Ctrl+Space` when filtering option labels that contain spaces) to toggle highlighted checkboxes, and press `Ctrl+U` to clear the filter text.
   - **Constraints and typed output**: Pre-selects `default` array items, validates `required`, `minItems`, `maxItems`, and `uniqueItems`, preserves typed slices (`[]string`, `[]int`, `[]float64`, `[]bool`) in `FormResult.Values`, and formats comma-joined flags (`--features parameters,actions`), `key=value` pairs, or JSON arrays in the live command builder.
-- **Free-form arrays (`type: "array"` without `items.enum`)**: Retain the single-line comma-separated text input widget (`item1, item2`) with `minItems`, `maxItems`, and `uniqueItems` validation.
+- **Structured arrays (`type: "array"` with `items.type` `"object"`/`"array"` or structured defaults)**: Accept and validate JSON array input (`(JSON array)` hint), show a concise placeholder summary when defaults are long, and emit compact JSON in CLI command previews.
+- **Scalar free-form arrays (`type: "array"` without `items.enum`)**: Retain the single-line comma-separated text input widget (`item1, item2`) with `minItems`, `maxItems`, and `uniqueItems` validation.
 
 ## Live File Watching (`--watch`)
 

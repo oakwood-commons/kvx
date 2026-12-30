@@ -308,16 +308,22 @@ func TestWindowSizeMsg_GraphViewMode(t *testing.T) {
 	m, wide1 := sendResizeAndRender(t, m, 140, 40)
 	assertPanelFrame(t, wide1, 140, 40)
 	assert.Equal(t, 140, m.GraphViewState.Width)
+	assert.Equal(t, 140, m.GraphViewState.WindowWidth)
 	assert.Contains(t, wide1, "fetch")
+	assert.Contains(t, wide1, "s split")
 
 	m, narrow := sendResizeAndRender(t, m, 64, 16)
 	assertPanelFrame(t, narrow, 64, 16)
 	assert.Equal(t, 64, m.GraphViewState.Width)
+	assert.Equal(t, 64, m.GraphViewState.WindowWidth)
+	assert.NotContains(t, narrow, "s split")
 
 	m, wide2 := sendResizeAndRender(t, m, 140, 40)
 	assertPanelFrame(t, wide2, 140, 40)
 	assert.Equal(t, 140, m.GraphViewState.Width)
+	assert.Equal(t, 140, m.GraphViewState.WindowWidth)
 	assert.Contains(t, wide2, "deploy")
+	assert.Contains(t, wide2, "s split")
 }
 
 func TestWindowSizeMsg_PlanViewMode(t *testing.T) {

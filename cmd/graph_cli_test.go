@@ -69,7 +69,7 @@ func TestCLI_GraphOutputAndSnapshotNavigation(t *testing.T) {
 		assert.Contains(t, lrOut, "Phase 3")
 		assert.Contains(t, lrOut, "──▶")
 		assert.Contains(t, lrOut, "✓ Lint Sources")
-		assert.Contains(t, lrOut, "[<- test, build]")
+		assert.Contains(t, lrOut, "dependsOn: test, build")
 
 		tdOut := runCLI(t, []string{"kvx", workflowPath, "--schema", schemaPath, "--no-color", "--width", "44", "-o", "graph"})
 		assert.Contains(t, tdOut, "▼")
@@ -82,8 +82,8 @@ func TestCLI_GraphOutputAndSnapshotNavigation(t *testing.T) {
 	t.Run("renders zero-schema map-keyed DAG and handles cycles safely", func(t *testing.T) {
 		mapOut := runCLI(t, []string{"kvx", mapWorkflowPath, "--no-color", "--width", "100", "-o", "graph"})
 		assert.Contains(t, mapOut, "compile")
-		assert.Contains(t, mapOut, "[<- compile]")
-		assert.Contains(t, mapOut, "[<- verify]")
+		assert.Contains(t, mapOut, "dependsOn: compile")
+		assert.Contains(t, mapOut, "dependsOn: verify")
 
 		cycleOut := runCLI(t, []string{"kvx", cyclePath, "--no-color", "--width", "100", "-o", "graph"})
 		assert.Contains(t, cycleOut, "⚠ [cycle]")
