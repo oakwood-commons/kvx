@@ -1285,4 +1285,61 @@ func TestForm_ShellDialectPublicAPIAndValidation(t *testing.T) {
 		assert.Contains(t, autoSnap, "[ Shell: PowerShell ]")
 		assert.Contains(t, autoSnap, `acme-cli say --msg 'it''s $HOME'`)
 	})
+
+	t.Run("RunForm preserves object-array defaults and edits as JSON", func(t *testing.T) {
+		schema := []byte(`{
+		  "$schema": "https://json-schema.org/draft/2020-12/schema",
+		  "type": "object",
+		  "x-kvx-form": {
+		    "title": "Package Setup",
+		    "commandPrefix": "acme-cli setup",
+		    "argStyle": "flags",
+		    "shellDialect": "posix",
+		    "omitDefaults": false
+		  },
+		  "properties": {
+		    "packages": {
+		      "type": "array",
+		      "items": {
+		        "type": "object",
+		        "properties": {
+		          "apt": { "type": "string" }
+		        }
+		      },
+		      "default": [{"apt": "git"}]
+		    }
+		  }
+		}`)
+
+		_, ds, err := ParseSchemaWithDisplay(schema)
+		require.NoError(t, err)
+
+		snapCfg := DefaultConfig()
+		snapCfg.Width = 96
+		snapCfg.Height = 20
+		snapCfg.NoColor = true
+		snapCfg.DisplaySchema = ds
+		snap := RenderSnapshot(map[string]any{}, snapCfg)
+		assert.Contains(t, snap, `[{"apt":"git"}]`)
+		assert.NotContains(t, snap, "map[")
+
+		runCfg := DefaultConfig()
+		runCfg.Width = 96
+		runCfg.Height = 20
+		runCfg.NoColor = true
+		runCfg.StartKeys = []string{`[{"apt":"curl"}]<Ctrl+s>`}
+
+		res, err := RunForm(
+			nil,
+			schema,
+			runCfg,
+			tea.WithoutRenderer(),
+			tea.WithInput(bytes.NewReader(nil)),
+		)
+		require.NoError(t, err)
+		require.NotNil(t, res)
+		assert.True(t, res.Submitted)
+		assert.Equal(t, []any{map[string]any{"apt": "curl"}}, res.Values["packages"])
+		assert.Equal(t, `acme-cli setup --packages '[{"apt":"curl"}]'`, res.Command)
+	})
 }

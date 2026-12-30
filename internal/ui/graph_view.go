@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/oakwood-commons/kvx/internal/formatter"
 )
@@ -24,6 +25,7 @@ type GraphViewModel struct {
 	NoColor         bool
 	Width           int
 	Height          int
+	WindowWidth     int
 	CollectionTitle string
 	FlashMsg        string
 	FlashError      bool
@@ -48,13 +50,14 @@ func buildGraphViewModel(node any, schema *DisplaySchema, keyMode KeyMode, noCol
 	}
 
 	gv := &GraphViewModel{
-		Config:  schema.Graph,
-		Schema:  schema,
-		Plan:    plan,
-		KeyMode: keyMode,
-		NoColor: noColor,
-		Width:   width,
-		Height:  height,
+		Config:      schema.Graph,
+		Schema:      schema,
+		Plan:        plan,
+		KeyMode:     keyMode,
+		NoColor:     noColor,
+		Width:       width,
+		Height:      height,
+		WindowWidth: width,
 	}
 
 	title := strings.TrimSpace(formatter.EscapeControlChars(schema.Graph.Title))
@@ -277,6 +280,7 @@ func (m *Model) refreshLiveGraphViewState() {
 	if gv := buildGraphViewModel(targetNode, m.DisplaySchema, m.KeyMode, m.NoColor, m.WinWidth, m.WinHeight); gv != nil {
 		gv.Filter, gv.SearchQuery, gv.ScrollTop = gvCur.Filter, gvCur.SearchQuery, gvCur.ScrollTop
 		gv.StageIdx, gv.NodeIdx = gvCur.StageIdx, gvCur.NodeIdx
+		gv.WindowWidth = m.WinWidth
 		gv.SelectByID(selID)
 		m.GraphViewState = gv
 		m.GraphSelectedID = gv.SelectedNodeID()
@@ -306,6 +310,46 @@ func (m *Model) drillIntoGraphNode(gv *GraphViewModel, selNode formatter.GraphNo
 			ScrollTop:      gv.ScrollTop,
 		})
 	})
+}
+
+func stepGraphNodePrev(gv *GraphViewModel, plan formatter.GraphPlan) bool {
+	if gv == nil || len(plan.Stages) == 0 {
+		return false
+	}
+	gv.clampSelection(plan)
+	if gv.NodeIdx > 0 {
+		gv.NodeIdx--
+		return true
+	}
+	if gv.StageIdx > 0 {
+		gv.StageIdx--
+		prevNodes := plan.Stages[gv.StageIdx].Nodes
+		if len(prevNodes) > 0 {
+			gv.NodeIdx = len(prevNodes) - 1
+		} else {
+			gv.NodeIdx = 0
+		}
+		return true
+	}
+	return false
+}
+
+func stepGraphNodeNext(gv *GraphViewModel, plan formatter.GraphPlan) bool {
+	if gv == nil || len(plan.Stages) == 0 {
+		return false
+	}
+	gv.clampSelection(plan)
+	if gv.NodeIdx < len(plan.Stages[gv.StageIdx].Nodes)-1 {
+		gv.NodeIdx++
+		return true
+	}
+	if gv.StageIdx < len(plan.Stages)-1 {
+		gv.StageIdx++
+		gv.NodeIdx = 0
+		gv.clampSelection(plan)
+		return true
+	}
+	return false
 }
 
 // handleGraphViewKey processes key events when ViewMode == "graph".
@@ -353,14 +397,12 @@ func (m *Model) handleGraphViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 			m.ListPanelMode = ""
 			return true, m, nil
 		case "up":
-			if gv.NodeIdx > 0 {
-				gv.NodeIdx--
+			if stepGraphNodePrev(gv, plan) {
 				m.SplitRightScroll = 0
 			}
 			return true, m, nil
 		case "down":
-			if len(plan.Stages) > 0 && gv.NodeIdx < len(plan.Stages[gv.StageIdx].Nodes)-1 {
-				gv.NodeIdx++
+			if stepGraphNodeNext(gv, plan) {
 				m.SplitRightScroll = 0
 			}
 			return true, m, nil
@@ -410,15 +452,13 @@ func (m *Model) handleGraphViewKey(keyStr string) (bool, tea.Model, tea.Cmd) {
 
 	switch action { //nolint:exhaustive // unhandled actions fall through to esc / type-ahead filter
 	case VimActionUp:
-		if len(plan.Stages) > 0 && gv.NodeIdx > 0 {
-			gv.NodeIdx--
+		if stepGraphNodePrev(gv, plan) {
 			m.SplitRightScroll = 0
 		}
 		return true, m, nil
 
 	case VimActionDown:
-		if len(plan.Stages) > 0 && gv.NodeIdx < len(plan.Stages[gv.StageIdx].Nodes)-1 {
-			gv.NodeIdx++
+		if stepGraphNodeNext(gv, plan) {
 			m.SplitRightScroll = 0
 		}
 		return true, m, nil
@@ -664,10 +704,130 @@ func renderGraphView(gv *GraphViewModel, noColor bool) string {
 	return strings.Join(lines[gv.ScrollTop:endIdx], "\n")
 }
 
+// SetSize updates the graph view dimensions from window resize events.
+func (gv *GraphViewModel) SetSize(width, height int) {
+	if gv == nil {
+		return
+	}
+	gv.Width = width
+	gv.Height = height
+	gv.WindowWidth = width
+}
+
 // --- CustomView interface implementation ---
 
-func (gv *GraphViewModel) Title() string       { return gv.CollectionTitle }
-func (gv *GraphViewModel) FooterBar() string   { return "" }
+func (gv *GraphViewModel) Title() string { return gv.CollectionTitle }
+
+func (gv *GraphViewModel) FooterBar() string {
+	return gv.footerBarWithHint("")
+}
+
+func (gv *GraphViewModel) footerBarWithHint(extraHint string) string {
+	if gv == nil {
+		return ""
+	}
+	fkeyStyle := lipgloss.NewStyle()
+	if !gv.NoColor {
+		th := CurrentTheme()
+		if th.FooterFG != nil {
+			fkeyStyle = fkeyStyle.Foreground(th.FooterFG)
+		}
+		if th.FooterBG != nil {
+			fkeyStyle = fkeyStyle.Background(th.FooterBG)
+		}
+		fkeyStyle = fkeyStyle.Bold(true)
+	}
+	renderKey := func(k string) string {
+		if !gv.NoColor {
+			return fkeyStyle.Render(k)
+		}
+		return k
+	}
+
+	maxW := gv.WindowWidth
+	if maxW <= 0 {
+		maxW = gv.Width
+	}
+	showSplit := maxW <= 0 || maxW >= DefaultSplitMinWidth
+	navHint := renderKey("←/→") + " phase  " + renderKey("↑/↓") + " node"
+
+	menu := CurrentMenuConfig()
+	if menu.Items == nil {
+		menu = DefaultMenuConfig()
+	}
+	menuEntry := func(actionName string) string {
+		item, ok := menu.Items[actionName]
+		if !ok || !item.Enabled || item.Label == "" {
+			return ""
+		}
+		var key string
+		switch gv.KeyMode {
+		case KeyModeEmacs:
+			key = formatEmacsKey(item.Keys.Emacs)
+		case KeyModeFunction:
+			key = strings.ToUpper(item.Keys.Function)
+		case KeyModeVim:
+			fallthrough
+		default:
+			key = item.Keys.Vim
+		}
+		if key == "" {
+			return ""
+		}
+		return renderKey(key) + " " + item.Label
+	}
+
+	helpEntry := menuEntry("help")
+	middleActions := []string{"search", "filter", "view_toggle"}
+	if showSplit {
+		middleActions = append(middleActions, "split_toggle")
+	}
+	middleParts := make([]string, 0, len(middleActions))
+	for _, actionName := range middleActions {
+		if entry := menuEntry(actionName); entry != "" {
+			middleParts = append(middleParts, entry)
+		}
+	}
+	quitEntry := menuEntry("quit")
+
+	parts := make([]string, 0, len(middleParts)+4)
+	if helpEntry != "" {
+		parts = append(parts, helpEntry)
+	}
+	parts = append(parts, navHint)
+	parts = append(parts, middleParts...)
+	if extraHint != "" {
+		parts = append(parts, extraHint)
+	}
+	if quitEntry != "" {
+		parts = append(parts, quitEntry)
+	}
+
+	fitParts := func(entries []string) string {
+		if quitEntry != "" {
+			return fitFooterPartsPinLast(entries, maxW)
+		}
+		return fitFooterParts(entries, maxW)
+	}
+
+	if extraHint != "" && maxW > 0 && ansiVisibleWidth(strings.Join(parts, " ")) > maxW {
+		// On tight widths, keep the item action hint ahead of search/filter/view so
+		// it survives right-side truncation alongside any pinned quit entry.
+		prioritized := make([]string, 0, len(parts))
+		if helpEntry != "" {
+			prioritized = append(prioritized, helpEntry)
+		}
+		prioritized = append(prioritized, navHint, extraHint)
+		prioritized = append(prioritized, middleParts...)
+		if quitEntry != "" {
+			prioritized = append(prioritized, quitEntry)
+		}
+		return fitParts(prioritized)
+	}
+
+	return fitParts(parts)
+}
+
 func (gv *GraphViewModel) HandlesSearch() bool { return true }
 func (gv *GraphViewModel) Init() tea.Cmd       { return nil }
 func (gv *GraphViewModel) SearchTitle() string { return "" }

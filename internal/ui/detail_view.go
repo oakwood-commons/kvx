@@ -429,13 +429,7 @@ func RenderDetailCard(node any, schema *DisplaySchema, opts StaticCardOptions) s
 		return ""
 	}
 
-	headerTitle := titleText
-	if headerTitle == "" && schema.CollectionTitle != "" {
-		headerTitle = escapeDiffControlChars(schema.CollectionTitle)
-	}
-	if headerTitle != "" && schema.Icon != "" {
-		headerTitle = escapeDiffControlChars(schema.Icon) + " " + headerTitle
-	}
+	headerTitle := formatDetailTitle(titleText, schema)
 
 	if opts.Bordered {
 		return renderBorderedStaticCard(headerTitle, sections, width, opts, th)
@@ -2524,11 +2518,27 @@ func renderDetailView(dv *DetailViewModel, _ *DisplaySchema, noColor bool) strin
 
 // --- CustomView interface implementation ---
 
+// formatDetailTitle formats an interactive or static detail panel title by
+// escaping control characters, falling back to schema.CollectionTitle when
+// rawTitle is empty, and prepending schema.Icon when present.
+func formatDetailTitle(rawTitle string, schema *DisplaySchema) string {
+	headerTitle := strings.TrimSpace(escapeDiffControlChars(rawTitle))
+	if headerTitle == "" && schema != nil && schema.CollectionTitle != "" {
+		headerTitle = strings.TrimSpace(escapeDiffControlChars(schema.CollectionTitle))
+	}
+	if headerTitle != "" && schema != nil && schema.Icon != "" {
+		if cleanIcon := strings.TrimSpace(escapeDiffControlChars(schema.Icon)); cleanIcon != "" {
+			headerTitle = cleanIcon + " " + headerTitle
+		}
+	}
+	return headerTitle
+}
+
 func (dv *DetailViewModel) Title() string {
 	if dv == nil {
 		return ""
 	}
-	return dv.TitleText
+	return formatDetailTitle(dv.TitleText, dv.Schema)
 }
 func (dv *DetailViewModel) FooterBar() string { return "" }
 

@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"sort"
@@ -468,6 +469,10 @@ func parseFormPropertySchema(name string, propMap map[string]any, required bool)
 	if itemsMap, ok := propMap["items"].(map[string]any); ok {
 		if itemType := extractSchemaPropertyType(itemsMap); itemType != "" {
 			fs.ItemsType = itemType
+		} else if _, hasProps := itemsMap["properties"].(map[string]any); hasProps {
+			fs.ItemsType = "object"
+		} else if itemsMap["items"] != nil {
+			fs.ItemsType = "array"
 		}
 		if itemsEnum, exists := itemsMap["enum"]; exists && itemsEnum != nil {
 			fs.ItemsEnum, fs.itemsEnumRaw = extractEnumStringsAndRaw(itemsEnum)
@@ -801,10 +806,11 @@ func parseFormNonNegativeInt(field string, v any) (int, error) {
 
 // FormCommandArg represents one resolved field ready for CLI command formatting.
 type FormCommandArg struct {
-	Name     string
-	Type     string
-	Value    any
-	IsSecret bool
+	Name       string
+	Type       string
+	Value      any
+	IsSecret   bool
+	Structured bool
 }
 
 // DetectShellDialect inspects the current OS and shell environment variables
@@ -1070,6 +1076,11 @@ func formatFormArgString(arg FormCommandArg) string {
 	if arg.IsSecret {
 		return MaskedSecretPlaceholder
 	}
+	if _, isRawStr := arg.Value.(string); arg.Structured && arg.Value != nil && !isRawStr {
+		if encoded, ok := encodeJSONToken(sanitizeJSONValue(arg.Value)); ok {
+			return string(encoded)
+		}
+	}
 	switch v := arg.Value.(type) {
 	case string:
 		return v
@@ -1116,14 +1127,36 @@ func formatFormArgString(arg FormCommandArg) string {
 		}
 		return strings.Join(parts, ",")
 	case []any:
+		if sliceContainsStructuredElements(v) {
+			if encoded, ok := encodeJSONToken(sanitizeJSONValue(v)); ok {
+				return string(encoded)
+			}
+		}
 		parts := make([]string, 0, len(v))
 		for _, elem := range v {
 			parts = append(parts, StripControlRunes(formatScalarDefault(elem)))
 		}
 		return strings.Join(parts, ",")
+	case map[string]any:
+		if encoded, ok := encodeJSONToken(sanitizeJSONValue(v)); ok {
+			return string(encoded)
+		}
+		return fmt.Sprintf("%v", v)
 	default:
 		if v == nil {
 			return ""
+		}
+		rv := reflect.ValueOf(v)
+		for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+			if rv.IsNil() {
+				return ""
+			}
+			rv = rv.Elem()
+		}
+		if rv.Kind() == reflect.Map || (rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() != reflect.Uint8) || rv.Kind() == reflect.Array {
+			if encoded, ok := encodeJSONToken(sanitizeJSONValue(v)); ok {
+				return string(encoded)
+			}
 		}
 		return fmt.Sprintf("%v", v)
 	}
@@ -1145,7 +1178,55 @@ func sanitizeJSONValue(v any) any {
 			out = append(out, sanitizeJSONValue(elem))
 		}
 		return out
+	case map[string]any:
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make(map[string]any, len(val))
+		for _, k := range keys {
+			out[StripControlRunes(k)] = sanitizeJSONValue(val[k])
+		}
+		return out
 	default:
+		if v == nil {
+			return nil
+		}
+		rv := reflect.ValueOf(v)
+		for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+			if rv.IsNil() {
+				return nil
+			}
+			rv = rv.Elem()
+		}
+		switch rv.Kind() { //nolint:exhaustive // scalars return unchanged
+		case reflect.Map:
+			if rv.Type().Key().Kind() == reflect.String {
+				keys := make([]string, 0, rv.Len())
+				rawMap := make(map[string]any, rv.Len())
+				iter := rv.MapRange()
+				for iter.Next() {
+					k := iter.Key().String()
+					keys = append(keys, k)
+					rawMap[k] = iter.Value().Interface()
+				}
+				sort.Strings(keys)
+				out := make(map[string]any, len(keys))
+				for _, k := range keys {
+					out[StripControlRunes(k)] = sanitizeJSONValue(rawMap[k])
+				}
+				return out
+			}
+		case reflect.Slice, reflect.Array:
+			if rv.Type().Elem().Kind() != reflect.Uint8 {
+				out := make([]any, rv.Len())
+				for i := range rv.Len() {
+					out[i] = sanitizeJSONValue(rv.Index(i).Interface())
+				}
+				return out
+			}
+		}
 		return v
 	}
 }

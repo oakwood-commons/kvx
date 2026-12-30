@@ -73,7 +73,7 @@ func TestParseGraphDisplaySchemaAndRenderFormatGraph(t *testing.T) {
 		assert.Contains(t, rendered, "Phase 2")
 		assert.Contains(t, rendered, "Lint Code")
 		assert.Contains(t, rendered, "1m 30s")
-		assert.Contains(t, rendered, "[<- lint]")
+		assert.Contains(t, rendered, "dependsOn: lint")
 
 		// Direct RenderGraph accepts public ColumnHint map from ParseSchemaWithDisplay, and FormatAuto selects graph.
 		directRendered := RenderGraph(node, GraphOptions{
@@ -137,7 +137,7 @@ func TestParseGraphDisplaySchemaAndRenderFormatGraph(t *testing.T) {
 		assert.Contains(t, out, "Phase 2")
 		assert.Contains(t, out, "compile")
 		assert.Contains(t, out, "package")
-		assert.Contains(t, out, "[<- compile]")
+		assert.Contains(t, out, "dependsOn: compile")
 	})
 
 	t.Run("RunForm clears dsCopy.Graph so root form activates cleanly", func(t *testing.T) {

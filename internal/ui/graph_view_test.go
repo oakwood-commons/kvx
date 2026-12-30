@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1217,4 +1218,230 @@ func TestGraphViewStageLabelFieldNavigationAndFallback(t *testing.T) {
 	assert.Contains(t, omittedSnap, "Phase 3")
 	assert.Contains(t, omittedSnap, "Phase 4")
 	assert.NotContains(t, omittedSnap, "Action Phase 1")
+}
+
+func TestGraphViewUpDownStageWrappingAndFooterHints(t *testing.T) {
+	// Stage 0 has 1 node ("validate"), Stage 1 has 2 nodes ("build", "scan"), Stage 2 has 1 node ("deploy").
+	data := sampleDAGWrapperData(t)
+	schema := sampleDAGSchema()
+
+	t.Run("Down wraps forward across single-node and multi-node stages and Up wraps backward", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			keyMode KeyMode
+			down    string
+			up      string
+			right   string
+			left    string
+		}{
+			{name: "vim", keyMode: KeyModeVim, down: "j", up: "k", right: "l", left: "h"},
+			{name: "emacs", keyMode: KeyModeEmacs, down: "<ctrl+n>", up: "<ctrl+p>", right: "<ctrl+f>", left: "<ctrl+b>"},
+			{name: "function", keyMode: KeyModeFunction, down: "<Down>", up: "<Up>", right: "<Right>", left: "<Left>"},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				m := InitialModel(data)
+				m.Root = data
+				m.Node = data
+				m.WinWidth = 96
+				m.WinHeight = 26
+				m.NoColor = true
+				m.DisplaySchema = schema
+				m.KeyMode = tc.keyMode
+				m.updateViewMode(data)
+				m.applyLayout(true)
+
+				require.Equal(t, "validate", m.GraphViewState.SelectedNodeID())
+
+				// Up on (StageIdx=0, NodeIdx=0) stays at (0, 0).
+				ApplyStartupKeys(&m, []string{tc.up})
+				assert.Equal(t, 0, m.GraphViewState.StageIdx)
+				assert.Equal(t, 0, m.GraphViewState.NodeIdx)
+				assert.Equal(t, "validate", m.GraphViewState.SelectedNodeID())
+
+				// Down on single-node Stage 0 wraps to Stage 1 Node 0 ("build").
+				ApplyStartupKeys(&m, []string{tc.down})
+				assert.Equal(t, 1, m.GraphViewState.StageIdx)
+				assert.Equal(t, 0, m.GraphViewState.NodeIdx)
+				assert.Equal(t, "build", m.GraphViewState.SelectedNodeID())
+
+				// Down moves within Stage 1 to Node 1 ("scan").
+				ApplyStartupKeys(&m, []string{tc.down})
+				assert.Equal(t, 1, m.GraphViewState.StageIdx)
+				assert.Equal(t, 1, m.GraphViewState.NodeIdx)
+				assert.Equal(t, "scan", m.GraphViewState.SelectedNodeID())
+
+				// Down on last node of Stage 1 wraps to Stage 2 Node 0 ("deploy").
+				ApplyStartupKeys(&m, []string{tc.down})
+				assert.Equal(t, 2, m.GraphViewState.StageIdx)
+				assert.Equal(t, 0, m.GraphViewState.NodeIdx)
+				assert.Equal(t, "deploy", m.GraphViewState.SelectedNodeID())
+
+				// Down on last node of final stage stays at ("deploy").
+				ApplyStartupKeys(&m, []string{tc.down})
+				assert.Equal(t, 2, m.GraphViewState.StageIdx)
+				assert.Equal(t, 0, m.GraphViewState.NodeIdx)
+				assert.Equal(t, "deploy", m.GraphViewState.SelectedNodeID())
+
+				// Up on Stage 2 Node 0 wraps backward to last node of Stage 1 ("scan").
+				ApplyStartupKeys(&m, []string{tc.up})
+				assert.Equal(t, 1, m.GraphViewState.StageIdx)
+				assert.Equal(t, 1, m.GraphViewState.NodeIdx)
+				assert.Equal(t, "scan", m.GraphViewState.SelectedNodeID())
+
+				// Up moves to Stage 1 Node 0 ("build"), then wraps backward to Stage 0 ("validate").
+				ApplyStartupKeys(&m, []string{tc.up})
+				assert.Equal(t, "build", m.GraphViewState.SelectedNodeID())
+				ApplyStartupKeys(&m, []string{tc.up})
+				assert.Equal(t, 0, m.GraphViewState.StageIdx)
+				assert.Equal(t, 0, m.GraphViewState.NodeIdx)
+				assert.Equal(t, "validate", m.GraphViewState.SelectedNodeID())
+
+				// Left/Right continue jumping directly across phase columns.
+				ApplyStartupKeys(&m, []string{tc.right + tc.right})
+				assert.Equal(t, 2, m.GraphViewState.StageIdx)
+				assert.Equal(t, "deploy", m.GraphViewState.SelectedNodeID())
+				ApplyStartupKeys(&m, []string{tc.left + tc.left})
+				assert.Equal(t, 0, m.GraphViewState.StageIdx)
+				assert.Equal(t, "validate", m.GraphViewState.SelectedNodeID())
+			})
+		}
+
+		// Search/filter input bar arrow keys also wrap across stages cleanly.
+		snapSearchWrap := RenderModelSnapshot(data, ModelSnapshotConfig{
+			Width:     96,
+			Height:    26,
+			NoColor:   true,
+			StartKeys: []string{"f<Down><Down><Up><Enter>"},
+			Configure: func(m *Model) {
+				m.DisplaySchema = schema
+				m.KeyMode = KeyModeVim
+			},
+		})
+		assert.Contains(t, snapSearchWrap, "▸ ● Build Artifact")
+		assert.Contains(t, snapSearchWrap, "graph: 2/4")
+	})
+
+	t.Run("graph footer bar distinguishes phase vs node navigation across modes and widths", func(t *testing.T) {
+		for _, tc := range []struct {
+			mode       KeyMode
+			width      int
+			wantSplit  bool
+			wantModeKV string
+		}{
+			{mode: KeyModeVim, width: 120, wantSplit: true, wantModeKV: "s split"},
+			{mode: KeyModeVim, width: 80, wantSplit: false, wantModeKV: "v view"},
+			{mode: KeyModeEmacs, width: 120, wantSplit: true, wantModeKV: "M-s split"},
+			{mode: KeyModeFunction, width: 120, wantSplit: true, wantModeKV: "F7 split"},
+		} {
+			snap := RenderModelSnapshot(data, ModelSnapshotConfig{
+				Width:   tc.width,
+				Height:  24,
+				NoColor: true,
+				Configure: func(m *Model) {
+					m.DisplaySchema = schema
+					m.KeyMode = tc.mode
+				},
+			})
+			assert.Contains(t, snap, "←/→ phase  ↑/↓ node")
+			assert.Contains(t, snap, tc.wantModeKV)
+			if !tc.wantSplit {
+				assert.NotContains(t, snap, "s split")
+			}
+		}
+
+		// Per-item x-kvx-form footer hint stays visible before quit across wide and 80-col Function/Emacs bars.
+		formSchema := &DisplaySchema{
+			Version: "v1",
+			Graph: &GraphDisplayConfig{
+				NodesField:     "actionPlan",
+				IDField:        "id",
+				LabelField:     "title",
+				DependsOnField: "dependsOn",
+			},
+			Form: &FormDisplayConfig{
+				ActionLabel: "Configure Step",
+				Fields:      []FormFieldSchema{{Name: "timeout", Type: "string"}},
+			},
+		}
+		for _, tc := range []struct {
+			mode     KeyMode
+			width    int
+			wantQuit string
+		}{
+			{mode: KeyModeVim, width: 120, wantQuit: "q quit"},
+			{mode: KeyModeEmacs, width: 80, wantQuit: "C-q quit"},
+			{mode: KeyModeFunction, width: 80, wantQuit: "F10 quit"},
+		} {
+			formSnap := RenderModelSnapshot(data, ModelSnapshotConfig{
+				Width:   tc.width,
+				Height:  24,
+				NoColor: true,
+				Configure: func(m *Model) {
+					m.DisplaySchema = formSchema
+					m.KeyMode = tc.mode
+				},
+			})
+			assert.Contains(t, formSnap, "←/→ phase  ↑/↓ node")
+			assert.Contains(t, formSnap, "Configure Step")
+			idxHint := strings.Index(formSnap, "Configure Step")
+			idxQuit := strings.Index(formSnap, tc.wantQuit)
+			require.NotEqual(t, -1, idxHint)
+			require.NotEqual(t, -1, idxQuit)
+			assert.Less(t, idxHint, idxQuit, "item form hint must precede quit in %s %d-col footer", tc.mode, tc.width)
+		}
+	})
+
+	t.Run("graph footer respects CurrentMenuConfig keys, labels, and enabled states", func(t *testing.T) {
+		origMenu := CurrentMenuConfig()
+		defer SetMenuConfig(origMenu)
+
+		customItems := make(map[string]MenuItem, len(origMenu.Items))
+		for k, v := range origMenu.Items {
+			customItems[k] = v
+		}
+		customMenu := origMenu
+		customMenu.Items = customItems
+
+		quitItem := customMenu.Items["quit"]
+		quitItem.Keys.Vim = "x"
+		quitItem.Label = "exit"
+		customMenu.Items["quit"] = quitItem
+
+		filterItem := customMenu.Items["filter"]
+		filterItem.Enabled = false
+		customMenu.Items["filter"] = filterItem
+		SetMenuConfig(customMenu)
+
+		formSchema := &DisplaySchema{
+			Version: "v1",
+			Graph: &GraphDisplayConfig{
+				NodesField:     "actionPlan",
+				IDField:        "id",
+				LabelField:     "title",
+				DependsOnField: "dependsOn",
+			},
+			Form: &FormDisplayConfig{
+				ActionLabel: "Configure Step",
+				Fields:      []FormFieldSchema{{Name: "timeout", Type: "string"}},
+			},
+		}
+
+		snap := RenderModelSnapshot(data, ModelSnapshotConfig{
+			Width:   120,
+			Height:  24,
+			NoColor: true,
+			Configure: func(m *Model) {
+				m.DisplaySchema = formSchema
+				m.KeyMode = KeyModeVim
+			},
+		})
+		assert.Contains(t, snap, "←/→ phase  ↑/↓ node")
+		assert.Contains(t, snap, "x exit")
+		assert.NotContains(t, snap, "q quit")
+		assert.NotContains(t, snap, "f filter")
+		assert.Contains(t, snap, "Configure Step")
+		assert.Less(t, strings.Index(snap, "Configure Step"), strings.Index(snap, "x exit"))
+	})
 }

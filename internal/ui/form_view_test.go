@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
@@ -2077,4 +2078,467 @@ func TestShellQuote_LiveShellRoundTrip(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestFormView_StructuredObjectAndNestedArrays(t *testing.T) {
+	t.Run("parses object and nested array defaults as JSON without map[] corruption", func(t *testing.T) {
+		schemaMap := map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"packages": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"apt": map[string]any{"type": "string"},
+						},
+					},
+					"default": []any{
+						map[string]any{"apt": "git"},
+					},
+				},
+				"matrix": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"type": "array",
+						"items": map[string]any{
+							"type": "string",
+						},
+					},
+					"default": []any{
+						[]any{"linux", "amd64"},
+					},
+				},
+				"implicitObjects": map[string]any{
+					"type": "array",
+					"items": map[string]any{
+						"properties": map[string]any{
+							"name": map[string]any{"type": "string"},
+						},
+					},
+				},
+				"untypedDefault": map[string]any{
+					"type": "array",
+					"default": []any{
+						map[string]any{"package": "git-core"},
+						map[string]any{"package": "curl"},
+						map[string]any{"package": "jq"},
+						map[string]any{"package": "ripgrep"},
+						map[string]any{"package": "fd-find"},
+					},
+				},
+			},
+		}
+
+		fields, err := ExtractFormFieldsFromJSONSchema(schemaMap, []string{"packages", "matrix", "implicitObjects", "untypedDefault"})
+		require.NoError(t, err)
+		require.Len(t, fields, 4)
+		assert.Equal(t, "object", fields[0].ItemsType)
+		assert.Equal(t, "array", fields[1].ItemsType)
+		assert.Equal(t, "object", fields[2].ItemsType)
+
+		omitFalse := false
+		fc := &FormDisplayConfig{
+			Title:         "Structured Arrays",
+			CommandPrefix: "tool run",
+			ArgStyle:      FormArgStyleFlags,
+			ShellDialect:  ShellDialectPOSIX,
+			OmitDefaults:  &omitFalse,
+			Fields:        fields,
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+		rendered := m.FormViewState.Render(100, 28, true)
+		assert.NotContains(t, rendered, "map[")
+		assert.Contains(t, rendered, `[{"apt":"git"}]`)
+		assert.Contains(t, rendered, `[["linux","amd64"]]`)
+		assert.Contains(t, rendered, `[{"key":"value"}]`)
+		assert.Contains(t, rendered, `[5 items] (JSON array)`)
+		assert.Contains(t, rendered, `(JSON array)`)
+
+		// Submitting untouched defaults preserves structured slices and formats CLI flags as JSON.
+		resDefault := m.FormViewState.BuildResult(true)
+		assert.Equal(t, []any{map[string]any{"apt": "git"}}, resDefault.Values["packages"])
+		assert.Equal(t, []any{[]any{"linux", "amd64"}}, resDefault.Values["matrix"])
+		assert.Contains(t, resDefault.Command, `--packages '[{"apt":"git"}]'`)
+		assert.Contains(t, resDefault.Command, `--matrix '[["linux","amd64"]]'`)
+		assert.NotContains(t, resDefault.Command, "map[")
+
+		// Editing JSON array updates typed slice values cleanly even when objects contain commas.
+		ApplyStartupKeys(m, []string{`[{"apt":"curl","ver":"8.0"},{"apt":"jq"}]`})
+		resEdited := m.FormViewState.BuildResult(true)
+		assert.Equal(t, []any{
+			map[string]any{"apt": "curl", "ver": "8.0"},
+			map[string]any{"apt": "jq"},
+		}, resEdited.Values["packages"])
+		assert.Contains(t, resEdited.Command, `--packages '[{"apt":"curl","ver":"8.0"},{"apt":"jq"}]'`)
+
+		// Plain-text summary also outputs JSON without map[...] corruption.
+		ds := &DisplaySchema{Version: "v1", Form: fc}
+		summaryFields, summaryCmd, ok := ResolvePlainTextForm(map[string]any{}, ds)
+		require.True(t, ok)
+		assert.Equal(t, `[{"apt":"git"}]`, summaryFields[0].DisplayVal)
+		assert.Equal(t, `[["linux","amd64"]]`, summaryFields[1].DisplayVal)
+		assert.Contains(t, summaryCmd, `--packages '[{"apt":"git"}]'`)
+		assert.NotContains(t, summaryCmd, "map[")
+	})
+
+	t.Run("validates JSON syntax, item types, and array bounds on structured array inputs", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Validate Structured Arrays",
+			CommandPrefix: "tool run",
+			Fields: []FormFieldSchema{
+				{
+					Name:        "objects",
+					Type:        "array",
+					ItemsType:   "object",
+					Required:    true,
+					MinItems:    intPtr(1),
+					MaxItems:    intPtr(2),
+					UniqueItems: true,
+				},
+				{
+					Name:      "nested",
+					Type:      "array",
+					ItemsType: "array",
+				},
+			},
+		}
+
+		cases := []struct {
+			name    string
+			keys    string
+			wantErr string
+			field   int
+		}{
+			{
+				name:    "invalid JSON syntax",
+				keys:    "[{bad",
+				wantErr: "must be a valid JSON array",
+				field:   0,
+			},
+			{
+				name:    "non-array JSON object",
+				keys:    `{"apt":"git"}`,
+				wantErr: "must be a valid JSON array",
+				field:   0,
+			},
+			{
+				name:    "scalar element in object array",
+				keys:    `["git"]`,
+				wantErr: "each item must be a JSON object",
+				field:   0,
+			},
+			{
+				name:    "empty array on required field",
+				keys:    `[]`,
+				wantErr: "required",
+				field:   0,
+			},
+			{
+				name:    "duplicate object violates uniqueItems",
+				keys:    `[{"a":1},{"a":1}]`,
+				wantErr: "items must be unique",
+				field:   0,
+			},
+			{
+				name:    "exceeds maxItems",
+				keys:    `[{"a":1},{"a":2},{"a":3}]`,
+				wantErr: "must have at most 2 item(s)",
+				field:   0,
+			},
+			{
+				name:    "object element in nested array field",
+				keys:    `<Tab>[{"a":1}]`,
+				wantErr: "each item must be a JSON array",
+				field:   1,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				m := newTestFormModel(t, KeyModeVim, fc, nil)
+				ApplyStartupKeys(m, []string{tc.keys})
+				assert.Contains(t, m.FormViewState.Fields[tc.field].Err, tc.wantErr)
+			})
+		}
+
+		// Valid nested array & json argStyle preserve exact integer numbers and structured types.
+		mValid := newTestFormModel(t, KeyModeVim, &FormDisplayConfig{
+			Title:         "Valid JSON Style",
+			CommandPrefix: "tool run",
+			ArgStyle:      FormArgStyleJSON,
+			ShellDialect:  ShellDialectPOSIX,
+			Fields: []FormFieldSchema{
+				{Name: "objects", Type: "array", ItemsType: "object", Required: true},
+				{Name: "nested", Type: "array", ItemsType: "array"},
+			},
+		}, nil)
+		ApplyStartupKeys(mValid, []string{`[{"id":9007199254740993}]<Tab>[["a","b"]]`})
+		res := mValid.FormViewState.BuildResult(true)
+		assert.Equal(t, []any{map[string]any{"id": intOrInt64(9007199254740993)}}, res.Values["objects"])
+		assert.Equal(t, []any{[]any{"a", "b"}}, res.Values["nested"])
+		assert.Contains(t, res.Command, `"objects":[{"id":9007199254740993}]`)
+		assert.Contains(t, res.Command, `"nested":[["a","b"]]`)
+	})
+
+	t.Run("explicit empty initial slice overrides non-nil structured default", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Empty Init Override",
+			CommandPrefix: "tool run",
+			OmitDefaults:  boolPtr(true),
+			Fields: []FormFieldSchema{
+				{
+					Name:      "packages",
+					Type:      "array",
+					ItemsType: "object",
+					Default:   []any{map[string]any{"apt": "git"}},
+				},
+			},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, map[string]any{
+			"packages": []map[string]any{},
+		})
+		assert.Equal(t, "[]", m.FormViewState.Fields[0].Input.Value())
+		res := m.FormViewState.BuildResult(true)
+		assert.Equal(t, []any{}, res.Values["packages"])
+		assert.Equal(t, `tool run --packages "[]"`, res.Command)
+	})
+
+	t.Run("handles minItems, secret masking, positional-kv/PowerShell, single-item long summary, and typed maps", func(t *testing.T) {
+		longVal := strings.Repeat("x", 64)
+		fc := &FormDisplayConfig{
+			Title:         "Structured Edge Cases",
+			CommandPrefix: "tool run",
+			ArgStyle:      FormArgStylePositionalKV,
+			ShellDialect:  ShellDialectPowerShell,
+			OmitDefaults:  boolPtr(false),
+			Fields: []FormFieldSchema{
+				{
+					Name:      "minCheck",
+					Type:      "array",
+					ItemsType: "object",
+					MinItems:  intPtr(1),
+				},
+				{
+					Name:      "secretItems",
+					Type:      "array",
+					ItemsType: "object",
+					WriteOnly: true,
+					Default:   []any{map[string]any{"token": "top-secret"}},
+				},
+				{
+					Name:      "oneLong",
+					Type:      "array",
+					ItemsType: "object",
+					Default:   []map[string]string{{"payload\x07": longVal}},
+				},
+			},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+		// Empty JSON array on non-required field with MinItems: 1 surfaces minItems error.
+		ApplyStartupKeys(m, []string{"[]"})
+		assert.Contains(t, m.FormViewState.Fields[0].Err, "must have at least 1 item(s)")
+
+		// Valid edit clears minItems error and formats positional-kv PowerShell + masked secret.
+		ApplyStartupKeys(m, []string{`<C-u>[{"k":"v\u0007"}]`})
+		assert.Empty(t, m.FormViewState.Fields[0].Err)
+
+		rendered := m.FormViewState.Render(100, 24, true)
+		assert.Contains(t, rendered, MaskedSecretPlaceholder)
+		assert.NotContains(t, rendered, "top-secret")
+		assert.Contains(t, rendered, "[1 item] (JSON array)")
+
+		res := m.FormViewState.BuildResult(true)
+		assert.Contains(t, res.Command, `secretItems='********'`)
+		assert.NotContains(t, res.Command, "top-secret")
+		assert.Contains(t, res.Command, `minCheck=`)
+		assert.Contains(t, res.Command, `oneLong=`)
+
+		// Verify control-char stripping in typed Go map/slice formatting.
+		formatted := formatFormArgString(FormCommandArg{
+			Name:       "typed",
+			Type:       "array",
+			Structured: true,
+			Value:      []map[string]string{{"k\x07": "v\x1b[31m"}},
+		})
+		assert.Equal(t, `[{"k":"v[31m"}]`, formatted)
+	})
+
+	t.Run("explicit empty initial slice preserved without default", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Empty Init Without Default",
+			CommandPrefix: "tool run",
+			Fields: []FormFieldSchema{
+				{
+					Name:      "packages",
+					Type:      "array",
+					ItemsType: "object",
+				},
+			},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, map[string]any{
+			"packages": []any{},
+		})
+		assert.Equal(t, "[]", m.FormViewState.Fields[0].Input.Value())
+		res := m.FormViewState.BuildResult(true)
+		assert.Equal(t, []any{}, res.Values["packages"])
+		assert.Equal(t, `tool run --packages "[]"`, res.Command)
+	})
+
+	t.Run("preserves JSON deeper than 64 levels and errors beyond max depth", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Deep JSON",
+			CommandPrefix: "tool run",
+			Fields: []FormFieldSchema{
+				{
+					Name:      "matrix",
+					Type:      "array",
+					ItemsType: "array",
+				},
+			},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+
+		deepJSON := strings.Repeat("[", 70) + `"leaf"` + strings.Repeat("]", 70)
+		m.FormViewState.Fields[0].Input.SetValue(deepJSON)
+		m.FormViewState.Fields[0].Touched = true
+		m.FormViewState.revalidateFields()
+		res := m.FormViewState.BuildResult(false)
+		require.Empty(t, m.FormViewState.Fields[0].Err, "70-level nested JSON should be preserved without error")
+
+		cur := res.Values["matrix"]
+		for range 70 {
+			arr, ok := cur.([]any)
+			require.True(t, ok)
+			require.Len(t, arr, 1)
+			cur = arr[0]
+		}
+		assert.Equal(t, "leaf", cur)
+
+		tooDeepJSON := strings.Repeat("[", maxStructuredJSONDepth+5) + `"leaf"` + strings.Repeat("]", maxStructuredJSONDepth+5)
+		m.FormViewState.Fields[0].Input.SetValue(tooDeepJSON)
+		m.FormViewState.Fields[0].Touched = true
+		m.FormViewState.revalidateFields()
+		errRes := m.FormViewState.BuildResult(false)
+		assert.Equal(t, "JSON nesting exceeds maximum depth", m.FormViewState.Fields[0].Err)
+		_, present := errRes.Values["matrix"]
+		assert.False(t, present)
+	})
+
+	t.Run("preserves typed Go numeric defaults and unsigned integers", func(t *testing.T) {
+		int32Val := int32(7)
+		fc := &FormDisplayConfig{
+			Title:         "Typed Numeric Defaults",
+			CommandPrefix: "tool run",
+			OmitDefaults:  boolPtr(false),
+			Fields: []FormFieldSchema{
+				{
+					Name:      "counts",
+					Type:      "array",
+					ItemsType: "object",
+					Default:   []map[string]int32{{"count": 3}},
+				},
+				{
+					Name:      "nestedUints",
+					Type:      "array",
+					ItemsType: "array",
+					Default:   []any{[]uint16{1, 2}, []uint64{math.MaxUint64}},
+				},
+				{
+					Name:      "mixedPtrs",
+					Type:      "array",
+					ItemsType: "object",
+					Default:   []map[string]any{{"ptr": &int32Val, "ratio": float32(1.5), "ok": true}},
+				},
+			},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, nil)
+		assert.Contains(t, m.FormViewState.Fields[0].Input.Placeholder, `[{"count":3}]`)
+		res := m.FormViewState.BuildResult(true)
+		assert.Equal(t, []any{map[string]any{"count": 3}}, res.Values["counts"])
+		assert.Equal(t, []any{
+			[]any{1, 2},
+			[]any{json.Number("18446744073709551615")},
+		}, res.Values["nestedUints"])
+		assert.Equal(t, []any{map[string]any{"ptr": 7, "ratio": float64(1.5), "ok": true}}, res.Values["mixedPtrs"])
+		assert.Contains(t, res.Command, `--counts '[{"count":3}]'`)
+	})
+
+	t.Run("preserves control escapes in initial values while sanitizing command preview", func(t *testing.T) {
+		fc := &FormDisplayConfig{
+			Title:         "Control Escapes Init",
+			CommandPrefix: "tool run",
+			Fields: []FormFieldSchema{
+				{
+					Name:      "scripts",
+					Type:      "array",
+					ItemsType: "object",
+				},
+			},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, map[string]any{
+			"scripts": []map[string]any{{"script": "first\nsecond", "k\x07": "v"}},
+		})
+		res := m.FormViewState.BuildResult(true)
+		assert.Equal(t, []any{map[string]any{"script": "first\nsecond", "k\x07": "v"}}, res.Values["scripts"])
+		assert.Contains(t, res.Command, `firstsecond`)
+	})
+
+	t.Run("preserves pre-populated initial depth error and clears on user edit", func(t *testing.T) {
+		var nested any = "leaf"
+		for range maxStructuredJSONDepth + 5 {
+			nested = []any{nested}
+		}
+		fc := &FormDisplayConfig{
+			Title:         "Initial Depth Error",
+			CommandPrefix: "tool run",
+			Fields: []FormFieldSchema{
+				{
+					Name:      "matrix",
+					Type:      "array",
+					ItemsType: "array",
+					Default:   []any{[]any{"fallback"}},
+				},
+			},
+		}
+		m := newTestFormModel(t, KeyModeVim, fc, map[string]any{
+			"matrix": nested,
+		})
+		assert.Equal(t, "JSON nesting exceeds maximum depth", m.FormViewState.Fields[0].Err)
+		res := m.FormViewState.BuildResult(false)
+		_, present := res.Values["matrix"]
+		assert.False(t, present, "invalid initial depth should not fall back to default")
+
+		ApplyStartupKeys(m, []string{"[]"})
+		assert.Empty(t, m.FormViewState.Fields[0].Err)
+		okRes := m.FormViewState.BuildResult(true)
+		assert.Equal(t, []any{}, okRes.Values["matrix"])
+	})
+
+	t.Run("omits unchanged structured defaults across int64 and whole float64 representations", func(t *testing.T) {
+		for _, defVal := range []any{
+			[]map[string]any{{"count": int64(3)}},
+			[]map[string]any{{"count": float64(3.0)}},
+		} {
+			fc := &FormDisplayConfig{
+				Title:         "Omit Numeric Default",
+				CommandPrefix: "tool run",
+				OmitDefaults:  boolPtr(true),
+				Fields: []FormFieldSchema{
+					{
+						Name:      "counts",
+						Type:      "array",
+						ItemsType: "object",
+						Default:   defVal,
+					},
+				},
+			}
+			m := newTestFormModel(t, KeyModeVim, fc, nil)
+			ApplyStartupKeys(m, []string{`[{"count":3}]`})
+			res := m.FormViewState.BuildResult(true)
+			assert.Equal(t, "tool run", res.Command)
+		}
+	})
 }

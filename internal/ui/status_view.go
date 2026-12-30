@@ -31,6 +31,7 @@ const (
 // StatusViewModel holds state for the status screen view mode.
 type StatusViewModel struct {
 	Config  *StatusDisplayConfig
+	Schema  *DisplaySchema
 	Data    any // The loaded data node (map[string]any or similar)
 	KeyMode KeyMode
 	NoColor bool
@@ -126,6 +127,7 @@ func buildStatusViewModel(data any, schema *DisplaySchema, keyMode KeyMode, noCo
 
 	return &StatusViewModel{
 		Config:   schema.Status,
+		Schema:   schema,
 		Data:     data,
 		KeyMode:  keyMode,
 		NoColor:  noColor,
@@ -1168,8 +1170,13 @@ func isURL(s string) bool {
 
 // --- CustomView interface implementation ---
 
-// Title returns the panel border title extracted from the data.
-func (sv *StatusViewModel) Title() string { return sv.getTitleText() }
+// Title returns the panel border title formatted with icon and fallback.
+func (sv *StatusViewModel) Title() string {
+	if sv == nil {
+		return ""
+	}
+	return formatDetailTitle(sv.getTitleText(), sv.Schema)
+}
 
 // resizeTextInput updates a bubbles/v2 textinput width and recomputes its
 // internal horizontal viewport offsets so widening or shrinking does not leave

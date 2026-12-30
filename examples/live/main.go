@@ -224,7 +224,7 @@ func runMain() int {
 			return 1
 		}
 		cfg := rolloutTUIConfig(*theme, true, rolloutDisplaySchema())
-		cfg.Width = 104
+		cfg.Width = 108
 		cfg.Height = 24
 		_, _ = fmt.Fprint(os.Stdout, tui.RenderSnapshot(finalRoot, cfg))
 		return 0

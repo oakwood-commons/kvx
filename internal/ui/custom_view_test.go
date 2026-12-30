@@ -194,6 +194,56 @@ func TestDetailViewModel_Title_Empty(t *testing.T) {
 	assert.Equal(t, "", dv.Title())
 }
 
+func TestDetailViewModel_Title_IconAndCollectionTitleFallback(t *testing.T) {
+	cases := []struct {
+		name            string
+		titleText       string
+		icon            string
+		collectionTitle string
+		want            string
+	}{
+		{
+			name:      "icon prepended to TitleText",
+			titleText: "transform",
+			icon:      "📐",
+			want:      "📐 transform",
+		},
+		{
+			name:            "CollectionTitle fallback with icon when TitleText empty",
+			titleText:       "",
+			icon:            "📐",
+			collectionTitle: "Actions",
+			want:            "📐 Actions",
+		},
+		{
+			name:            "CollectionTitle fallback without icon",
+			titleText:       "",
+			collectionTitle: "Actions",
+			want:            "Actions",
+		},
+		{
+			name:            "escapes control characters in icon and title",
+			titleText:       "step\x1b[31m1",
+			icon:            "*\x07",
+			collectionTitle: "Ignored",
+			want:            `*\a step\x1b[31m1`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dv := &DetailViewModel{
+				TitleText: tc.titleText,
+				Schema: &DisplaySchema{
+					Icon:            tc.icon,
+					CollectionTitle: tc.collectionTitle,
+				},
+			}
+			assert.Equal(t, tc.want, dv.Title())
+		})
+	}
+}
+
 func TestDetailViewModel_FooterBar(t *testing.T) {
 	dv := &DetailViewModel{}
 	assert.Equal(t, "", dv.FooterBar())

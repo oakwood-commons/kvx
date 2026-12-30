@@ -1768,3 +1768,22 @@ func TestRenderModelSnapshot_StatusInputNarrowPanelScrollsTailAndCursor(t *testi
 	assert.Contains(t, ansi.Strip(colorSnap), "efghij", "color narrow 13-col panel must also keep input tail visible")
 	assert.Regexp(t, `\x1b\[7(;[0-9;]+)?m `, colorSnap, "color narrow 13-col panel must keep focused reverse-video cursor visible without right-edge clipping")
 }
+
+func TestStatusViewModel_Title_IconAndCollectionTitleFallback(t *testing.T) {
+	schema := &DisplaySchema{
+		Version:         "v1",
+		Icon:            "🔐",
+		CollectionTitle: "Auth Status",
+		Status: &StatusDisplayConfig{
+			TitleField: "title",
+		},
+	}
+
+	svWithTitle := buildStatusViewModel(map[string]any{"title": "Sign in\x07"}, schema, KeyModeVim, true, nil, 80, 24)
+	require.NotNil(t, svWithTitle)
+	assert.Equal(t, `🔐 Sign in\a`, svWithTitle.Title())
+
+	svFallback := buildStatusViewModel(map[string]any{}, schema, KeyModeVim, true, nil, 80, 24)
+	require.NotNil(t, svFallback)
+	assert.Equal(t, "🔐 Auth Status", svFallback.Title())
+}

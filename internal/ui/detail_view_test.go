@@ -2244,3 +2244,62 @@ func TestDetailViewOutputAction_HonorsSchemaAndModes(t *testing.T) {
 		wg.Wait()
 	})
 }
+
+func TestInteractiveDetailTitleMatchesStaticRenderDetailCard(t *testing.T) {
+	schema := &DisplaySchema{
+		Version:         "v1",
+		Icon:            "📐",
+		CollectionTitle: "Actions",
+		Detail: &DetailDisplayConfig{
+			TitleField: "name",
+			Sections: []DetailSection{
+				{Fields: []string{"kind", "status"}, Layout: DisplayLayoutInline},
+			},
+		},
+	}
+
+	t.Run("renders x-kvx-icon in interactive detail panel border identically to RenderDetailCard", func(t *testing.T) {
+		obj := map[string]any{
+			"name":   "transform",
+			"kind":   "cel",
+			"status": "ready",
+		}
+		staticCard := RenderDetailCard(obj, schema, StaticCardOptions{
+			Width:    80,
+			NoColor:  true,
+			Bordered: true,
+		})
+		interactiveSnap := RenderModelSnapshot(obj, ModelSnapshotConfig{
+			Width:   80,
+			Height:  16,
+			NoColor: true,
+			Configure: func(m *Model) {
+				m.DisplaySchema = schema
+			},
+		})
+		assert.Contains(t, staticCard, "📐 transform")
+		assert.Contains(t, interactiveSnap, "📐 transform")
+	})
+
+	t.Run("falls back to CollectionTitle with x-kvx-icon when TitleField value is empty", func(t *testing.T) {
+		obj := map[string]any{
+			"kind":   "cel",
+			"status": "ready",
+		}
+		staticCard := RenderDetailCard(obj, schema, StaticCardOptions{
+			Width:    80,
+			NoColor:  true,
+			Bordered: true,
+		})
+		interactiveSnap := RenderModelSnapshot(obj, ModelSnapshotConfig{
+			Width:   80,
+			Height:  16,
+			NoColor: true,
+			Configure: func(m *Model) {
+				m.DisplaySchema = schema
+			},
+		})
+		assert.Contains(t, staticCard, "📐 Actions")
+		assert.Contains(t, interactiveSnap, "📐 Actions")
+	})
+}

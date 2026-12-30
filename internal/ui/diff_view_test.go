@@ -581,3 +581,196 @@ func BenchmarkRenderDiffViewSnapshot(b *testing.B) {
 		_ = RenderModelSnapshot(node, cfg)
 	}
 }
+
+func TestDiffView_NilValueNonNullFallbacks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("formatDiffEntryPaneLines uses Detail or added/removed labels instead of null", func(t *testing.T) {
+		t.Parallel()
+
+		cases := []struct {
+			name       string
+			item       DiffViewItem
+			wantBefore []string
+			wantAfter  []string
+		}{
+			{
+				name: "added nil payload without detail falls back to (added)",
+				item: DiffViewItem{
+					Path:      "items[new]",
+					Kind:      DiffKindFilterAdded,
+					HasBefore: false,
+					HasAfter:  true,
+					After:     nil,
+				},
+				wantBefore: []string{"(none)"},
+				wantAfter:  []string{"(added)"},
+			},
+			{
+				name: "added nil payload with detail uses Detail text and escapes controls",
+				item: DiffViewItem{
+					Path:      "items[new]",
+					Kind:      DiffKindFilterAdded,
+					HasBefore: false,
+					HasAfter:  true,
+					After:     nil,
+					Detail:    "key added\x1b[31m",
+				},
+				wantBefore: []string{"(none)"},
+				wantAfter:  []string{`key added\x1b[31m`},
+			},
+			{
+				name: "removed nil payload without detail falls back to (removed)",
+				item: DiffViewItem{
+					Path:      "items[old]",
+					Kind:      DiffKindFilterRemoved,
+					HasBefore: true,
+					Before:    nil,
+					HasAfter:  false,
+				},
+				wantBefore: []string{"(removed)"},
+				wantAfter:  []string{"(none)"},
+			},
+			{
+				name: "removed nil payload with detail uses Detail text",
+				item: DiffViewItem{
+					Path:      "items[old]",
+					Kind:      DiffKindFilterRemoved,
+					HasBefore: true,
+					Before:    nil,
+					HasAfter:  false,
+					Detail:    "key removed",
+				},
+				wantBefore: []string{"key removed"},
+				wantAfter:  []string{"(none)"},
+			},
+			{
+				name: "modified nil before keeps (none) while nil after uses Detail",
+				item: DiffViewItem{
+					Path:      "items.key",
+					Kind:      DiffKindFilterModified,
+					HasBefore: true,
+					Before:    nil,
+					HasAfter:  true,
+					After:     nil,
+					Detail:    "cleared value",
+				},
+				wantBefore: []string{"(none)"},
+				wantAfter:  []string{"cleared value"},
+			},
+			{
+				name: "modified nil after without detail falls back to (none)",
+				item: DiffViewItem{
+					Path:      "items.key",
+					Kind:      DiffKindFilterModified,
+					HasBefore: true,
+					Before:    "old",
+					HasAfter:  true,
+					After:     nil,
+				},
+				wantBefore: []string{`"old"`},
+				wantAfter:  []string{"(none)"},
+			},
+			{
+				name: "unchanged nil before and after both fall back to (none)",
+				item: DiffViewItem{
+					Path:      "items.unchanged",
+					Kind:      "unchanged",
+					HasBefore: true,
+					Before:    nil,
+					HasAfter:  true,
+					After:     nil,
+				},
+				wantBefore: []string{"(none)"},
+				wantAfter:  []string{"(none)"},
+			},
+			{
+				name: "multiline CRLF Detail normalizes across lines without raw null",
+				item: DiffViewItem{
+					Path:      "items.multi",
+					Kind:      DiffKindFilterAdded,
+					HasBefore: false,
+					HasAfter:  true,
+					After:     nil,
+					Detail:    "line one\r\nline two\rline three",
+				},
+				wantBefore: []string{"(none)"},
+				wantAfter:  []string{"line one", "line two", "line three"},
+			},
+			{
+				name: "direct formatDiffPaneLines returns (none) when nil",
+				item: DiffViewItem{
+					Kind:      DiffKindFilterModified,
+					HasBefore: true,
+					Before:    nil,
+					HasAfter:  true,
+					After:     "ok",
+				},
+				wantBefore: []string{"(none)"},
+				wantAfter:  []string{`"ok"`},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				assert.Equal(t, tc.wantBefore, formatDiffEntryPaneLines(tc.item, false))
+				assert.Equal(t, tc.wantAfter, formatDiffEntryPaneLines(tc.item, true))
+			})
+		}
+		assert.Equal(t, []string{"(none)"}, formatDiffPaneLines(nil, true))
+	})
+
+	t.Run("interactive snapshots never display raw null for nil key-only additions or removals", func(t *testing.T) {
+		t.Parallel()
+
+		report, err := core.LoadObject(map[string]any{
+			"kind": "document",
+			"entries": []any{
+				map[string]any{"path": "labels.newKey", "kind": "added", "after": nil},
+				map[string]any{"path": "labels.customAdd", "kind": "added", "after": nil, "detail": "added key"},
+				map[string]any{"path": "labels.oldKey", "kind": "removed", "before": nil},
+			},
+		})
+		require.NoError(t, err)
+		schema := sampleDiffSchema()
+
+		for _, width := range []int{100, 72} {
+			snapAdded := RenderModelSnapshot(report, ModelSnapshotConfig{
+				Width:   width,
+				Height:  24,
+				NoColor: true,
+				Configure: func(m *Model) {
+					m.DisplaySchema = schema
+				},
+			})
+			assert.Contains(t, snapAdded, "(none)")
+			assert.Contains(t, snapAdded, "(added)")
+			assert.NotContains(t, snapAdded, "null")
+
+			snapDetail := RenderModelSnapshot(report, ModelSnapshotConfig{
+				Width:     width,
+				Height:    24,
+				NoColor:   true,
+				StartKeys: []string{"j"},
+				Configure: func(m *Model) {
+					m.DisplaySchema = schema
+				},
+			})
+			assert.Contains(t, snapDetail, "added key")
+			assert.NotContains(t, snapDetail, "null")
+
+			snapRemoved := RenderModelSnapshot(report, ModelSnapshotConfig{
+				Width:     width,
+				Height:    24,
+				NoColor:   true,
+				StartKeys: []string{"jj"},
+				Configure: func(m *Model) {
+					m.DisplaySchema = schema
+				},
+			})
+			assert.Contains(t, snapRemoved, "(removed)")
+			assert.NotContains(t, snapRemoved, "null")
+		}
+	})
+}

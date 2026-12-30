@@ -966,6 +966,52 @@ func TestSplitPreview_DetailPreviewCollectionAndTextCaps(t *testing.T) {
 	assert.Same(t, cachedBeforeScroll, mBig.splitPreviewCache, "scrolling to bottom with nonempty ColumnHints must hit existing preview cache")
 }
 
+func TestSplitPreview_DetailTitleIconSinglePrefixAndFallback(t *testing.T) {
+	schema := &DisplaySchema{
+		Version:         "v1",
+		Icon:            "📐",
+		CollectionTitle: "Services",
+		List: &ListDisplayConfig{
+			TitleField: "name",
+		},
+		Detail: &DetailDisplayConfig{
+			TitleField: "displayName",
+			Sections: []DetailSection{
+				{Fields: []string{"name"}, Layout: DisplayLayoutInline},
+			},
+		},
+	}
+
+	items := []interface{}{
+		map[string]interface{}{"name": "transform", "displayName": "Transform Step"},
+		map[string]interface{}{"name": "fallback-svc"},
+	}
+
+	m := InitialModel(items)
+	m.Root = items
+	m.Node = items
+	m.WinWidth = 120
+	m.WinHeight = 24
+	m.NoColor = true
+	m.DisplaySchema = schema
+	m.updateViewMode(items)
+	m.syncSplitWidthState(120)
+
+	entry0 := m.ensureSplitPreviewCached(70, true, nil)
+	assert.Equal(t, "📐 Transform Step", entry0.title, "icon must be prepended exactly once")
+
+	// When detail.TitleField is absent on the item, fall back to list item title with a single icon,
+	// and to CollectionTitle when no fallback title is available.
+	m.ListViewState.Selected = 1
+	m.splitPreviewCache = nil
+	entry1 := m.ensureSplitPreviewCached(70, true, nil)
+	assert.Equal(t, "📐 fallback-svc", entry1.title)
+
+	fallbackTitle, _, isDetail := m.buildSplitPreviewContent(items[1], "", 70, true, nil)
+	assert.True(t, isDetail)
+	assert.Equal(t, "📐 Services", fallbackTitle)
+}
+
 func BenchmarkSplitPreviewCursorMove_LargeArray(b *testing.B) {
 	items := make([]interface{}, 5000)
 	for i := range items {

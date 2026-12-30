@@ -60,6 +60,8 @@ type formFieldState struct {
 	MultiOrder       []int
 	MultiHasOrder    bool
 	MultiRawOverride []any
+	StructuredArray  bool
+	InitErr          string
 	Touched          bool
 	InitialSet       bool
 	CompiledPattern  *regexp.Regexp
@@ -419,23 +421,65 @@ func initFormFieldState(fs FormFieldSchema, initMap map[string]any, inputW int, 
 		ti.Prompt = "> "
 		ti.CharLimit = effectiveFormCharLimit(fs)
 		configureFormTextInputMask(&ti, fs)
-		switch {
-		case fs.IsSecret() && fs.Default != nil:
-			ti.Placeholder = MaskedSecretPlaceholder
-		case fs.Default != nil:
-			ti.Placeholder = formatter.EscapeControlChars(formatArrayDefault(fs.Default))
-		case len(fs.ItemsEnum) > 0 && !fs.IsSecret():
-			ti.Placeholder = formatter.EscapeControlChars(strings.Join(fs.ItemsEnum, ", "))
-		default:
-			ti.Placeholder = "item1, item2"
-		}
-		if hasInit {
-			s := stripCRLF(formatArrayDefault(rawInit))
-			if s != "" {
-				ti.SetValue(s)
-				ti.SetCursor(len(s))
-				st.InitialSet = true
-				st.Touched = true
+		st.StructuredArray = isStructuredArrayField(fs, rawInit)
+		if st.StructuredArray {
+			switch {
+			case fs.IsSecret() && fs.Default != nil:
+				ti.Placeholder = MaskedSecretPlaceholder
+			case fs.Default != nil:
+				ti.Placeholder = formatter.EscapeControlChars(formatStructuredArrayPlaceholder(fs.Default))
+			case fs.ItemsType == "array":
+				ti.Placeholder = `[["item1","item2"]]`
+			default:
+				ti.Placeholder = `[{"key":"value"}]`
+			}
+			if hasInit {
+				var s string
+				if rawStr, ok := rawInit.(string); ok {
+					s = stripCRLF(rawStr)
+				} else if elems, errMsg := normalizeStructuredArrayValueWithErr(rawInit); errMsg != "" {
+					st.InitErr = errMsg
+					st.Err = errMsg
+					st.InitialSet = true
+					st.Touched = true
+				} else if len(elems) > 0 {
+					if encoded, encOK := encodeJSONToken(elems); encOK {
+						s = string(encoded)
+					} else {
+						st.InitErr = "must be a valid JSON array"
+						st.Err = st.InitErr
+						st.InitialSet = true
+						st.Touched = true
+					}
+				} else {
+					s = "[]"
+				}
+				if s != "" {
+					ti.SetValue(s)
+					ti.SetCursor(len(s))
+					st.InitialSet = true
+					st.Touched = true
+				}
+			}
+		} else {
+			switch {
+			case fs.IsSecret() && fs.Default != nil:
+				ti.Placeholder = MaskedSecretPlaceholder
+			case fs.Default != nil:
+				ti.Placeholder = formatter.EscapeControlChars(formatArrayDefault(fs.Default))
+			case len(fs.ItemsEnum) > 0 && !fs.IsSecret():
+				ti.Placeholder = formatter.EscapeControlChars(strings.Join(fs.ItemsEnum, ", "))
+			default:
+				ti.Placeholder = "item1, item2"
+			}
+			if hasInit {
+				s := stripCRLF(formatArrayDefault(rawInit))
+				if s != "" {
+					ti.SetValue(s)
+					ti.SetCursor(len(s))
+					st.InitialSet = true
+					st.Touched = true
+				}
 			}
 		}
 		ti.SetWidth(inputW)
@@ -1150,6 +1194,7 @@ func (fv *FormViewModel) handleFieldKey(idx int, msg tea.KeyPressMsg, keyStr str
 		if keyStr == "ctrl+u" {
 			f.Input.SetValue("")
 			f.Input.SetCursor(0)
+			f.InitErr = ""
 			f.Touched = true
 			fv.revalidateFields()
 			return fv, nil, true
@@ -1165,6 +1210,7 @@ func (fv *FormViewModel) handleFieldKey(idx int, msg tea.KeyPressMsg, keyStr str
 		var cmd tea.Cmd
 		f.Input, cmd = f.Input.Update(msg)
 		if f.Input.Value() != prevVal {
+			f.InitErr = ""
 			f.Touched = true
 			fv.revalidateFields()
 		}
@@ -1871,10 +1917,11 @@ func (fv *FormViewModel) CurrentCommand() string {
 			continue
 		}
 		args = append(args, FormCommandArg{
-			Name:     f.Schema.Name,
-			Type:     f.Schema.Type,
-			Value:    val,
-			IsSecret: f.Schema.IsSecret(),
+			Name:       f.Schema.Name,
+			Type:       f.Schema.Type,
+			Value:      val,
+			IsSecret:   f.Schema.IsSecret(),
+			Structured: f.StructuredArray,
 		})
 	}
 
@@ -2042,6 +2089,9 @@ func (fv *FormViewModel) resolveField(idx int) (val any, hasValue bool, isDefaul
 		return typedVal, true, isDef, ""
 
 	case formWidgetArray:
+		if f.StructuredArray {
+			return resolveStructuredArrayField(f)
+		}
 		raw := strings.TrimSpace(stripCRLF(f.Input.Value()))
 		if raw == "" {
 			if f.Schema.Default != nil {
@@ -2664,15 +2714,19 @@ func (fv *FormViewModel) renderFieldWidget(f *formFieldState, focused bool, inne
 	case formWidgetInteger, formWidgetNumber, formWidgetString, formWidgetArray:
 		suffixPlain := ""
 		suffixStyled := ""
-		if f.Schema.IsSecret() {
+		switch {
+		case f.Schema.IsSecret():
 			n := utf8.RuneCountInString(f.Input.Value())
 			if n > 0 && innerW >= 24 {
 				suffixPlain = fmt.Sprintf(" (%d chars)", n)
 				suffixStyled = " " + dimStyle.Render(fmt.Sprintf("(%d chars)", n))
 			}
-		} else if (f.Kind == formWidgetInteger || f.Kind == formWidgetNumber) && focused && innerW >= 48 {
+		case (f.Kind == formWidgetInteger || f.Kind == formWidgetNumber) && focused && innerW >= 48:
 			suffixPlain = "  (Alt+↑/↓ step)"
 			suffixStyled = "  " + dimStyle.Render("(Alt+↑/↓ step)")
+		case f.Kind == formWidgetArray && f.StructuredArray && focused && innerW >= 56:
+			suffixPlain = "  (JSON array)"
+			suffixStyled = "  " + dimStyle.Render("(JSON array)")
 		}
 
 		suffixW := runewidth.StringWidth(suffixPlain)
@@ -3712,8 +3766,407 @@ func formatScalarDefault(v any) string {
 }
 
 func formatArrayDefault(v any) string {
+	if sliceContainsStructuredElements(v) {
+		if elems, ok := normalizeStructuredArrayValue(v); ok {
+			if encoded, encOK := marshalCompactJSONValue(elems); encOK {
+				return encoded
+			}
+		}
+	}
 	items := parseDefaultStringSlice(v)
 	return strings.Join(items, ", ")
+}
+
+func isStructuredArrayField(fs FormFieldSchema, rawInit any) bool {
+	return fs.ItemsType == "object" || fs.ItemsType == "array" ||
+		sliceContainsStructuredElements(fs.Default) || sliceContainsStructuredElements(rawInit)
+}
+
+func sliceContainsStructuredElements(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch arr := v.(type) {
+	case []map[string]any:
+		return len(arr) > 0
+	case []any:
+		for _, elem := range arr {
+			if isStructuredElement(elem) {
+				return true
+			}
+		}
+		return false
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return false
+	}
+	if rv.Type().Elem().Kind() == reflect.Uint8 {
+		return false
+	}
+	for i := range rv.Len() {
+		if isStructuredElement(rv.Index(i).Interface()) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStructuredElement(v any) bool {
+	if v == nil {
+		return false
+	}
+	switch v.(type) {
+	case map[string]any, []any:
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return false
+		}
+		rv = rv.Elem()
+	}
+	return rv.Kind() == reflect.Map || (rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() != reflect.Uint8) || rv.Kind() == reflect.Array
+}
+
+func marshalCompactJSONValue(v any) (string, bool) {
+	encoded, ok := encodeJSONToken(sanitizeJSONValue(v))
+	if !ok {
+		return "", false
+	}
+	return string(encoded), true
+}
+
+const maxStructuredJSONDepth = 1024
+
+func normalizeDecodedJSONValue(v any, depth int) (any, bool) {
+	if depth > maxStructuredJSONDepth {
+		return nil, false
+	}
+	if v == nil {
+		return nil, true
+	}
+	switch val := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(val))
+		for k, elem := range val {
+			normElem, ok := normalizeDecodedJSONValue(elem, depth+1)
+			if !ok {
+				return nil, false
+			}
+			out[k] = normElem
+		}
+		return out, true
+	case []any:
+		out := make([]any, len(val))
+		for i, elem := range val {
+			normElem, ok := normalizeDecodedJSONValue(elem, depth+1)
+			if !ok {
+				return nil, false
+			}
+			out[i] = normElem
+		}
+		return out, true
+	case json.Number:
+		return coerceSingleRawValue(val), true
+	case string, bool, int, int64, float64:
+		return val, true
+	case float32:
+		return float64(val), true
+	default:
+		rv := reflect.ValueOf(v)
+		for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+			if rv.IsNil() {
+				return nil, true
+			}
+			rv = rv.Elem()
+		}
+		if num, ok := rv.Interface().(json.Number); ok {
+			return coerceSingleRawValue(num), true
+		}
+		switch rv.Kind() { //nolint:exhaustive // unhandled kinds preserve reflected value as-is
+		case reflect.Map:
+			if rv.Type().Key().Kind() == reflect.String {
+				out := make(map[string]any, rv.Len())
+				iter := rv.MapRange()
+				for iter.Next() {
+					normElem, ok := normalizeDecodedJSONValue(iter.Value().Interface(), depth+1)
+					if !ok {
+						return nil, false
+					}
+					out[iter.Key().String()] = normElem
+				}
+				return out, true
+			}
+		case reflect.Slice, reflect.Array:
+			if rv.Type().Elem().Kind() != reflect.Uint8 {
+				out := make([]any, rv.Len())
+				for i := range rv.Len() {
+					normElem, ok := normalizeDecodedJSONValue(rv.Index(i).Interface(), depth+1)
+					if !ok {
+						return nil, false
+					}
+					out[i] = normElem
+				}
+				return out, true
+			}
+		case reflect.Bool:
+			return rv.Bool(), true
+		case reflect.String:
+			return rv.String(), true
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			return intOrInt64(rv.Int()), true
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			u := rv.Uint()
+			if u <= math.MaxInt64 {
+				return intOrInt64(int64(u)), true
+			}
+			return json.Number(strconv.FormatUint(u, 10)), true
+		case reflect.Float32, reflect.Float64:
+			return rv.Float(), true
+		}
+		return rv.Interface(), true
+	}
+}
+
+func normalizeStructuredArrayValueWithErr(v any) ([]any, string) {
+	if v == nil {
+		return nil, "must be a valid JSON array"
+	}
+	if s, ok := v.(string); ok {
+		trimmed := strings.TrimSpace(stripCRLF(s))
+		if trimmed == "" {
+			return nil, "must be a valid JSON array"
+		}
+		var parsed any
+		if err := UnmarshalJSONWithNumbers([]byte(trimmed), &parsed); err != nil {
+			return nil, "must be a valid JSON array"
+		}
+		arr, isArr := parsed.([]any)
+		if !isArr {
+			return nil, "must be a valid JSON array"
+		}
+		normVal, ok := normalizeDecodedJSONValue(arr, 0)
+		if !ok {
+			return nil, "JSON nesting exceeds maximum depth"
+		}
+		norm, ok := normVal.([]any)
+		if !ok {
+			return nil, "must be a valid JSON array"
+		}
+		return norm, ""
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil, "must be a valid JSON array"
+		}
+		rv = rv.Elem()
+	}
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return nil, "must be a valid JSON array"
+	}
+	if rv.Type().Elem().Kind() == reflect.Uint8 {
+		return nil, "must be a valid JSON array"
+	}
+	normVal, ok := normalizeDecodedJSONValue(v, 0)
+	if !ok {
+		return nil, "JSON nesting exceeds maximum depth"
+	}
+	norm, ok := normVal.([]any)
+	if !ok {
+		return nil, "must be a valid JSON array"
+	}
+	return norm, ""
+}
+
+func normalizeStructuredArrayValue(v any) ([]any, bool) {
+	elems, errMsg := normalizeStructuredArrayValueWithErr(v)
+	return elems, errMsg == ""
+}
+
+func formatStructuredArrayPlaceholder(def any) string {
+	elems, ok := normalizeStructuredArrayValue(def)
+	if !ok {
+		return "[] (JSON array)"
+	}
+	if len(elems) == 0 {
+		return "[] (JSON array)"
+	}
+	if compact, ok := marshalCompactJSONValue(elems); ok && runewidth.StringWidth(compact) <= 60 {
+		return compact
+	}
+	if len(elems) == 1 {
+		return "[1 item] (JSON array)"
+	}
+	return fmt.Sprintf("[%d items] (JSON array)", len(elems))
+}
+
+func resolveStructuredArrayField(f *formFieldState) (val any, hasValue bool, isDefault bool, errMsg string) {
+	raw := strings.TrimSpace(stripCRLF(f.Input.Value()))
+	if raw == "" {
+		if f.InitErr != "" {
+			return nil, false, false, f.InitErr
+		}
+		if f.Schema.Default != nil {
+			defSlice, errMsg := normalizeStructuredArrayValueWithErr(f.Schema.Default)
+			if errMsg != "" {
+				return nil, false, true, errMsg
+			}
+			if len(defSlice) == 0 {
+				if f.Schema.Required {
+					return nil, false, true, "required"
+				}
+				return nil, false, true, ""
+			}
+			return defSlice, true, true, validateStructuredArrayItems(defSlice, f.Schema)
+		}
+		if f.Schema.Required {
+			return nil, false, true, "required"
+		}
+		return nil, false, true, ""
+	}
+
+	var parsed any
+	if err := UnmarshalJSONWithNumbers([]byte(raw), &parsed); err != nil {
+		return nil, false, false, "must be a valid JSON array"
+	}
+	rawArr, ok := parsed.([]any)
+	if !ok {
+		return nil, false, false, "must be a valid JSON array"
+	}
+	normVal, ok := normalizeDecodedJSONValue(rawArr, 0)
+	if !ok {
+		return nil, false, false, "JSON nesting exceeds maximum depth"
+	}
+	items, _ := normVal.([]any)
+	if items == nil {
+		items = []any{}
+	}
+	if len(items) == 0 && f.Schema.Required {
+		return nil, false, false, "required"
+	}
+	if errMsg := validateStructuredArrayItems(items, f.Schema); errMsg != "" {
+		return items, true, false, errMsg
+	}
+	defSlice, hasDef := normalizeStructuredArrayValue(f.Schema.Default)
+	isDef := hasDef && structuredSlicesEqual(items, defSlice)
+	return items, true, isDef, ""
+}
+
+func validateStructuredArrayItems(items []any, fs FormFieldSchema) string {
+	switch fs.ItemsType {
+	case "object":
+		for _, elem := range items {
+			if _, ok := elem.(map[string]any); !ok {
+				return "each item must be a JSON object"
+			}
+		}
+	case "array":
+		for _, elem := range items {
+			if _, ok := elem.([]any); !ok {
+				return "each item must be a JSON array"
+			}
+		}
+	}
+	if fs.MinItems != nil && len(items) < *fs.MinItems {
+		return fmt.Sprintf("must have at least %d item(s)", *fs.MinItems)
+	}
+	if fs.MaxItems != nil && len(items) > *fs.MaxItems {
+		return fmt.Sprintf("must have at most %d item(s)", *fs.MaxItems)
+	}
+	if fs.UniqueItems {
+		seen := make(map[string]struct{}, len(items))
+		for _, elem := range items {
+			encoded, ok := encodeJSONToken(elem)
+			var key string
+			if ok {
+				key = string(encoded)
+			} else {
+				key = fmt.Sprintf("%T:%v", elem, elem)
+			}
+			if _, dup := seen[key]; dup {
+				return "items must be unique"
+			}
+			seen[key] = struct{}{}
+		}
+	}
+	return ""
+}
+
+func structuredSlicesEqual(a, b []any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !structuredValuesEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func structuredValuesEqual(a, b any) bool {
+	if ra, okA := structuredNumericRat(a); okA {
+		if rb, okB := structuredNumericRat(b); okB {
+			return ra.Cmp(rb) == 0
+		}
+		return false
+	}
+	if _, okB := structuredNumericRat(b); okB {
+		return false
+	}
+	switch va := a.(type) {
+	case map[string]any:
+		vb, ok := b.(map[string]any)
+		if !ok || len(va) != len(vb) {
+			return false
+		}
+		for k, elemA := range va {
+			elemB, exists := vb[k]
+			if !exists || !structuredValuesEqual(elemA, elemB) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		vb, ok := b.([]any)
+		if !ok {
+			return false
+		}
+		return structuredSlicesEqual(va, vb)
+	default:
+		return reflect.DeepEqual(a, b)
+	}
+}
+
+func structuredNumericRat(v any) (*big.Rat, bool) {
+	switch n := v.(type) {
+	case int:
+		return new(big.Rat).SetInt64(int64(n)), true
+	case int64:
+		return new(big.Rat).SetInt64(n), true
+	case uint64:
+		return new(big.Rat).SetInt(new(big.Int).SetUint64(n)), true
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) {
+			return nil, false
+		}
+		r := new(big.Rat).SetFloat64(n)
+		return r, r != nil
+	case json.Number:
+		r, ok := new(big.Rat).SetString(n.String())
+		return r, ok
+	default:
+		return nil, false
+	}
 }
 
 func parseDefaultStringSlice(v any) []string {
@@ -3792,10 +4245,11 @@ func ResolvePlainTextForm(data any, ds *DisplaySchema) ([]FormSummaryField, stri
 		}
 		if hasVal && val != nil && (!omitDefaults || !isDef) {
 			args = append(args, FormCommandArg{
-				Name:     st.Schema.Name,
-				Type:     st.Schema.Type,
-				Value:    val,
-				IsSecret: st.Schema.IsSecret(),
+				Name:       st.Schema.Name,
+				Type:       st.Schema.Type,
+				Value:      val,
+				IsSecret:   st.Schema.IsSecret(),
+				Structured: st.StructuredArray,
 			})
 		}
 		if !hasRawInput && st.Schema.Default == nil && st.Kind == formWidgetBoolean && !st.Schema.Required {
@@ -3852,17 +4306,35 @@ func formatFormSummaryValue(v any) string {
 		}
 		return strings.Join(parts, ", ")
 	case []any:
+		if sliceContainsStructuredElements(arr) {
+			if encoded, ok := marshalCompactJSONValue(arr); ok {
+				return encoded
+			}
+		}
 		parts := make([]string, 0, len(arr))
 		for _, elem := range arr {
 			parts = append(parts, formatScalarDefault(elem))
 		}
 		return strings.Join(parts, ", ")
+	case map[string]any:
+		if encoded, ok := marshalCompactJSONValue(arr); ok {
+			return encoded
+		}
+		return formatScalarDefault(v)
 	default:
+		if sliceContainsStructuredElements(v) {
+			if encoded, ok := marshalCompactJSONValue(v); ok {
+				return encoded
+			}
+		}
 		return formatScalarDefault(v)
 	}
 }
 
 func isEmptyFormSlice(v any) bool {
+	if v == nil {
+		return false
+	}
 	switch arr := v.(type) {
 	case []string:
 		return len(arr) == 0
@@ -3877,6 +4349,10 @@ func isEmptyFormSlice(v any) bool {
 	case []any:
 		return len(arr) == 0
 	default:
+		rv := reflect.ValueOf(v)
+		if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() != reflect.Uint8 {
+			return rv.Len() == 0
+		}
 		return false
 	}
 }
